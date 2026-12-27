@@ -185,6 +185,51 @@ fn built_in_names() -> Option<Vec<String>> {
         Some(out)
     }
 }
+/// A screen in use, as the user would know it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Display {
+    pub monitor: isize,
+    /// The same whenever this one is connected at the same place, whatever its number is then.
+    pub key: String,
+    /// What its maker calls it; empty for the panel of a laptop and when Windows does not know.
+    pub name: String,
+    pub at: (i32, i32),
+    pub size: (i32, i32),
+    pub primary: bool,
+}
+/// All screens, the main one first.
+pub fn displays() -> Vec<Display> {
+    let known = targets().unwrap_or_default();
+    let one = |m: crate::util::Monitor| {
+        let (key, name) = known.iter().find(|k| k.0 == m.name).map(|k| (k.1.clone(), k.2.clone())).unwrap_or_default();
+        Display { monitor: m.id, key: if key.is_empty() { m.name } else { key }, name, at: (m.x, m.y), size: (m.w, m.h), primary: m.primary }
+    };
+    crate::util::monitors().into_iter().map(one).collect()
+}
+/// `\\.\DISPLAY1`, the path of the device and its name, for each screen in use.
+fn targets() -> Option<Vec<(String, String, String)>> {
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).ok().ok()?;
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize]);
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).ok().ok()?;
+        paths.truncate(np as usize);
+        let mut out = vec![];
+        for p in &paths {
+            let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            s.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            s.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            s.header.adapterId = p.sourceInfo.adapterId;
+            s.header.id = p.sourceInfo.id;
+            let kind = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0;
+            let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME { header: header::<DISPLAYCONFIG_TARGET_DEVICE_NAME>(kind, &p.targetInfo), ..Default::default() };
+            if DisplayConfigGetDeviceInfo(&mut s.header) == 0 && DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
+                out.push((crate::util::text(&s.viewGdiDeviceName), crate::util::text(&t.monitorDevicePath), crate::util::text(&t.monitorFriendlyDeviceName).trim().to_string()));
+            }
+        }
+        Some(out)
+    }
+}
 /// The monitor that is the laptop's own panel. It need not be the main one: with a big screen on the desk it seldom is.
 fn own_panel(all: &[crate::util::Monitor], names: Option<&[String]>) -> Option<isize> {
     match names {

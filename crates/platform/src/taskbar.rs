@@ -3,6 +3,7 @@
 //! Before anything is hidden the original state is written to a file. As long as that file
 //! exists the taskbar is ours to restore: on exit, by the guard process, or on the next start.
 use crate::util::data_dir;
+use smooth_core::config::Rim;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -194,10 +195,10 @@ impl Strip {
         });
         Strip { hwnd }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
+    /// The strip is `deep` pixels, all along that edge of the monitor.
+    pub fn set(&self, m: &crate::util::Monitor, rim: Rim, deep: i32) {
+        let (edge, r) = strip_at((m.x, m.y, m.w, m.h), rim, deep);
+        let strip = [self.hwnd as i64, edge as i64, r.0 as i64, r.1 as i64, r.2 as i64, r.3 as i64];
         ask(move || send_out(strip));
     }
 }
@@ -207,6 +208,16 @@ impl Drop for Strip {
         ask(move || {
             unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };
         });
+    }
+}
+
+/// The edge as Windows calls it, and the strip: left, top, right, bottom.
+fn strip_at((x, y, w, h): (i32, i32, i32, i32), rim: Rim, deep: i32) -> (u32, (i32, i32, i32, i32)) {
+    match rim {
+        Rim::Left => (ABE_LEFT, (x, y, x + deep, y + h)),
+        Rim::Right => (ABE_RIGHT, (x + w - deep, y, x + w, y + h)),
+        Rim::Top => (ABE_TOP, (x, y, x + w, y + deep)),
+        Rim::Bottom => (ABE_BOTTOM, (x, y + h - deep, x + w, y + h)),
     }
 }
 
@@ -242,6 +253,15 @@ pub fn place(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strips_lie_along_their_edge() {
+        // The screen on the right of another one.
+        let m = (2560, 0, 2560, 1440);
+        assert_eq!(strip_at(m, Rim::Left, 54), (ABE_LEFT, (2560, 0, 2614, 1440)));
+        assert_eq!(strip_at(m, Rim::Right, 54), (ABE_RIGHT, (5066, 0, 5120, 1440)));
+        assert_eq!(strip_at(m, Rim::Top, 54), (ABE_TOP, (2560, 0, 5120, 54)));
+        assert_eq!(strip_at(m, Rim::Bottom, 54), (ABE_BOTTOM, (2560, 1386, 5120, 1440)));
+    }
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {
         let (tx, rx) = channel::<()>();

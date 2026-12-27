@@ -1,3 +1,15 @@
+> [!NOTE]
+> **Это любительская модификация Smooth.** Оригинальная программа называется [Smooth](https://github.com/fursonek/smooth),
+> её автор [fursonek](https://github.com/fursonek). Огромное спасибо автору: вся основа программы сделана им.
+> Я делаю мод для себя, потому что мне это интересно. Он бесплатный, и я не собираю никаких данных.
+> Что изменено: [PATCHES.md](PATCHES.md). Конфиденциальность: [PRIVACY.md](PRIVACY.md). Лицензия та же, GNU GPL v3.
+> Ниже идёт README оригинала.
+>
+> **This is an amateur modification of Smooth** by [fursonek](https://github.com/fursonek) ([original repository](https://github.com/fursonek/smooth)).
+> The program is the author's work, and all thanks go to them. The mod is made out of personal interest. It is free and collects no data.
+> Changes: [PATCHES.md](PATCHES.md) (in Russian). Privacy: [PRIVACY.md](PRIVACY.md). Licence: GNU GPL v3, as the original.
+> The original README follows.
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
@@ -81,7 +93,7 @@ Each of these can be handed back to Windows in the settings.
 Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
+To show the bar on the main monitor alone, turn off *Settings → Bar → Duplicate on other screens*. With a bar on every screen, *Open apps* below it chooses
 whether each shows all open apps or only those with a window on that screen.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.

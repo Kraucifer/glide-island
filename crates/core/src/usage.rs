@@ -158,6 +158,22 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+/// What Claude Code itself last learned of the limits, kept in its own `.claude.json` as
+/// `cachedUsageUtilization`. Also there when it is only used from an editor, where no status line runs.
+pub fn claude_cache(json: &str) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()?;
+    let cache = v.get("cachedUsageUtilization")?;
+    let seen = secs(num(cache, &["fetchedAtMs"])? / 1000.0);
+    let limits = cache.get("utilization")?;
+    let win = |k: &str, length: i64| {
+        let w = limits.get(k)?;
+        let used = num(w, &["utilization_precise", "utilization"])? as f32;
+        Some(Window { label: String::new(), used, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length })
+    };
+    let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+
 /// The last limits recorded in a Codex session file (one JSON object per line).
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
@@ -261,6 +277,25 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+    }
+    #[test]
+    fn reads_what_claude_code_keeps() {
+        let f = r#"{"x":1,"cachedUsageUtilization":{"fetchedAtMs":86400000,"utilization":{"five_hour":{"utilization":0,"utilization_precise":0,"resets_at":null},"seven_day":{"utilization":48,"utilization_precise":47.7,"resets_at":"1970-01-03T00:00:00+00:00"},"seven_day_opus":null}}}"#;
+        let p = claude_cache(f).unwrap();
+        assert_eq!((p.id.as_str(), p.seen), ("claude", DAY));
+        assert_eq!(p.windows, [win(0.0, 0, 18000), win(47.7, 2 * DAY, 7 * DAY)]);
+        assert_eq!(claude_cache(r#"{"cachedUsageUtilization":null}"#), None);
+        assert_eq!(claude_cache("{}"), None);
+        // The file has keys that differ only in case; that must not stop it from being read.
+        assert!(claude_cache(&f.replace(r#""x":1"#, r#""a":1,"a":2"#)).is_some());
+    }
+    /// Reads this computer's Claude Code state: `cargo test -p smooth-core -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn this_claude_code() {
+        let p = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join(".claude.json");
+        let p = claude_cache(&std::fs::read_to_string(p).unwrap()).unwrap();
+        println!("seen {} windows {:?}", p.seen, p.windows);
     }
     #[test]
     fn reads_the_last_codex_line() {

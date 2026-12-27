@@ -118,6 +118,18 @@ pub fn readable(mut out: Color) -> Color {
     out
 }
 
+/// The same hue and saturation, only as deep as white letters need to read well on it (4.5:1): for buttons that
+/// always say what they do in white, whatever the accent is.
+pub fn under_white(c: Color) -> Color {
+    let (h, s, mut l) = c.hsl();
+    let mut out = c;
+    while Color::WHITE.contrast(out) < 4.5 && l > 0.0 {
+        l = (l - 0.01).max(0.0);
+        out = Color::from_hsl(h, s, l);
+    }
+    out.alpha(c.a)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
@@ -203,6 +215,24 @@ impl Palette {
             }
         }
     }
+    /// The same palette with its glass coloured `c` by `amount` (0–1), as Windows paints its taskbar in the accent:
+    /// dark enough under white text, light enough under black. A grey colour paints grey.
+    pub fn painted(self, c: Color, amount: f32) -> Self {
+        let t = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+        if t == 0.0 {
+            return self;
+        }
+        let (h, s, _) = c.hsl();
+        let s = s.min(0.8);
+        let (top, bottom, solid) = if self.dark {
+            (Color::from_hsl(h, s, 0.2), Color::from_hsl(h, s, 0.14), Color::from_hsl(h, s * 0.8, 0.16))
+        } else {
+            (Color::from_hsl(h, s, 0.87), Color::from_hsl(h, s, 0.8), Color::from_hsl(h, s * 0.8, 0.88))
+        };
+        // A little more body too, or a bright wallpaper washes the colour out.
+        let mix = |was: Color, to: Color| was.alpha(1.0).mix(to, t).alpha(was.a + (0.97 - was.a).max(0.0) * t * 0.3);
+        Self { tint: (mix(self.tint.0, top), mix(self.tint.1, bottom)), solid: self.solid.mix(solid, t), ..self }
+    }
 }
 
 #[cfg(test)]
@@ -232,6 +262,45 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
+    }
+    #[test]
+    fn white_letters_read_on_every_accent() {
+        for h in (0..360).step_by(10) {
+            for (s, l) in [(0.9, 0.62), (0.6, 0.75), (0.3, 0.5), (0.0, 0.8)] {
+                let c = vivid(Color::from_hsl(h as f32, s, l));
+                let deep = under_white(c);
+                assert!(Color::WHITE.contrast(deep) >= 4.5, "{h} {s} {l}");
+                if c.hsl().1 > 0.2 {
+                    let d = (deep.hsl().0 - c.hsl().0).abs();
+                    assert!(d.min(360.0 - d) < 4.0, "the hue stays: {h}");
+                }
+            }
+        }
+        // Deep enough already: left as it is.
+        assert_eq!(under_white(rgb(0x4c1d95)), rgb(0x4c1d95));
+    }
+    #[test]
+    fn painted_glass_takes_the_colour_and_keeps_the_text_readable() {
+        for h in (0..360).step_by(20) {
+            let c = Color::from_hsl(h as f32, 0.9, 0.55);
+            for dark in [true, false] {
+                let p = Palette::new(dark, vivid(c), 0.62);
+                assert_eq!(p.painted(c, 0.0), p);
+                assert_eq!(p.painted(c, f32::NAN), p);
+                let full = p.painted(c, 1.0);
+                for g in [full.tint.0, full.tint.1, full.solid] {
+                    let (gh, gs, _) = g.hsl();
+                    assert!(gs > 0.3, "{h} {dark}: {gs}");
+                    assert!((gh - h as f32).abs().min(360.0 - (gh - h as f32).abs()) < 3.0, "{h} {dark}: {gh}");
+                    assert!(full.text.contrast(g.alpha(1.0)) >= 6.5, "{h} {dark}");
+                }
+                assert!(full.tint.0.a >= p.tint.0.a && full.tint.0.a <= 0.97);
+                let half = p.painted(c, 0.5);
+                assert!(half.tint.0.hsl().1 < full.tint.0.hsl().1);
+            }
+        }
+        let grey = Palette::new(true, vivid(rgb(0x7aa2f7)), 0.62).painted(rgb(0x808080), 1.0);
+        assert!(grey.tint.0.hsl().1 < 0.05);
     }
     #[test]
     fn text_is_readable_on_every_accent() {

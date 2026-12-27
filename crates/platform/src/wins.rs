@@ -382,6 +382,44 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// A maximised window that reaches past the work area at the top or the bottom, under the bar, is brought back
+/// inside it, its frame hanging over those edges as far as over the others. Programs that work out their own size
+/// do that, and those that were maximised before the bar took its strip. Each window is tried a few times while it
+/// stays maximised, so that one that insists is left alone. Returns whether it was moved.
+pub fn fit_zoomed(h: isize) -> bool {
+    thread_local!(static TRIED: RefCell<HashMap<isize, u8>> = RefCell::new(HashMap::new()));
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsZoomed(w).as_bool() {
+            TRIED.with_borrow_mut(|t| t.remove(&h));
+            return false;
+        }
+        if !IsWindowVisible(w).as_bool() || cloaked(w) {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
+        // Without a frame or a caption it fills the screen on purpose.
+        if pid == GetCurrentProcessId() || !style.contains(WS_THICKFRAME) && !style.contains(WS_CAPTION) {
+            return false;
+        }
+        let mut r = RECT::default();
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(w, &mut r).is_err() || !GetMonitorInfoW(m, &mut i).as_bool() || i.rcWork == i.rcMonitor {
+            return false;
+        }
+        let work = i.rcWork;
+        let over = (work.left - r.left).max(0);
+        let (top, bottom) = (r.top.max(work.top - over), r.bottom.min(work.bottom + over));
+        if (top, bottom) == (r.top, r.bottom) || TRIED.with_borrow(|t| t.get(&h).copied().unwrap_or(0)) >= 3 {
+            return false;
+        }
+        TRIED.with_borrow_mut(|t| *t.entry(h).or_insert(0) += 1);
+        SetWindowPos(w, None, r.left, top, r.right - r.left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok()
+    }
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
 pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
     unsafe {

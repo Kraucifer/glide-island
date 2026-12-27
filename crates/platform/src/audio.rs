@@ -1,4 +1,4 @@
-//! Volume, outputs, per-app volume, and the live levels behind the music animation.
+//! Volume, outputs, microphones, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
 use crate::util::{process_path, take};
 use crate::Post;
@@ -34,6 +34,11 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Id of the microphone in use; empty when there is none.
+    pub input: String,
+    pub inputs: Vec<Device>,
+    /// The microphone in use is switched off: nothing can hear it.
+    pub mic_muted: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -43,6 +48,9 @@ pub enum Cmd {
     Step(i32),
     ToggleMute,
     Device(String),
+    /// The microphone everything records from.
+    Input(String),
+    ToggleMic,
     Session(String, f32),
     SessionMute(String, bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
@@ -96,9 +104,9 @@ impl IMMNotificationClient_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Device>> {
     unsafe {
-        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let c = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..c.GetCount()? {
             let d = c.Item(i)?;
@@ -157,6 +165,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_device: IMMNotificationClient = Listener(own.clone()).into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        // The microphone, watched too: it can be switched off elsewhere.
+        let mut mic: Option<(IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
@@ -175,6 +185,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         open = Some((d, v, id.clone()));
                     }
                 }
+            }
+            let current = e.GetDefaultAudioEndpoint(eCapture, eConsole).ok();
+            let input = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
+            if mic.as_ref().map_or("", |m| m.1.as_str()) != input {
+                if let Some(m) = mic.take() {
+                    let _ = m.0.UnregisterControlChangeNotify(&on_volume);
+                }
+                if let Some(d) = current {
+                    if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                        let _ = v.RegisterControlChangeNotify(&on_volume);
+                        mic = Some((v, input.clone()));
+                    }
+                }
+            }
+            if let (Cmd::ToggleMic, Some((v, _))) = (&next, &mic) {
+                let m = v.GetMute().is_ok_and(|m| m.as_bool());
+                let _ = v.SetMute(!m, std::ptr::null());
             }
             if let Some((d, v, _)) = &open {
                 match &next {
@@ -207,7 +234,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             match &next {
-                Cmd::Device(id) => {
+                Cmd::Device(id) | Cmd::Input(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
                         for role in [eConsole, eMultimedia, eCommunications] {
@@ -218,7 +245,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e, eRender).unwrap_or_default(), input, inputs: devices(&e, eCapture).unwrap_or_default(), ..Default::default() };
+            if let Some((v, _)) = &mic {
+                now.mic_muted = v.GetMute().is_ok_and(|m| m.as_bool());
+            }
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -226,7 +256,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     now.sessions = sessions(d);
                 }
             }
-            if now != last {
+            // The shell shows a toggled microphone at once; what the endpoint really did is told either way.
+            if now != last || matches!(next, Cmd::ToggleMic) {
                 last = now.clone();
                 post(now);
             }
@@ -251,6 +282,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
+        }
+        for v in open.map(|o| o.1).into_iter().chain(mic.map(|m| m.0)) {
+            let _ = v.UnregisterControlChangeNotify(&on_volume);
         }
         let _ = e.UnregisterEndpointNotificationCallback(&on_device);
     });

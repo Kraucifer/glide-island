@@ -63,6 +63,10 @@ impl Carrier {
 /// Leave the ground and land again, `up` pixels high, squashed a little on both occasions.
 /// The centre point of the visual is where it stands.
 pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
+    hop_later(v, up, time, Duration::ZERO)
+}
+/// `hop`, after a while.
+pub fn hop_later(v: &Visual, up: f32, time: Duration, after: Duration) -> Result<()> {
     if time.is_zero() {
         return Ok(());
     }
@@ -75,12 +79,52 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
             a.InsertKeyFrameWithEasingFunction(*t, *x, *e)?;
         }
         a.SetDuration(span(time))?;
+        a.SetDelayTime(span(after))?;
         v.StartAnimation(name, &a)
     };
     move_through(h!("Offset.Y"), &[(0.08, 0.0, &fall), (0.36, -up, &rise), (0.64, 0.0, &fall), (0.80, -up * 0.16, &rise), (1.0, 0.0, &fall)])?;
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// Run one number of `v` through `keys` (time from 0 to 1, value) in `time`, after `after`, easing in and out
+/// between them.
+fn through(v: &Visual, name: &HSTRING, keys: &[(f32, f32)], time: Duration, after: Duration) -> Result<()> {
+    let c = v.Compositor()?;
+    let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.37, Y: 0.0 }, Vector2 { X: 0.63, Y: 1.0 })?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    for (t, x) in keys {
+        a.InsertKeyFrameWithEasingFunction(*t, *x, &soft)?;
+    }
+    a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+    a.SetDelayTime(span(after))?;
+    v.StartAnimation(name, &a)
+}
+/// Rock to and fro around the centre point, `deg` degrees at first, fewer every time: the icons of iOS while the
+/// home screen is being arranged.
+pub fn rock(v: &Visual, deg: f32, time: Duration, after: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    through(v, h!("RotationAngleInDegrees"), &[(0.0, 0.0), (0.14, -deg), (0.34, deg * 0.8), (0.54, -deg * 0.5), (0.74, deg * 0.22), (1.0, 0.0)], time, after)
+}
+/// Squash and stretch like a rubber ball, standing on the centre point: rubberBand of animate.css.
+pub fn jelly(v: &Visual, time: Duration, after: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    let wide = [(0.0, 1.0), (0.3, 1.25), (0.4, 0.75), (0.5, 1.15), (0.65, 0.95), (0.75, 1.05), (1.0, 1.0)];
+    let tall: Vec<(f32, f32)> = wide.iter().map(|(t, x)| (*t, 2.0 - x)).collect();
+    through(v, h!("Scale.X"), &wide, time, after)?;
+    through(v, h!("Scale.Y"), &tall, time, after)
+}
+/// Go to `to` and back to `rest` once: what rises or swells under the pointer, shown without one.
+pub fn bump(v: &Visual, name: &HSTRING, rest: f32, to: f32, time: Duration, after: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    through(v, name, &[(0.0, rest), (0.35, to), (0.6, to), (1.0, rest)], time, after)
+}
+
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

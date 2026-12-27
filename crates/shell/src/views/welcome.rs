@@ -22,7 +22,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             mark(ui, rect(a.x, a.y, 44.0, 44.0));
             a.cut_top(62.0);
             ui.text(&format!("{} {}", tr("This is"), smooth_core::APP), a.cut_top(36.0), 26.0, 600, c.text);
-            a.cut_top(6.0);
+            a.cut_top(8.0);
             let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
             for (gl, t) in [
@@ -46,12 +46,12 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 a.cut_top(42.0),
                 &[(tr("Dark").into(), t == Theme::Dark, set(Theme::Dark)), (tr("Light").into(), t == Theme::Light, set(Theme::Light)), (tr("Like Windows").into(), t == Theme::Auto, set(Theme::Auto))],
             );
-            a.cut_top(14.0);
+            a.cut_top(12.0);
             ui.text(tr("Place on the screen"), a.cut_top(26.0), 12.5, 600, c.dim);
             let e = st.cfg.bar.edge;
             let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
             ui.segments(a.cut_top(42.0), &[(tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)), (tr("Top").into(), e == Edge::Top, set(Edge::Top))]);
-            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
+            ui.button(foot.cut_right(110.0).inset(8.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
         _ => {
@@ -75,7 +75,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
                 ui.toggle(r, pad, 16.0, on, t, act);
             }
-            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            ui.button(foot.cut_right(110.0).inset(8.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
             ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
         }
     }
@@ -83,7 +83,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(title, a.cut_top(36.0), 24.0, 600, ui.c.text);
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
-    a.cut_top(18.0);
+    a.cut_top(16.0);
 }
 /// The mark of the app: four drops around a point.
 pub fn mark(ui: &Ui, r: Rect) {

@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod away;
 mod app;
 mod clips;
+mod connect;
 mod drop;
 mod guard;
 mod icons;
@@ -9,6 +11,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod loupe;
 mod overlay;
 mod pick;
 mod render;
@@ -32,6 +35,7 @@ const HELP: &str = "smooth [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
+  --tray        an icon by the Windows clock that brings Smooth back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --version";
@@ -43,7 +47,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--check-glass" | "--check-tasks" | "--check-charge" | "--check-icon" | "--check-clean" | "--shot" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -54,7 +58,7 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    smooth_core::i18n::set_lang(util::system_look().lang);
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {
@@ -63,11 +67,38 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "--shot" => {
+            if let Err(e) = render::shot(if arg(1).is_empty() { "shot.png" } else { arg(1) }, arg(2) == "window") {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        "--check-glass" => {
+            if let Err(e) = render::check_glass(arg(1)) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        "--check-tasks" => render::check_tasks(),
+        "--check-charge" => render::check_charge(),
+        "--check-icon" => render::check_icon(arg(1), arg(2)),
+        "--check-pointer" => print!("{}", smooth_platform::shake::check()),
+        "--check-loupe" => {
+            if let Err(e) = loupe::check(if arg(1).is_empty() { "loupe.png" } else { arg(1) }, arg(2).parse().unwrap_or(3.0)) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        // Only looks: nothing is cleared.
+        "--check-clean" => println!("{:?}", smooth_platform::clean::look()),
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         taskbar::PLACE => taskbar::place(&args[1..]),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
+        "--tray" => away::run(),
+        "--iqair" => std::process::exit(connect::run()),
+        "--air-map" => std::process::exit(connect::run_map()),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {

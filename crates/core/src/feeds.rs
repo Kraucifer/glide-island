@@ -96,6 +96,69 @@ pub fn weather(json: &str) -> Option<Weather> {
     })
 }
 
+/// How clean the air is, as IQAir has it for the city nearest to the town.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Air {
+    /// The index of the US, 0 to 500.
+    pub aqi: u32,
+    /// What there is the most of: `PM2.5`, `O₃`; empty when unknown.
+    pub main: &'static str,
+    pub city: String,
+    /// When it was measured, in UTC seconds.
+    pub at: i64,
+}
+/// Why there is nothing to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AirTrouble {
+    /// The key is wrong, or has run out.
+    Key,
+    /// Asked more often than the plan allows.
+    Often,
+    /// No network, or an answer that makes no sense.
+    Silent,
+}
+impl AirTrouble {
+    pub fn of(http: Option<u16>) -> Self {
+        match http {
+            Some(401 | 403) => Self::Key,
+            Some(429) => Self::Often,
+            _ => Self::Silent,
+        }
+    }
+}
+impl Air {
+    /// 0 good, 1 moderate, 2 bad for some, 3 bad, 4 very bad, 5 dangerous.
+    pub fn level(&self) -> usize {
+        [50, 100, 150, 200, 300].iter().take_while(|m| self.aqi > **m).count()
+    }
+}
+/// A key of IQAir in what was copied: groups of 8, 4, 4, 4 and 12 hexadecimal digits and nothing else.
+pub fn air_key(copied: &str) -> Option<String> {
+    let t = copied.trim();
+    let hex = |p: &str| p.bytes().all(|b| b.is_ascii_hexdigit());
+    (t.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && t.split('-').all(hex)).then(|| t.to_string())
+}
+pub fn air(json: &str) -> Option<Air> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    if v["status"].as_str() != Some("success") {
+        return None;
+    }
+    let d = &v["data"];
+    let p = &d["current"]["pollution"];
+    let ts = p["ts"].as_str()?;
+    let n = |r: std::ops::Range<usize>| ts.get(r).and_then(|s| s.parse::<i64>().ok());
+    let main = match p["mainus"].as_str().unwrap_or("") {
+        "p2" => "PM2.5",
+        "p1" => "PM10",
+        "o3" => "O\u{2083}",
+        "n2" => "NO\u{2082}",
+        "s2" => "SO\u{2082}",
+        "co" => "CO",
+        _ => "",
+    };
+    Some(Air { aqi: p["aqius"].as_u64()?.min(999) as u32, main, city: d["city"].as_str().unwrap_or("").into(), at: Date::parse(ts.get(..10)?)?.at(n(11..13)? * 60 + n(14..16)?) })
+}
+
 /// The public contributions calendar of a GitHub profile: `(date, level 0-4, count)`, oldest first.
 pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     let attr = |tag: &str, k: &str| -> Option<String> {
@@ -122,6 +185,91 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     out
 }
 
+/// From what Steam keeps for a user: when each game was played last, and for how many minutes in all.
+pub fn playtimes(text: &str) -> std::collections::HashMap<String, (i64, u32)> {
+    let mut out = std::collections::HashMap::new();
+    let mut path: Vec<String> = vec![];
+    let mut name = String::new();
+    for l in text.lines().map(str::trim) {
+        match l {
+            "{" => path.push(std::mem::take(&mut name)),
+            "}" => drop(path.pop()),
+            _ => {
+                let mut q = l.split('"').skip(1).step_by(2);
+                let (Some(k), v) = (q.next(), q.next()) else { continue };
+                let Some(v) = v else {
+                    name = k.to_ascii_lowercase();
+                    continue;
+                };
+                // …/software/valve/steam/apps/<number>
+                let [.., steam, apps, app] = path.as_slice() else { continue };
+                if steam != "steam" || apps != "apps" {
+                    continue;
+                }
+                let e: &mut (i64, u32) = out.entry(app.clone()).or_default();
+                match k.to_ascii_lowercase().as_str() {
+                    "lastplayed" => e.0 = v.parse().unwrap_or(0),
+                    "playtime" => e.1 = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A game of Epic, as its launcher describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Epic {
+    pub name: String,
+    /// What starts it through the launcher.
+    pub link: String,
+    pub place: String,
+    pub exe: String,
+    pub size: u64,
+    pub ready: bool,
+}
+pub fn epic(json: &str) -> Option<Epic> {
+    let j: serde_json::Value = serde_json::from_str(json).ok()?;
+    let get = |k: &str| j[k].as_str().unwrap_or("").to_string();
+    // Additions and tools of the makers have manifests too.
+    if j["AppCategories"].as_array().is_some_and(|a| !a.iter().any(|c| c == "games")) || !get("MainGameAppName").is_empty() && get("MainGameAppName") != get("AppName") {
+        return None;
+    }
+    let link = format!("com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true", get("CatalogNamespace"), get("CatalogItemId"), get("AppName"));
+    Some(Epic {
+        name: Some(get("DisplayName")).filter(|n| !n.is_empty())?,
+        link: (!get("AppName").is_empty()).then_some(link)?,
+        place: get("InstallLocation"),
+        exe: get("LaunchExecutable"),
+        size: j["InstallSize"].as_u64().unwrap_or(0),
+        ready: !j["bIsIncompleteInstall"].as_bool().unwrap_or(false),
+    })
+}
+/// The value of an attribute of the first such tag in an XML file.
+pub fn attr(xml: &str, tag: &str, name: &str) -> Option<String> {
+    let mut rest = xml;
+    while let Some(i) = rest.find(&format!("<{tag}")) {
+        rest = &rest[i + 1 + tag.len()..];
+        if !rest.starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let inner = &rest[..rest.find('>')?];
+        let at = inner.match_indices(name).find(|(i, _)| inner[..*i].ends_with(char::is_whitespace) && inner[i + name.len()..].trim_start().starts_with('='));
+        if let Some((i, _)) = at {
+            let v = inner[i + name.len()..].trim_start()[1..].trim_start();
+            let q = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            return v[1..].split(q).next().map(|v| v.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\""));
+        }
+    }
+    None
+}
+/// The text of the first such tag in an XML file.
+pub fn inside(xml: &str, tag: &str) -> Option<String> {
+    let from = &xml[xml.find(&format!("<{tag}>"))? + tag.len() + 2..];
+    Some(from[..from.find('<')?].trim().to_string()).filter(|t| !t.is_empty())
+}
+
 /// `"key" "value"` pairs anywhere in a Valve KeyValues file.
 pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
     text.lines()
@@ -140,12 +288,30 @@ pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
 mod tests {
     use super::*;
     #[test]
+    fn a_key_is_told_from_other_text() {
+        let k = "0a1b2c3d-1111-4222-8333-0123456789ab";
+        assert_eq!(air_key(&format!(" {k}\r\n")).as_deref(), Some(k));
+        for no in ["", "hello", "0a1b2c3d-1111-4222-8333-0123456789a", "0a1b2c3d-1111-4222-8333-0123456789ag", "0a1b2c3d111142228333-0123456789ab", &format!("key {k}")] {
+            assert_eq!(air_key(no), None, "{no}");
+        }
+    }
+    #[test]
     fn picks_a_london() {
         let t = towns(
             r#"{"results":[{"name":"London","admin1":"England","country":"United Kingdom","latitude":51.5,"longitude":-0.1},{"name":"London","admin1":"Ontario","country":"Canada","latitude":42.9,"longitude":-81.2}]}"#,
         );
         assert_eq!(t[1].region, "Ontario, Canada");
         assert!(towns("{}").is_empty() && towns("x").is_empty());
+    }
+    #[test]
+    fn reads_the_air() {
+        let a = air(r#"{"status":"success","data":{"city":"Port Harcourt","state":"Rivers","country":"Nigeria","current":{"pollution":{"ts":"2026-12-24T03:30:00.000Z","aqius":151,"mainus":"p2","aqicn":76,"maincn":"p2"},"weather":{"tp":26}}}}"#).unwrap();
+        assert_eq!((a.aqi, a.main, a.city.as_str(), a.level()), (151, "PM2.5", "Port Harcourt", 3));
+        assert_eq!(a.at, Date::parse("2026-12-24").unwrap().at(210));
+        let level = |aqi| Air { aqi, ..a.clone() }.level();
+        assert_eq!([0, 50, 51, 100, 101, 200, 201, 300, 301, 500].map(level), [0, 0, 1, 1, 2, 3, 4, 4, 5, 5]);
+        assert!(air(r#"{"status":"fail","data":{"message":"Forbidden"}}"#).is_none() && air("x").is_none());
+        assert_eq!([Some(403), Some(429), Some(500), None].map(AirTrouble::of), [AirTrouble::Key, AirTrouble::Often, AirTrouble::Silent, AirTrouble::Silent]);
     }
     #[test]
     fn reads_weather() {
@@ -163,6 +329,60 @@ mod tests {
         let h = r#"<td data-date="2026-12-24" id="d-0-1" data-level="3" role="x"></td><td data-date="2026-12-23" id="d-0-0" data-level="0"></td>
           <tool-tip id="t1" for="d-0-1" x>13 contributions on December 24th.</tool-tip><tool-tip for="d-0-0">No contributions on December 23rd.</tool-tip>"#;
         assert_eq!(contributions(h), [(Date::new(2026, 12, 23), 0, 0), (Date::new(2026, 12, 24), 3, 13)]);
+    }
+    #[test]
+    fn reads_games_of_other_launchers() {
+        let j = r#"{"DisplayName":"Alan Wake","AppName":"Heron","CatalogNamespace":"n","CatalogItemId":"i","MainGameAppName":"Heron","AppCategories":["public","games"],"InstallLocation":"D:\\Epic\\AW","LaunchExecutable":"AW.exe","InstallSize":7,"bIsIncompleteInstall":false}"#;
+        let e = epic(j).unwrap();
+        assert_eq!((e.name.as_str(), e.place.as_str(), e.size, e.ready), ("Alan Wake", r"D:\Epic\AW", 7, true));
+        assert_eq!(e.link, "com.epicgames.launcher://apps/n%3Ai%3AHeron?action=launch&silent=true");
+        assert_eq!(epic(&j.replace(r#""MainGameAppName":"Heron""#, r#""MainGameAppName":"Other""#)), None);
+        assert_eq!(epic(&j.replace("games", "engines")), None);
+        assert_eq!(epic("{}"), None);
+        let x = r#"<Game><IdentityX Name="no"/><Identity Name="Mojang.Mine" Publisher="CN=1"/><ExecutableList><Executable Name="M.exe"
+            Id = 'Game'/></ExecutableList><ShellVisuals DefaultDisplayName="Tom &amp; Co"/><contentID> 105 </contentID></Game>"#;
+        assert_eq!(attr(x, "Identity", "Name").as_deref(), Some("Mojang.Mine"));
+        assert_eq!(attr(x, "Executable", "Id").as_deref(), Some("Game"));
+        assert_eq!(attr(x, "ShellVisuals", "DefaultDisplayName").as_deref(), Some("Tom & Co"));
+        assert_eq!((attr(x, "Identity", "Id"), attr("<Identity Name=", "Identity", "Name")), (None, None));
+        assert_eq!((inside(x, "contentID").as_deref(), inside(x, "other")), (Some("105"), None));
+    }
+    #[test]
+    fn reads_the_hours_of_steam() {
+        let t = r#""UserLocalConfigStore"
+        {
+            "Software"
+            {
+                "Valve"
+                {
+                    "Steam"
+                    {
+                        "apps"
+                        {
+                            "500"
+                            {
+                                "LastPlayed"		"17"
+                                "playTime"		"120"
+                                "cloud"
+                                {
+                                    "playTime"		"9"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "apps"
+            {
+                "500"
+                {
+                    "playTime"		"1"
+                }
+            }
+        }"#;
+        let p = playtimes(t);
+        assert_eq!((p.len(), p["500"]), (1, (17, 120)));
+        assert!(playtimes("}\n}\n{\n\"").is_empty());
     }
     #[test]
     fn reads_steam() {

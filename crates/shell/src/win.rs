@@ -63,7 +63,7 @@ pub enum Call {
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
-    static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static POINTER: Cell<Pointer> = const { Cell::new(Pointer::Arrow) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -98,14 +98,38 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
-/// The pointer over text: a text cursor.
-pub fn text_cursor(on: bool) {
-    if TEXT_CURSOR.replace(on) != on {
-        unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
-                SetCursor(Some(c));
-            }
+/// What the pointer looks like over our windows: a text cursor over text, arrows over an edge that can be dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pointer {
+    Arrow,
+    Text,
+    /// Left and right.
+    Across,
+    /// Up and down.
+    Along,
+    /// Top left and bottom right.
+    Falling,
+    /// Bottom left and top right.
+    Rising,
+}
+fn show_pointer(p: Pointer) {
+    let id = match p {
+        Pointer::Arrow => IDC_ARROW,
+        Pointer::Text => IDC_IBEAM,
+        Pointer::Across => IDC_SIZEWE,
+        Pointer::Along => IDC_SIZENS,
+        Pointer::Falling => IDC_SIZENWSE,
+        Pointer::Rising => IDC_SIZENESW,
+    };
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, id) {
+            SetCursor(Some(c));
         }
+    }
+}
+pub fn pointer(p: Pointer) {
+    if POINTER.replace(p) != p {
+        show_pointer(p);
     }
 }
 
@@ -144,9 +168,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
             }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
+                show_pointer(POINTER.get());
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -270,6 +292,10 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         }
         Ok((id(show), id(input)))
     }
+}
+/// A window nobody sees, for a reserved strip: Windows gives each window one strip only.
+pub fn anchor() -> Result<isize> {
+    unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(GetModuleHandleW(None)?.into()), None).map(id) }
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
 pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {

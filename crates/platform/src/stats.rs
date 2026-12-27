@@ -36,6 +36,35 @@ pub struct Process {
     pub exe: String,
     pub cpu: f32,
     pub memory: u64,
+    /// Bytes read and written a second, files and devices together.
+    pub io: f64,
+}
+impl Process {
+    /// Count another one in.
+    pub fn add(&mut self, p: &Process) {
+        self.cpu += p.cpu;
+        self.memory += p.memory;
+        self.io += p.io;
+    }
+}
+/// How many programs the small task manager names.
+pub const ROWS: usize = 8;
+/// The first `n`, then all the others added together, without a name.
+fn shorten(mut list: Vec<Process>, n: usize) -> Vec<Process> {
+    if list.len() > n {
+        let mut rest = Process { exe: String::new(), cpu: 0.0, memory: 0, io: 0.0 };
+        list.drain(n..).for_each(|p| rest.add(&p));
+        list.push(rest);
+    }
+    list
+}
+/// What the hungriest programs are picked by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum By {
+    #[default]
+    Cpu,
+    Memory,
+    Disk,
 }
 
 #[derive(Default)]
@@ -44,8 +73,10 @@ pub struct Sampler {
     net: Option<(u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: std::collections::HashMap<u32, (i64, i64)>,
-    per_process: std::collections::HashMap<u32, u64>,
+    /// Processor time and bytes moved of each process at the last look.
+    per_process: std::collections::HashMap<u32, (u64, u64)>,
     process_total: u64,
+    process_at: Option<Instant>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -95,12 +126,19 @@ impl Sampler {
         self.drives = seen;
     }
 
-    /// The hungriest programs, processes of one program added together.
-    pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
+    /// The hungriest programs, processes of one program added together; last, without a name, all the others.
+    pub fn top(&mut self, n: usize, by: By) -> Vec<Process> {
+        let all = self.all(by);
+        shorten(all, n)
+    }
+    /// Every program that runs, processes of one program added together, the hungriest first.
+    pub fn all(&mut self, by: By) -> Vec<Process> {
         let mut out: Vec<Process> = vec![];
         let mut seen = std::collections::HashMap::new();
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
+        let now = Instant::now();
+        let secs = self.process_at.map_or(0.0, |at| (now - at).as_secs_f64());
         unsafe {
             let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
             let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -112,19 +150,26 @@ impl Sampler {
                     let _ = GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
                     let (mut a, mut b, mut k, mut u) = Default::default();
                     let _ = GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u);
+                    let mut io = IO_COUNTERS::default();
+                    let _ = GetProcessIoCounters(p, &mut io);
+                    let moved = io.ReadTransferCount + io.WriteTransferCount;
                     let (mut buf, mut len) = ([0u16; 1024], 1024u32);
                     let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
                     let _ = CloseHandle(p);
                     let used = ft(k) + ft(u);
-                    let cpu = self.per_process.get(&pid).map_or(0.0, |old| used.saturating_sub(*old) as f32 / dt as f32);
-                    seen.insert(pid, used);
+                    let (cpu, rate) = match self.per_process.get(&pid) {
+                        Some(&(was, was_moved)) => (used.saturating_sub(was) as f32 / dt as f32, if secs > 0.0 { moved.saturating_sub(was_moved) as f64 / secs } else { 0.0 }),
+                        None => (0.0, 0.0),
+                    };
+                    seen.insert(pid, (used, moved));
                     if !exe.is_empty() {
                         match out.iter_mut().find(|o| o.exe == exe) {
                             Some(o) => {
                                 o.cpu += cpu;
                                 o.memory += c.PrivateUsage as u64;
+                                o.io += rate;
                             }
-                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64 }),
+                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64, io: rate }),
                         }
                     }
                 }
@@ -134,14 +179,49 @@ impl Sampler {
         }
         self.per_process = seen;
         self.process_total = total;
-        if by_memory {
-            out.sort_by_key(|p| std::cmp::Reverse(p.memory));
-        } else {
-            out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
-        }
-        out.truncate(n);
+        self.process_at = Some(now);
+        sort(&mut out, by);
         out
     }
+}
+
+/// The hungriest first, by what was asked; ties by memory.
+pub fn sort(list: &mut [Process], by: By) {
+    match by {
+        By::Memory => list.sort_by_key(|p| std::cmp::Reverse(p.memory)),
+        By::Cpu => list.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory))),
+        By::Disk => list.sort_by(|a, b| b.io.total_cmp(&a.io).then(b.memory.cmp(&a.memory))),
+    }
+}
+/// The processes of a program, by the full path of its file.
+pub fn pids_of(exe: &str) -> Vec<u32> {
+    let mut out = vec![];
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
+                let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+                let path = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
+                let _ = CloseHandle(p);
+                if path.eq_ignore_ascii_case(exe) {
+                    out.push(pid);
+                }
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+/// Whether a program may be ended from the small task manager: not a part of Windows, and not Smooth itself.
+pub fn endable(exe: &str) -> bool {
+    static ME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let me = ME.get_or_init(|| std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + "\\";
+    !exe.is_empty() && !exe.to_lowercase().starts_with(&windows) && !exe.eq_ignore_ascii_case(me)
 }
 
 fn traffic() -> (u64, u64) {
@@ -209,6 +289,27 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_may_be_ended() {
+        assert!(endable(r"C:\Program Files\Telegram\Telegram.exe"));
+        assert!(!endable(r"C:\Windows\explorer.exe"));
+        assert!(!endable(r"c:\windows\System32\svchost.exe"));
+        assert!(!endable(""));
+        assert!(!endable(&std::env::current_exe().unwrap().to_string_lossy()));
+    }
+    #[test]
+    fn those_not_named_are_added_together() {
+        let p = |exe: &str, cpu, memory, io| Process { exe: exe.into(), cpu, memory, io };
+        let all = vec![p("a", 0.5, 30, 1.0), p("b", 0.25, 20, 2.0), p("c", 0.125, 10, 4.0)];
+        assert_eq!(shorten(all.clone(), 3), all);
+        assert_eq!(shorten(all.clone(), 1), [all[0].clone(), p("", 0.375, 30, 6.0)]);
+    }
+    #[test]
+    fn finds_its_own_process() {
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert!(pids_of(&me).contains(&std::process::id()));
+        assert!(pids_of(&me.to_uppercase()).contains(&std::process::id()));
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

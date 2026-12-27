@@ -105,23 +105,24 @@ pub fn countdown(secs: i64) -> String {
 
 /// `4h 13m`, `8m`, `20s`.
 pub fn span(secs: i64) -> String {
+    use crate::i18n::unit;
     if (1..60).contains(&secs) {
-        return format!("{secs}s");
+        return format!("{secs}{}", unit("s"));
     }
     let m = (secs.max(0) + 30) / 60;
     if m >= 1440 {
-        format!("{}d {}h", m / 1440, m / 60 % 24)
+        format!("{}{} {}{}", m / 1440, unit("d"), m / 60 % 24, unit("h"))
     } else if m >= 60 {
-        format!("{}h {}m", m / 60, m % 60)
+        format!("{}{} {}{}", m / 60, unit("h"), m % 60, unit("m"))
     } else {
-        format!("{m}m")
+        format!("{m}{}", unit("m"))
     }
 }
 
 /// The same without rounding, for what somebody has asked for: `1m 30s`.
 pub fn exact(secs: i64) -> String {
     match secs {
-        61..3600 if secs % 60 != 0 => format!("{}m {}s", secs / 60, secs % 60),
+        61..3600 if secs % 60 != 0 => format!("{}{} {}{}", secs / 60, crate::i18n::unit("m"), secs % 60, crate::i18n::unit("s")),
         _ => span(secs),
     }
 }

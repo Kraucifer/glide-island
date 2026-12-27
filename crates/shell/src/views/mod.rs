@@ -1,6 +1,11 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod calendar;
 pub mod clips;
+pub mod clock;
+pub mod flags;
+pub mod hints;
+pub mod games;
 pub mod home;
 pub mod menu;
 pub mod quick;
@@ -42,6 +47,12 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const KEYBOARD: u32 = 1 << 25;
+    /// The second hand of the clock face.
+    pub const SECONDS: u32 = 1 << 26;
+    pub const CHARGE: u32 = 1 << 27;
+    /// Only where something is changed: nothing has to be painted again.
+    pub const PLACE: u32 = 1 << 28;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -57,14 +68,18 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Calendar => tr("Calendar").into(),
+        What::Clock => tr("Clock").into(),
+        What::Layouts | What::Picker => tr("Keyboard layout").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
+        What::Menu(Menu::Reset) => tr("Are you sure?").into(),
         What::Menu(_) => tr("Menu").into(),
-        What::Tip(t) => t.clone(),
+        What::Tip(t) => games::tipped(st, t).map_or_else(|| t.clone(), |(_, i)| i.name),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -74,11 +89,25 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) => TRAY | ICONS,
+        What::Island(I::Charge) => CHARGE,
+        What::Island(I::Weather) => WEATHER | CLOCK,
+        What::Island(I::Layout) => KEYBOARD,
+        // The same whatever happens.
+        What::Island(I::Clean | I::Calculator | I::Snip) => 0,
+        What::Island(I::Games) => ICONS,
+        What::Island(I::Shelf) | What::Widget(I::Shelf) => ICONS | VIEW,
+        What::Widget(I::Air) => WEATHER | CLOCK | VIEW,
+        What::Island(I::Clip) => LISTS,
+        What::Island(I::Air) => WEATHER,
+        What::Widget(I::Games) => ICONS | VIEW | EDIT,
+        What::Widget(I::Charge) => CHARGE | VIEW,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Island(I::System) => STATS,
+        What::Widget(I::System) => STATS | ICONS | NET | VIEW | EDIT,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
@@ -92,10 +121,15 @@ pub fn topics(w: &What) -> u32 {
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
-        What::Weather => WEATHER,
+        What::Weather => WEATHER | VIEW,
+        What::Calendar => AGENDA | LISTS | CLOCK | EDIT | VIEW,
+        What::Clock => CLOCK | SECONDS | VIEW,
+        What::Layouts => KEYBOARD | VIEW,
+        What::Picker => KEYBOARD | VIEW | EDIT,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
+        What::Tip(t) if t.starts_with(games::TIP) => ICONS | VIEW,
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
@@ -141,11 +175,20 @@ pub fn key(st: &State, w: &What) -> Key {
             },
             String::new(),
         ),
-        What::Island(i) => (format!("{i:?}"), String::new()),
+        // At another edge it is another page: icons stand on another ground there.
+        What::Island(i) => (format!("{i:?}{:?}", st.cfg.bar.rim(*i)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        // Pins, all apps, the letters and a folder are lists under the same chrome.
+        What::Start => (
+            format!("start{}", st.draft(Field::Search).is_empty()),
+            format!("{}{}{}{}{}", st.start_all, st.start_letters, st.start_folder.is_some(), st.cfg.bar.start_list, st.cfg.bar.all_tiles),
+        ),
+        What::Widget(I::Games) => {
+            let l = &st.cfg.library;
+            ("games".into(), format!("{:?}{:?}{}{:?}{:?}{}{}", l.view, l.sort, l.back, l.split, st.games_tab, l.shelf, l.shelf_left))
+        }
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
@@ -165,10 +208,22 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
+        What::Widget(smooth_core::config::Island::Games) => games::size(st, ctx),
+        What::Widget(smooth_core::config::Island::Shelf) => games::every_size(st, ctx),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
+        What::Calendar => calendar::size(st, ctx),
+        What::Clock => clock::size(),
+        What::Layouts => hints::layouts_size(st),
+        What::Picker => hints::picker_size(st, sh),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
+        What::Tip(t) if t.starts_with(games::TIP) => games::tipped(st, t).map_or((1.0, 1.0), |(_, i)| games::tip_size(sh, &i)),
+        What::Tip(t) if hints::keyed(t) => hints::keyed_size(sh, t),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Settings(_) if st.cfg.general.settings_big => {
+            let r = crate::layout::room(st, ctx);
+            (r.w, r.h)
+        }
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
@@ -184,12 +239,59 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 }
 
 /// Corner radius of the glass.
+/// How much room things leave around them (Settings → Appearance), as a multiple of what is drawn.
+static AIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+/// Spacing of `v` with the room the user wants, kept on the 4-pixel grid.
+pub fn air(v: f32) -> f32 {
+    let k = f32::from_bits(AIR.load(std::sync::atomic::Ordering::Relaxed));
+    if v <= 0.0 || k == 1.0 {
+        return v;
+    }
+    ((v * k / 4.0).round() * 4.0).max(4.0)
+}
+/// A size of `v` that takes one step of the 4-pixel grid less or more with the room the user wants: rows, and the gaps
+/// between them, where a share of so little would round to nothing.
+pub fn room(v: f32) -> f32 {
+    let k = f32::from_bits(AIR.load(std::sync::atomic::Ordering::Relaxed));
+    (v + if k < 1.0 { -4.0 } else if k > 1.0 { 4.0 } else { 0.0 }).max(4.0)
+}
+/// Take the room and roundness from the settings; cheap, called before every layout.
+pub fn set_shape(cfg: &smooth_core::config::Config) {
+    AIR.store(cfg.look.air.factor().to_bits(), std::sync::atomic::Ordering::Relaxed);
+    smooth_compose::painter::set_round(cfg.look.round());
+    use smooth_compose::glass::{set_pop, Pop};
+    use smooth_core::config::Appear;
+    set_pop(match cfg.look.appear {
+        Appear::Ios => Pop::Zoom,
+        Appear::Fade => Pop::Fade,
+        Appear::Slide => Pop::Slide,
+        Appear::Lamp => Pop::Lamp,
+    });
+}
+
+/// How round a surface is: as drawn, times the roundness set; never rounder than a pill, and a large panel never
+/// so round that its corners would cut into what it shows.
 pub fn radius(w: &What, h: f32) -> f32 {
+    radius_at(smooth_compose::painter::round(), w, h)
+}
+/// `radius`, with the interface `k` times as round as drawn.
+pub fn radius_at(k: f32, w: &What, h: f32) -> f32 {
+    let drawn = drawn_radius(w, h);
+    (drawn * k).min(h / 2.0).min(PANEL_MOST.max(drawn))
+}
+/// The roundest a large panel gets.
+pub const PANEL_MOST: f32 = 44.0;
+fn drawn_radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
+        What::Tip(t) if t.starts_with(games::TIP) => 18.0,
+        What::Tip(t) if hints::keyed(t) => 14.0,
         What::Tip(_) => 11.0,
+        What::Layouts => 20.0,
+        What::Picker => 24.0,
+        What::Clock => 30.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
@@ -206,8 +308,20 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
+        What::Widget(smooth_core::config::Island::Games) => games::draw(ui),
+        What::Widget(smooth_core::config::Island::Shelf) => games::draw_every(ui),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
+        What::Calendar => calendar::draw(ui),
+        What::Clock => clock::draw(ui),
+        What::Layouts => hints::layouts(ui),
+        What::Picker => hints::picker(ui),
+        What::Tip(t) if t.starts_with(games::TIP) => {
+            if let Some((_, i)) = games::tipped(ui.st, t) {
+                games::draw_tip(ui, &i)
+            }
+        }
+        What::Tip(t) if hints::keyed(t) => hints::draw_keyed(ui, t),
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
@@ -225,11 +339,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home => home::body(ui),
+        What::Calendar => calendar::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Widget(smooth_core::config::Island::Games) => games::body(ui),
+        What::Widget(smooth_core::config::Island::Shelf) => games::every_body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }
@@ -239,15 +356,46 @@ pub fn body(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     #[test]
+    fn every_roundness_can_be_told_from_the_next() {
+        use smooth_compose::painter::corner_at;
+        use smooth_core::config::{Island, Roundness};
+        let all = |f: &dyn Fn(f32) -> f32| Roundness::ALL.iter().map(|r| f(r.factor())).collect::<Vec<f32>>();
+        let rising = |v: &[f32], by: f32| v.windows(2).all(|w| w[1] - w[0] >= by);
+        // Panels and the rows and cards inside them: each step at least 2 pixels rounder; small buttons at least 1.
+        for (what, v, by) in [
+            ("panel", all(&|k| radius_at(k, &What::Home, 600.0)), 2.0),
+            ("menu", all(&|k| radius_at(k, &What::Menu(crate::state::Menu::Power), 300.0)), 2.0),
+            ("row", all(&|k| corner_at(k, 14.0, 520.0, 52.0)), 2.0),
+            ("button", all(&|k| corner_at(k, 10.0, 120.0, 36.0)), 1.0),
+        ] {
+            assert!(rising(&v, by), "{what}: {v:?}");
+        }
+        assert_eq!(radius_at(Roundness::Soft.factor(), &What::Home, 600.0), 24.0);
+        // Islands are pills unless the corners are smaller than that.
+        let island = all(&|k| radius_at(k, &What::Island(Island::Apps), 44.0));
+        assert!(island[0] < island[1] && island[1] < island[2] && island[3] == 22.0 && island[4] == 22.0, "{island:?}");
+        // Nothing large turns into a stadium.
+        assert!(radius_at(Roundness::Capsule.factor(), &What::Home, 600.0) <= PANEL_MOST);
+        assert!(corner_at(Roundness::Capsule.factor(), 14.0, 520.0, 400.0) <= smooth_compose::painter::MOST);
+    }
+    #[test]
     fn only_the_list_changes_under_the_same_chrome() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
         let mut st = State::new(Default::default(), look);
+        st.tab = Tab::Stash;
         let home = key(&st, &What::Home);
-        st.tab = Tab::Todo;
-        let todo = key(&st, &What::Home);
-        assert_eq!(change(&home, &todo), Change::Content);
-        st.month = true;
-        assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
+        st.tab = Tab::Notes;
+        let notes = key(&st, &What::Home);
+        assert_eq!(change(&home, &notes), Change::Content);
+        st.day = st.day.add(1);
+        assert_eq!(change(&notes, &key(&st, &What::Home)), Change::InPlace);
+        // The pins, all apps and the letters are lists under the same search field.
+        let pins = key(&st, &What::Start);
+        st.start_all = true;
+        let all = key(&st, &What::Start);
+        assert_eq!(change(&pins, &all), Change::Content);
+        st.start_letters = true;
+        assert_eq!(change(&all, &key(&st, &What::Start)), Change::Content);
         assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
         let clips = key(&st, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;

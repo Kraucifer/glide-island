@@ -70,6 +70,71 @@ impl Sort {
     pub const ALL: [Sort; 4] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files];
 }
 
+/// Whether a word looks like a password or a key: nothing one would want in sight on a bar. Rather one too many than
+/// one too few.
+fn secret(w: &str, strict: bool) -> bool {
+    let n = w.chars().count();
+    if !(8..=512).contains(&n) || w.contains("://") || w.contains('\\') || w.starts_with(['/', '#']) {
+        return false;
+    }
+    // An address, or a file by its name.
+    if let Some((a, b)) = w.split_once('@') {
+        let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "._-+".contains(c));
+        if plain(a) && plain(b) && b.rsplit_once('.').is_some_and(|(_, e)| e.len() > 1 && e.chars().all(char::is_alphabetic)) {
+            return false;
+        }
+    }
+    if let Some((a, e)) = w.rsplit_once('.') {
+        let file = (2..=5).contains(&e.len()) && e.starts_with(|c: char| c.is_ascii_lowercase()) && e.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        if file && a.chars().all(|c| c.is_alphanumeric() || "._-()".contains(c)) {
+            return false;
+        }
+    }
+    if ["sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "eyJ"].iter().any(|p| w.starts_with(p)) && n >= 16 {
+        return true;
+    }
+    // Several words in one, such as the name of a branch.
+    let lower = |p: &str| p.chars().all(char::is_lowercase) || p.len() <= 4 && p.chars().all(|c| c.is_ascii_digit());
+    if !strict && w.contains(['-', '/', '_']) && w.split(['-', '/', '_']).all(lower) {
+        return false;
+    }
+    let has = |f: fn(char) -> bool| w.chars().any(f);
+    let (letters, digits) = (has(char::is_alphabetic), has(|c| c.is_ascii_digit()));
+    let sign = has(|c| !c.is_alphanumeric());
+    let kinds = [has(char::is_lowercase), has(char::is_uppercase), digits, sign].into_iter().filter(|x| *x).count();
+    if strict { kinds == 4 || letters && digits && n >= 20 } else { letters && digits || kinds >= 3 && letters }
+}
+/// The beginning and the end of a word, and stars between them: as many whatever its length.
+fn starred(w: &str) -> String {
+    let v: Vec<char> = w.chars().collect();
+    let (from, to) = if v.len() < 8 { (1, 0) } else { (2, 1) };
+    v.iter().take(from).chain(&['*'; 6]).chain(&v[v.len() - to.min(v.len())..]).collect()
+}
+/// A line with everything in it that looks like a password hidden behind stars.
+pub fn masked(line: &str) -> String {
+    const NAMES: [&str; 11] = ["password", "passwd", "pass", "pwd", "token", "secret", "key", "пароль", "пасс", "ключ", "parol"];
+    let words: Vec<&str> = line.split(' ').collect();
+    // Among a few words, as a name with its password, less is needed than in the middle of a text.
+    let strict = words.len() > 3;
+    // `password: …` says it by itself, whatever comes after it.
+    let mut after = false;
+    let one = |w: &&str| {
+        if std::mem::take(&mut after) && !["=", ":", "-", ""].contains(w) {
+            return starred(w);
+        }
+        let low = w.to_lowercase();
+        let named = |s: &str| NAMES.iter().any(|n| s.trim_matches(['"', '\'', '{', ',']).ends_with(n));
+        if let Some(at) = low.find([':', '=']).filter(|at| named(&low[..*at])) {
+            // Lower case can be longer than what it was made of.
+            let Some((head, rest)) = w.get(..=at).zip(w.get(at + 1..)) else { return starred(w) };
+            after = rest.is_empty();
+            return if rest.is_empty() { head.into() } else { format!("{head}{}", starred(rest)) };
+        }
+        if secret(w, strict) { starred(w) } else { w.to_string() }
+    };
+    words.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
 impl StashItem {
     /// The picture that stands for it: itself, or the first one among copied files.
     pub fn face(&self) -> Option<&str> {
@@ -263,6 +328,24 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passwords_are_starred() {
+        for (line, want) in [
+            ("Qwerty123", "Qw******3"),
+            ("correct!Horse", "co******e"),
+            ("user@mail.ru hunter2024", "user@mail.ru hu******4"),
+            ("password: abc", "password: a******"),
+            ("3f2a9c1e-7b4d-4e8a-9c0f-1a2b3c4d5e6f", "3f******f"),
+            ("Пароль=Весна", "Пароль=В******"),
+            ("sk-abcdefghijklmnopqrst", "sk******t"),
+            ("log in with tY7#kQ!2zz today please", "log in with tY******z today please"),
+        ] {
+            assert_eq!(masked(line), want);
+        }
+        for line in ["Hello", "a usual sentence with 25 words in 2026", "user@mail.ru", "https://example.com/Path1", r"C:\Users\Me\File1.txt", "Report_2024.pdf", "+998 90 123-45-67", "well-known", "claude/fix-login-22", "photo_from_2024", "#A1B2C3", "24.12.2026", "Key points: three"] {
+            assert_eq!(masked(line), line);
+        }
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();

@@ -4,13 +4,16 @@ use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 
-const PAD: f32 = 16.0;
+/// Padding of the panel, with the room the user wants.
+fn pad() -> f32 {
+    super::air(16.0)
+}
 const HEAD: f32 = 32.0;
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     let n = n.max(1);
-    let room = (ctx.w * 0.86 - 2.0 * PAD, ctx.h * 0.74 - 2.0 * PAD);
+    let room = (ctx.w * 0.86 - 2.0 * pad(), ctx.h * 0.74 - 2.0 * pad());
     let tile = |cols: usize| (room.0 / cols as f32).min(330.0).min((room.1 / n.div_ceil(cols) as f32 - HEAD) * 1.6);
     // As big as possible while everything fits. Several ways to do that: rather wide than tall, and full rows.
     let most = (1..=n.min(9)).map(tile).fold(0.0, f32::max);
@@ -30,15 +33,15 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         return (380.0, 130.0 + filter);
     }
     let (cols, w, h) = grid(n, ctx);
-    ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
+    ((cols as f32 * w + 2.0 * pad()).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * pad() + filter)
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut a = ui.p.area().inset(pad(), pad());
     if !st.draft(Field::Filter).is_empty() {
         let mut f = a.cut_top(34.0);
-        a.cut_top(6.0);
+        a.cut_top(8.0);
         ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
         ui.edit(f, Field::Filter, "", 14.0);
     }
@@ -60,7 +63,7 @@ pub fn draw(ui: &mut Ui) {
         s.glow = None;
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
+        t.cut_left(8.0);
         if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
@@ -84,7 +87,7 @@ mod tests {
             let ctx = Ctx { apps: 0, monitor: 0, w, h };
             for n in 1..60 {
                 let (cols, tw, th) = grid(n, ctx);
-                assert!(cols as f32 * tw + 2.0 * PAD <= w && n.div_ceil(cols) as f32 * th + 2.0 * PAD <= h * 0.8, "{n} on {w}x{h}");
+                assert!(cols as f32 * tw + 2.0 * pad() <= w && n.div_ceil(cols) as f32 * th + 2.0 * pad() <= h * 0.8, "{n} on {w}x{h}");
                 assert!(tw > 40.0, "{n} on {w}x{h}: {tw}");
             }
         }

@@ -29,10 +29,15 @@ pub mod g {
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
     pub const DOWNLOAD: char = '\u{E896}';
+    pub const BROOM: char = '\u{EA99}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
+    /// The buttons in the corner of a window.
+    pub const MINIMIZE: char = '\u{E921}';
+    pub const MAXIMIZE: char = '\u{E922}';
+    pub const RESTORE: char = '\u{E923}';
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
@@ -43,6 +48,7 @@ pub mod g {
     pub const FILE: char = '\u{E8A5}';
     pub const GLOBE: char = '\u{E774}';
     pub const CALC: char = '\u{E8EF}';
+    pub const CROP: char = '\u{E7A8}';
     pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
@@ -70,11 +76,11 @@ pub mod g {
     pub const LEAF: char = '\u{EC0A}';
     pub const SPEED: char = '\u{EC4A}';
     pub const CODE: char = '\u{E943}';
+    pub const TERMINAL: char = '\u{E756}';
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
-    pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
     pub const BOLT: char = '\u{E945}';
     pub const SCREEN: char = '\u{E7F4}';
@@ -82,9 +88,34 @@ pub mod g {
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const EDIT: char = '\u{E70F}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const MIC_OFF: char = '\u{F781}';
+    pub const TO_FRONT: char = '\u{E898}';
+    pub const TASKBAR: char = '\u{E75B}';
+    pub const RENAME: char = '\u{E8AC}';
+    pub const MOUSE: char = '\u{E962}';
+    pub const GAMEPAD: char = '\u{E7FC}';
+    pub const PHONE: char = '\u{E8EA}';
+    pub const LIST: char = '\u{EA37}';
+    pub const TILES: char = '\u{ECA5}';
+    /// A character and the letter A: languages.
+    pub const LANGUAGE: char = '\u{E775}';
+    pub const POPOUT: char = '\u{E8A7}';
+    // The sections of the settings, in the list on the left.
+    pub const THEME: char = '\u{E7A1}';
+    pub const DROP: char = '\u{EB42}';
+    pub const SHAPE: char = '\u{E7FB}';
+    pub const LAYERS: char = '\u{E81E}';
+    pub const SPARKLE: char = '\u{F4A5}';
+    pub const SLIDERS: char = '\u{E9E9}';
+    pub const GRIP: char = '\u{E76F}';
+    pub const GRID: char = '\u{E8A9}';
+    pub const REPORT: char = '\u{E9F9}';
+    pub const MAIL: char = '\u{E715}';
+    pub const SWITCH: char = '\u{E8CB}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -140,6 +171,8 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    /// Our own settings among the apps.
+    Gear,
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -147,7 +180,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Mark, Drawn::Mark) | (Drawn::Gear, Drawn::Gear) => true,
             _ => false,
         }
     }
@@ -163,6 +196,8 @@ pub struct Out {
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    /// The row of apps: which one comes first, and where the row is.
+    pub rolled: Option<(usize, Rect)>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
@@ -192,6 +227,8 @@ pub struct Ctx {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Primary,
+    /// The accent deep enough for white letters, whatever the accent.
+    White,
     Normal,
     Quiet,
 }
@@ -246,6 +283,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
         let (bg, fg) = match kind {
             Kind::Primary => (self.c.accent, self.c.on_accent),
+            Kind::White => (smooth_core::color::under_white(self.c.accent), Color::WHITE),
             Kind::Normal => (self.c.track, self.c.text),
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
@@ -320,7 +358,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = f.secret();
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(t.text.clone());
         if shown.is_empty() {
@@ -353,7 +391,12 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         match i {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
-            IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
+            IconRef::App(k) if k == SETTINGS => draw_sprite(self.p, &self.c, &Drawn::Gear, r),
+            IconRef::App(k) => match self.st.icon(k) {
+                Some(b) => self.p.image_fit(&b, r.center(r.w * optical(&b), r.h * optical(&b)), 1.0),
+                None => letter(self.p, &self.c, &self.st.app_name(k), r),
+            },
+            IconRef::File(k) => match self.st.icon(k) {
                 Some(b) => self.p.image_fit(&b, r, 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
             },
@@ -392,6 +435,11 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Gear => {
+            let q = r.center(r.w * 0.9, r.h * 0.9);
+            p.fill_gradient(q, q.h * 0.28, &[(0.0, c.accent.mix(Color::WHITE, 0.18)), (1.0, c.accent.mix(Color::BLACK, 0.22))], false);
+            p.icon(g::SETTINGS, q, q.h * 0.62, Color::WHITE);
+        }
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -413,5 +461,17 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", if smooth_core::i18n::comma() { s.replace('.', ",") } else { s })
+}
+
+/// How much smaller to draw an app icon that reaches the edges of its picture (Opera's, for one), so that it looks
+/// as big as those drawn with the usual margin.
+pub fn optical(b: &smooth_compose::painter::Bitmap) -> f32 {
+    const USUAL: f32 = 0.9;
+    let e = b.extent();
+    if e > USUAL {
+        USUAL / e
+    } else {
+        1.0
+    }
 }

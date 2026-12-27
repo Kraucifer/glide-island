@@ -88,6 +88,17 @@ pub struct Todo {
 pub struct OwnEvent {
     pub title: String,
     pub start: i64,
+    /// Written down with a time, even 00:00; without one it is for the whole day.
+    #[serde(default)]
+    pub timed: bool,
+}
+
+/// How long a game added by hand has been in front, and when it was last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Played {
+    pub secs: i64,
+    pub last: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

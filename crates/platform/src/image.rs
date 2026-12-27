@@ -195,8 +195,51 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+/// Some icons carry a faint square around the drawing: unseen on white, a pale frame on glass.
+/// When the edge is faint nearly all the way round and empty a little further in, that band goes.
+fn unframe(p: &mut Pixels) {
+    let (w, h) = (p.w as usize, p.h as usize);
+    if w < 16 || h < 16 {
+        return;
+    }
+    let a = |p: &Pixels, x: usize, y: usize| p.bgra[(y * w + x) * 4 + 3];
+    // How much of the ring `d` pixels in from the edge passes `test`.
+    let share = |p: &Pixels, d: usize, test: &dyn Fn(u8) -> bool| {
+        let (mut yes, mut all) = (0, 0);
+        for x in d..w - d {
+            for y in [d, h - 1 - d] {
+                all += 1;
+                yes += test(a(p, x, y)) as usize;
+            }
+        }
+        for y in d + 1..h - 1 - d {
+            for x in [d, w - 1 - d] {
+                all += 1;
+                yes += test(a(p, x, y)) as usize;
+            }
+        }
+        yes as f32 / all.max(1) as f32
+    };
+    const FAINT: u8 = 110;
+    let edge = share(p, 0, &|v| v > 0 && v <= FAINT).max(share(p, 1, &|v| v > 0 && v <= FAINT));
+    let band = (w.min(h) / 16).max(3);
+    let inside = share(p, band + 1, &|v| v <= 12);
+    if edge < 0.75 || inside < 0.6 {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let near = x < band || y < band || x >= w - band || y >= h - band;
+            if near && a(p, x, y) <= FAINT {
+                p.bgra[(y * w + x) * 4..][..4].fill(0);
+            }
+        }
+    }
+}
+
 /// Trim transparent margins, so icons from different sources end up the same size.
-pub fn trim(p: Pixels) -> Pixels {
+pub fn trim(mut p: Pixels) -> Pixels {
+    unframe(&mut p);
     let (w, h) = (p.w as usize, p.h as usize);
     let on = |x: usize, y: usize| p.bgra[(y * w + x) * 4 + 3] > 12;
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
@@ -244,6 +287,26 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    #[test]
+    fn a_faint_frame_goes_and_a_plate_stays() {
+        // A drawing in the middle, inside a pale square two pixels wide.
+        let mut p = Pixels { w: 64, h: 64, bgra: vec![0; 64 * 64 * 4] };
+        for y in 0..64 {
+            for x in 0..64 {
+                let i = (y * 64 + x) * 4;
+                if x < 2 || y < 2 || x >= 62 || y >= 62 {
+                    p.bgra[i..i + 4].copy_from_slice(&[40, 40, 40, 40]);
+                } else if (20..44).contains(&x) && (20..44).contains(&y) {
+                    p.bgra[i..i + 4].copy_from_slice(&[255; 4]);
+                }
+            }
+        }
+        let t = trim(p);
+        assert_eq!((t.w, t.h), (24, 24));
+        // A solid plate to the edges is the icon itself.
+        let plate = Pixels { w: 64, h: 64, bgra: vec![255; 64 * 64 * 4] };
+        assert_eq!(trim(plate.clone()), plate);
     }
     #[test]
     fn blur_keeps_brightness() {

@@ -9,7 +9,10 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::stash::{Sort, StashItem, StashKind};
 use smooth_core::{rect, Rect};
 
-const PAD: f32 = 18.0;
+/// Padding of the panel, with the room the user wants.
+fn pad() -> f32 {
+    super::air(16.0)
+}
 const TOP: f32 = 44.0;
 const LIST: f32 = 440.0;
 const ROW: f32 = 56.0;
@@ -21,7 +24,7 @@ const CELL: f32 = 138.0;
 pub const PAGE: usize = 6;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
-    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
+    (800.0f32.min(ctx.w - 24.0), (pad() + TOP + 12.0 + LIST + 12.0 + 20.0 + pad()).min(ctx.h - 24.0))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
@@ -29,12 +32,12 @@ fn grid(st: &State) -> bool {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut a = ui.p.area().inset(pad(), pad());
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();
     let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
     ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
-    top.cut_right(10.0);
+    top.cut_right(8.0);
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
@@ -47,7 +50,7 @@ pub fn draw(ui: &mut Ui) {
         let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
         ui.p.fill(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
-        foot.cut_left(7.0);
+        foot.cut_left(8.0);
         let w = ui.p.measure(what, 11.5, 400) + 18.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
@@ -68,7 +71,7 @@ pub fn draw(ui: &mut Ui) {
         return;
     }
     let side = a.cut_right(a.w * 0.42);
-    a.cut_right(14.0);
+    a.cut_right(12.0);
     let pins = pins(st);
     ui.out.body = Some((a, st.clips.len() as f32 * ROW + if pins > 0 { HEAD * if pins < st.clips.len() { 2.0 } else { 1.0 } } else { 0.0 }));
     if let Some(i) = st.clips.get(st.selected).and_then(|id| st.stash.get(*id)) {
@@ -105,7 +108,7 @@ pub fn body(ui: &mut Ui) {
     let pins = pins(st);
     for (n, id) in st.clips.iter().enumerate() {
         if pins > 0 && (n == 0 || n == pins) {
-            ui.text(if n == 0 { tr("Kept") } else { tr("Recent") }, a.cut_top(HEAD).inset(6.0, 0.0), 12.0, 600, c.faint);
+            ui.text(if n == 0 { tr("Kept") } else { tr("Recent") }, a.cut_top(HEAD).inset(8.0, 0.0), 12.0, 600, c.faint);
         }
         let r = a.cut_top(ROW);
         if let Some(i) = st.stash.get(*id) {
@@ -133,10 +136,10 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     if !ui.p.sees(q) {
         return;
     }
-    let mut r = q.inset(5.0, 0.0);
+    let mut r = q.inset(4.0, 0.0);
     tile(ui, i, r.cut_left(44.0).center(43.0, 43.0), 10.0);
     r.cut_left(12.0);
-    r.cut_right(5.0);
+    r.cut_right(4.0);
     if i.pinned {
         ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
     }
@@ -151,7 +154,7 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     if !ui.p.sees(q) {
         return;
     }
-    let mut a = q.inset(5.0, 5.0);
+    let mut a = q.inset(4.0, 4.0);
     let line = a.cut_bottom(20.0);
     tile(ui, i, a, 11.0);
     if i.pinned {
@@ -252,9 +255,9 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     for (glyph, label, act) in more.into_iter().rev() {
         ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(label.into());
     }
-    row.cut_right(6.0);
+    row.cut_right(8.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
-    a.cut_bottom(10.0);
+    a.cut_bottom(8.0);
 
     let mut facts = vec![ago(st, i.at), about(i)];
     if let Some(p) = i.picture.filter(|p| p.bytes > 0) {
@@ -317,7 +320,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 }
                 let mut r = a.cut_top(30.0);
                 ui.picture(&IconRef::File(f.clone()), r.cut_left(24.0).center(22.0, 22.0));
-                r.cut_left(9.0);
+                r.cut_left(8.0);
                 ui.text(base(f), r, 12.5, 400, c.text);
             }
         }
@@ -335,7 +338,7 @@ fn framed(ui: &Ui, b: &smooth_compose::Bitmap, a: Rect) {
 }
 
 const SHOT_W: f32 = 380.0;
-const SHOT_PAD: f32 = 10.0;
+const SHOT_PAD: f32 = 8.0;
 const SHOT_FOOT: f32 = 40.0;
 
 fn shot_item(st: &State) -> Option<&StashItem> {

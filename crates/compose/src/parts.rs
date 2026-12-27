@@ -75,6 +75,10 @@ impl Frame {
     }
     /// Glides when it is already showing, otherwise appears in place.
     pub fn go(&self, r: Rect, radius: f32, on: Option<Spring>, time: Duration) -> Result<()> {
+        self.go_after(r, radius, on, time, Duration::ZERO)
+    }
+    /// The same, setting out or appearing `after` a while.
+    pub fn go_after(&self, r: Rect, radius: f32, on: Option<Spring>, time: Duration, after: Duration) -> Result<()> {
         let was = self.at.replace(Some(r));
         if was == Some(r) {
             return Ok(());
@@ -84,7 +88,7 @@ impl Frame {
         let q = (radius - i).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
         self.geo.SetCornerRadius(v2(q, q))?;
         match on.filter(|_| was.is_some()) {
-            Some(k) => self.shape_to(a, k)?,
+            Some(k) => Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(k), after))?,
             None => {
                 self.geo.SetOffset(v2(a.x, a.y))?;
                 self.geo.SetSize(v2(a.w, a.h))?;
@@ -92,7 +96,7 @@ impl Frame {
             }
         }
         if was.is_none() {
-            fade(&self.visual, None, 1.0, time, Duration::ZERO)?;
+            fade(&self.visual, None, 1.0, time, after)?;
         }
         Ok(())
     }
@@ -217,6 +221,14 @@ impl Marquee {
     }
 }
 
+/// Let a visual that `holder` moves along a row fade out where the row ends, at `from` and `to`.
+pub fn soft_ends(v: &Visual, holder: &Visual, width: f32, from: f32, to: f32, soft: f32) -> Result<()> {
+    let x = format!("(s.Offset.X + {})", width / 2.0);
+    let e = v.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Clamp(({x} - {from}) / {soft}, 0, 1) * Clamp(({to} - {x}) / {soft}, 0, 1)")))?;
+    e.SetReferenceParameter(h!("s"), holder)?;
+    v.StartAnimation(h!("Opacity"), &e)
+}
+
 /// Let a strip of scrolled content fade out at the edges of its view instead of being cut off.
 /// `scroller` moves the strips, `y` is the strip's place on it, `view` and `total` are heights.
 pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
@@ -274,6 +286,29 @@ impl Caret {
     }
 }
 
+/// How icons near the pointer answer it, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensShape {
+    /// How far from the pointer an icon still feels it.
+    pub reach: f32,
+    /// How many times larger the icon right under the pointer gets.
+    pub grow: f32,
+    /// How far that icon moves off the edge; negative is up.
+    pub rise: f32,
+    /// How far its neighbours give way at most, and how far from the pointer that is still felt.
+    pub part: f32,
+    pub part_reach: f32,
+}
+impl LensShape {
+    /// How an icon `d` away from the pointer (negative: left of it) stands: its scale and how far it moves.
+    pub fn at(&self, d: f32) -> (f32, f32, f32) {
+        let near = (1.0 - d.abs() / self.reach.max(1.0)).max(0.0);
+        let smooth = near * near * (3.0 - 2.0 * near);
+        let (along, far) = ((d / self.part_reach.max(1.0)).clamp(-1.0, 1.0), (1.0 - d.abs() / self.part_reach.max(1.0)).max(0.0));
+        (1.0 + (self.grow - 1.0) * smooth, self.part * 6.75 * along * far * far, self.rise * smooth)
+    }
+}
+
 /// How far the pointer reaches: icons near it grow. One per bar.
 pub struct Lens {
     pub props: CompositionPropertySet,
@@ -285,15 +320,46 @@ impl Lens {
         props.InsertScalar(h!("k"), 0.0)?;
         Ok(Lens { props })
     }
-    /// Let a visual centred at `x` (in the lens' coordinates) grow up to `max` times.
-    pub fn attach(&self, v: &Visual, reach: f32, max: f32) -> Result<()> {
+    /// Let a visual follow the pointer as `s` says: grow, rise and step aside as `LensShape::at` works it out.
+    pub fn attach(&self, v: &Visual, s: LensShape) -> Result<()> {
         let c = v.Compositor()?;
-        let near = "Max(0, 1 - Abs(this.Target.Offset.X + this.Target.Size.X / 2 - l.x) / r)";
-        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1)")))?;
-        e.SetReferenceParameter(h!("l"), &self.props)?;
-        e.SetScalarParameter(h!("r"), reach)?;
-        e.SetScalarParameter(h!("m"), max - 1.0)?;
-        v.StartAnimation(h!("Scale"), &e)
+        let d = "(this.Target.Offset.X + this.Target.Size.X / 2 - l.x)";
+        let near = format!("Max(0, 1 - Abs({d}) / r)");
+        let smooth = format!("({near} * {near} * (3 - 2 * {near}))");
+        let start = |prop: &HSTRING, text: String| -> Result<()> {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(text))?;
+            e.SetReferenceParameter(h!("l"), &self.props)?;
+            e.SetScalarParameter(h!("r"), s.reach.max(1.0))?;
+            e.SetScalarParameter(h!("q"), s.part_reach.max(1.0))?;
+            v.StartAnimation(prop, &e)
+        };
+        if s.grow != 1.0 {
+            let m = s.grow - 1.0;
+            start(h!("Scale"), format!("Vector3(1 + l.k * {m} * {smooth}, 1 + l.k * {m} * {smooth}, 1)"))?;
+        }
+        if s.rise != 0.0 || s.part != 0.0 {
+            let far = format!("Max(0, 1 - Abs({d}) / q)");
+            let (part, rise) = (s.part * 6.75, s.rise);
+            start(h!("TransformMatrix"), format!("Matrix4x4.CreateFromTranslation(Vector3(l.k * {part} * Clamp({d} / q, -1, 1) * {far} * {far}, l.k * {rise} * {smooth}, 0))"))?;
+        }
+        Ok(())
+    }
+    /// Pass along the bar from `from` to `to` by itself, as if the pointer went there: to show how icons answer it.
+    pub fn sweep(&self, from: f32, to: f32, time: Duration) -> Result<()> {
+        let c = self.props.Compositor()?;
+        let x = c.CreateScalarKeyFrameAnimation()?;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.45, 0.0), v2(0.55, 1.0))?;
+        x.InsertKeyFrame(0.0, from)?;
+        x.InsertKeyFrameWithEasingFunction(1.0, to, &ease)?;
+        x.SetDuration(span(time.max(Duration::from_millis(1))))?;
+        self.props.StartAnimation(h!("x"), &x)?;
+        let k = c.CreateScalarKeyFrameAnimation()?;
+        k.InsertKeyFrame(0.0, 0.0)?;
+        k.InsertKeyFrame(0.15, 1.0)?;
+        k.InsertKeyFrame(0.85, 1.0)?;
+        k.InsertKeyFrame(1.0, 0.0)?;
+        k.SetDuration(span(time.max(Duration::from_millis(1))))?;
+        self.props.StartAnimation(h!("k"), &k)
     }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)

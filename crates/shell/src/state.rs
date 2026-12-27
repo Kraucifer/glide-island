@@ -2,7 +2,8 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::i18n::tr;
+use smooth_core::config::{Agents, AppsOn, Config, Island, Nook};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -37,6 +38,14 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// The month and what is planned, from the date on the bar.
+    Calendar,
+    /// A round clock face, from the time on the bar.
+    Clock,
+    /// The keyboard layouts to choose from, from the layout on the bar.
+    Layouts,
+    /// The keyboard layouts in the middle of the screen, called up by Win+Space when there are more than two.
+    Picker,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -65,10 +74,57 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// A second list, opened from the menu of the bar or of Start's button.
+    Part(MenuPart),
+    /// What can be done with an island: which screens it is on, whether it hides.
+    Isle(Island),
+    /// What the island of the text copied last shows.
+    Clip,
     Power,
+    /// Start's button: the power menu, with the settings and an administrator's command line on top.
+    StartButton,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// A folder among the pins of Start.
+    StartFolder(String),
+    /// What the battery island shows.
+    Charge,
+    /// A game among the others.
+    Game(String),
+    /// How the games are sorted and laid out.
+    Games,
+    /// Asks whether all settings are really to be reset, in the middle of their window.
+    Reset,
+    /// The languages of the interface, each by its own name.
+    Language,
+}
+
+impl Menu {
+    /// The menu of an island.
+    pub fn of(i: Island) -> Menu {
+        match i {
+            Island::Charge => Menu::Charge,
+            Island::Clip => Menu::Clip,
+            _ => Menu::Isle(i),
+        }
+    }
+}
+
+/// What goes into a list of its own, so that no menu is as high as the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPart {
+    /// The islands about this computer, those that tell something else, and those to do something with.
+    Computer,
+    Facts,
+    Handy,
+    /// From Start's button: the programs of the graphics card, tools of Windows, the bar itself, and the power.
+    Graphics,
+    Tools,
+    Panel,
+    Power,
+    /// The screens an island is on.
+    Screens(Island),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,23 +133,26 @@ pub enum Page {
     Look,
     Bar,
     Home,
+    Start,
     Search,
+    Devices,
+    Layout,
     Alerts,
     Keys,
     Ai,
     Feeds,
+    Clean,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Start, Page::Search, Page::Devices, Page::Layout, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Clean, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Stash,
-    Todo,
     Notes,
 }
 
@@ -114,7 +173,39 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The name of the folder of Start that is open.
+    Folder,
+    /// A new to-do or event in the calendar of the date on the bar.
+    Plan,
+    /// The name of the look of one's own of liquid glass that is on.
+    LookName,
+    /// The name of the profile of the look that is chosen.
+    ProfileName,
+    /// The search for a language in the picker of layouts.
+    Language,
+    /// The search among the programs in the small task manager.
+    Processes,
+    /// The key for IQAir.
+    AirKey,
+    /// The search among the games.
+    Games,
+    /// The new name of a game added by hand.
+    GameName,
 }
+impl Field {
+    /// Shown as dots, never copied out nor read aloud.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::AirKey)
+    }
+}
+
+/// How long the search among the programs takes to grow out of its button, or back into it.
+pub const FIND_GROW: Duration = Duration::from_millis(180);
+/// The most programs held on top of the small task manager at once.
+pub const HELD_MOST: usize = 3;
+
+/// The id our own settings go by among the apps.
+pub const SETTINGS: &str = "smooth:settings";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
@@ -124,6 +215,14 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    /// One part of liquid glass: refraction, depth, light angle, highlight, dispersion, frost.
+    Liquid(u8),
+    /// How round panels are, by hand.
+    Radius,
+    /// How much colour painted glass takes.
+    Paint,
+    /// How large the shaken pointer grows.
+    Shake,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +241,32 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 #[derive(Clone)]
 pub enum Act {
     None,
+    /// Pressed on these edges of Start or of the resources panel (see `views::start::LEFT`, `RIGHT`, `FAR`, `NEAR`):
+    /// a drag resizes it.
+    ResizeStart(u8),
+    /// Pressed on the top of the settings: a drag moves them, a double click makes them fill the screen.
+    MoveSettings,
+    /// Pressed on the top of the panel of pinned games: a drag takes it to the other side of the window.
+    MoveShelf,
+    /// Pressed on the edge of that panel: a drag makes it wider.
+    ResizeShelf,
+    /// The settings, at a section of a page, by its name.
+    SettingsAt(Page, &'static str),
+    /// Put the settings away to their icon among the apps.
+    Minimize,
+    /// The settings fill the screen above the bar, or go back to their size.
+    Maximize,
+    /// A section of a page of the settings, from the list on the left: its page, its number there and how far down
+    /// the page it begins.
+    Section(Page, usize, f32),
+    /// Hide or show the sections of the open page in the list on the left.
+    FoldSettings,
+    /// Empty the search among the programs and fold it back into its button.
+    CloseFind,
+    /// Hold a program on top of the small task manager, or let it go.
+    Hold(String),
+    /// Take the next keys pressed as the shortcut for this, or stop.
+    Record(Option<smooth_core::shortcut::Action>),
     Open(What),
     Toggle(What),
     Close,
@@ -153,6 +278,14 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    /// First among the pins in Start, or in its folder.
+    StartFront(String),
+    /// Show what is in a folder of Start, or the pins again.
+    StartFolder(Option<String>),
+    RenameFolder(String),
+    /// Its apps back among the other pins, where it was.
+    Ungroup(String),
+    OutOfFolder(String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -160,6 +293,10 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// The small task manager asks first: the program, by its file, whose end is offered; `None` takes it back.
+    EndAsk(Option<String>),
+    /// Every process of a program, by its file.
+    EndExe(String),
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -167,7 +304,6 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
-    Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -186,7 +322,6 @@ pub enum Act {
     NotesClear,
     CopyCode,
     Day(Date),
-    Month,
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -198,8 +333,26 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    /// The microphone everything records from.
+    Input(String),
     Mixer,
     Mute,
+    MuteMic,
+    /// The next keyboard layout, in whatever is typed into.
+    NextLayout,
+    /// That keyboard layout.
+    Layout(isize),
+    /// The battery island shows names (0), icons (1) or numbers (2), or stops.
+    ChargeShows(u8),
+    /// Start shows its pins as a list, or as tiles.
+    StartList(bool),
+    /// All apps instead of the pins, and back.
+    AllApps(bool),
+    /// All apps as tiles, or as one list under letters.
+    AllTiles(bool),
+    /// The letters to jump to in all apps, and a jump to one.
+    Letters(bool),
+    Letter(char),
     MuteApp(String, bool),
     Mode(os::power::Mode),
     Plan(u128),
@@ -208,6 +361,25 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Clear away what the settings choose; asks once more before what cannot be brought back.
+    Clean,
+    CleanNot,
+    /// All settings as Smooth comes; `Menu::Reset` asks first.
+    Reset,
+    /// The settings as they were before the reset.
+    ResetBack,
+    GameAdd,
+    /// Only the games of one place, or all.
+    GamesTab(crate::views::games::Part),
+    GameCover(String),
+    GameRename(String),
+    GameForget(String),
+    /// Show the hidden games too, until the window is opened again.
+    GamesHidden,
+    /// A key from the website of IQAir: in a window of its own, or in the browser.
+    AirKey(bool),
+    /// The map of the air on the website of IQAir, in a window of its own.
+    AirMap,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -218,7 +390,17 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// One of the layouts found by the search in the picker.
+    Language(usize),
+    /// The picker with every layout there is.
+    FindLanguage,
+    /// Have Windows download the pack of a language: de-DE.
+    LanguagePack(String),
     Quit,
+    /// Give the bar back to Windows until the icon in its notification area is clicked.
+    ToWindows,
+    /// Put an island on the bar or take it off.
+    Island(smooth_core::config::Island),
     RestartExplorer,
 }
 
@@ -308,6 +490,16 @@ pub struct Code {
     pub until: Instant,
 }
 
+/// How far a cleaning is.
+#[derive(Clone, Debug, Default)]
+pub struct Clean {
+    pub busy: bool,
+    /// Asked whether it is really meant.
+    pub sure: bool,
+    pub found: Option<smooth_platform::clean::Found>,
+    pub gone: Option<smooth_platform::clean::Found>,
+}
+
 /// A screenshot the pill has on offer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
@@ -332,10 +524,22 @@ pub enum Pill {
     Idle,
 }
 
+/// A pin of Start on its way to another place: which one, the order it would make, where the pointer is in
+/// the list, and the pin it would make a folder with when let go right there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartDrag {
+    pub id: String,
+    pub order: Vec<String>,
+    pub at: (f32, f32),
+    pub into: Option<String>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
+    /// The colour the glass is painted, when it is.
+    pub paint: Option<Color>,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
@@ -354,10 +558,15 @@ pub struct State {
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
+    /// What is pinned in the Start menu of Windows, and those pins as Windows keeps them.
+    pub start_menu_pins: Vec<String>,
+    pub start_shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    /// The title and the artist of the song that played last: the pill stays as long as it was with it.
+    pub last_song: Option<(String, String)>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -369,11 +578,49 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
+    /// The keyboard layout of what is typed into.
+    pub layout: Option<os::keyboard::Layout>,
+    /// All of them, for the list to choose from, and the one chosen last by Win+Space.
+    pub layouts: Vec<os::keyboard::Layout>,
+    pub layout_pick: Option<isize>,
+    /// Every layout that comes with Windows, once somebody looks for one; the picker shows them all, not only those in
+    /// use; and which of those found is chosen, and which is the first on the screen.
+    pub languages: Vec<os::keyboard::Known>,
+    pub layout_add: bool,
+    pub language_at: usize,
+    pub language_from: usize,
+    /// The languages Windows itself can be shown in.
+    pub packs: Vec<String>,
+    /// How many apps the wheel has gone past on the bar of each screen.
+    pub apps_from: HashMap<isize, usize>,
+    /// What the keys of Windows itself switch layouts with, in words.
+    pub layout_keys: Vec<String>,
+    /// Wireless things and how full their batteries are.
+    pub charged: Vec<os::charge::Charged>,
+    /// A pin of Start being moved, and the folder of Start that is open.
+    pub start_drag: Option<StartDrag>,
+    pub start_folder: Option<String>,
+    /// Start shows all apps instead of the pins, and the letters to jump to.
+    pub start_all: bool,
+    pub start_letters: bool,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
+    /// Every program that runs, the hungriest first, while the small task manager or a panel of one part is open.
     pub top: Vec<os::stats::Process>,
+    /// The search among the programs is open, and since when it has been growing or shrinking.
+    pub find_open: bool,
+    pub find_since: Option<Instant>,
+    /// The programs held on top of the small task manager, the one held last first; and when it was.
+    pub held: Vec<String>,
+    pub held_since: Option<Instant>,
+    /// The shortcut whose keys are being recorded.
+    pub recording: Option<smooth_core::shortcut::Action>,
+    /// What the user's own shortcuts do, in the order the key hook counts them.
+    pub binds: Vec<smooth_core::shortcut::Action>,
+    /// The program the small task manager offers to end, after a first click.
+    pub ending: Option<String>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -386,7 +633,34 @@ pub struct State {
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
+    pub air: Option<smooth_core::feeds::Air>,
+    /// Why IQAir did not answer the last time.
+    pub air_trouble: Option<smooth_core::feeds::AirTrouble>,
     pub towns: Vec<Town>,
+    pub clean: Clean,
+    /// The settings from before a reset are kept and can be brought back.
+    pub reset_kept: bool,
+    /// Those installed through Steam, once looked for.
+    pub games: Option<Vec<os::apps::Game>>,
+    /// How long those added by hand were played, by their file.
+    pub game_times: std::collections::BTreeMap<String, smooth_core::store::Played>,
+    /// The launchers on this computer.
+    pub launchers: Vec<smooth_core::config::Launcher>,
+    pub games_tab: crate::views::games::Part,
+    pub games_hidden: bool,
+    /// How far down the part with those added by hand is.
+    pub games_down: f32,
+    /// The same for the panel of pinned games.
+    pub shelf_down: f32,
+    /// The game under the pointer, the one it has just left, and since when.
+    pub game_over: Option<String>,
+    pub game_was: Option<String>,
+    pub game_since: Option<Instant>,
+    pub game_rename: Option<String>,
+    /// The app under the pointer in Start.
+    pub start_over: Option<String>,
+    /// The program of Steam, whose icon the island of games has.
+    pub steam: Option<String>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
@@ -404,7 +678,6 @@ pub struct State {
     // The interface itself.
     pub tab: Tab,
     pub day: Date,
-    pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
@@ -417,10 +690,30 @@ pub struct State {
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     pub monitor: isize,
+    /// All screens there are, with a bar or not.
+    pub displays: Vec<os::power::Display>,
     /// The main one of the screens with a bar.
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// The page of the settings, open or put away: until they are closed they have an icon among the apps.
+    pub settings_at: Option<Page>,
+    /// They are on the screen right now.
+    pub settings_shown: bool,
+    /// How far down that page was when they were put away.
+    pub settings_down: f32,
+    /// How far down the open page is now, for the list on the left to show which section is in view.
+    pub settings_scroll: f32,
+    /// The section picked in the list on the left, until the page is scrolled by hand.
+    pub settings_section: Option<usize>,
+    /// The sections of the open page are hidden in the list on the left.
+    pub settings_folded: bool,
+    /// Where the settings are while they are being dragged, in units of the interface of their screen.
+    pub settings_moving: Option<(f32, f32)>,
+    /// Where the wheel had got to among the apps before the row went on to the icon of the settings.
+    pub apps_were: Option<HashMap<isize, usize>>,
+    /// Liquid glass is looking at the screen to bend what is really behind it.
+    pub honest: bool,
 }
 
 impl State {
@@ -429,6 +722,7 @@ impl State {
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
+            paint: None,
             cfg,
             look,
             accent,
@@ -445,9 +739,12 @@ impl State {
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],
+            start_menu_pins: vec![],
+            start_shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            last_song: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -459,10 +756,32 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
+            layout: None,
+            layouts: vec![],
+            layout_pick: None,
+            languages: vec![],
+            layout_add: false,
+            language_at: 0,
+            language_from: 0,
+            packs: vec![],
+            apps_from: HashMap::new(),
+            layout_keys: vec![],
+            charged: vec![],
+            start_drag: None,
+            start_folder: None,
+            start_all: false,
+            start_letters: false,
             stats: Default::default(),
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            ending: None,
+            find_open: false,
+            find_since: None,
+            held: vec![],
+            held_since: None,
+            recording: None,
+            binds: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -471,6 +790,23 @@ impl State {
             volume_until: None,
             tray: vec![],
             weather: None,
+            air: None,
+            air_trouble: None,
+            clean: Default::default(),
+            reset_kept: false,
+            games: None,
+            game_times: Default::default(),
+            launchers: vec![],
+            games_tab: crate::views::games::Part::All,
+            games_hidden: false,
+            games_down: 0.0,
+            shelf_down: 0.0,
+            game_over: None,
+            start_over: None,
+            game_was: None,
+            game_since: None,
+            game_rename: None,
+            steam: os::apps::steam_exe(),
             towns: vec![],
             events: vec![],
             own: vec![],
@@ -487,7 +823,6 @@ impl State {
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
-            month: false,
             drafts: Default::default(),
             field: None,
             results: vec![],
@@ -498,9 +833,35 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             monitor: 0,
+            displays: vec![],
             main: 0,
             claude_ready: false,
             autostart: false,
+            settings_at: None,
+            settings_shown: false,
+            settings_down: 0.0,
+            settings_scroll: 0.0,
+            settings_section: None,
+            settings_folded: false,
+            settings_moving: None,
+            apps_were: None,
+            honest: false,
+        }
+    }
+    /// The colours of the glass of `what`: painted, when the windows are, and the islands too if they are asked to be.
+    pub fn glass_pal(&self, what: &What) -> Palette {
+        match self.paint {
+            Some(c) if self.cfg.look.paint_islands || !matches!(what, What::Island(_)) => self.pal.painted(c, self.cfg.look.paint_amount),
+            _ => self.pal,
+        }
+    }
+    /// The colour `look.paint` names: the accent, the accent of Windows (`windows`, 0xrrggbb) or its own.
+    pub fn paint_of(paint: &str, accent: Color, windows: Option<u32>) -> Option<Color> {
+        match paint {
+            "" => None,
+            "accent" => Some(accent),
+            "windows" => Some(windows.map_or(accent, smooth_core::color::rgb)),
+            c => Color::parse(c),
         }
     }
     pub fn today(&self) -> Date {
@@ -516,6 +877,11 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    /// The settings stay where they are when another program is clicked, as a window does. Filling the screen they are
+    /// put away: they lie above every program and would hide the one that was clicked.
+    pub fn settings_stay(&self) -> bool {
+        self.settings_shown && !self.cfg.general.settings_big
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -545,6 +911,9 @@ impl State {
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
     pub fn app_name(&self, id: &str) -> String {
+        if id == SETTINGS {
+            return tr("Smooth settings").into();
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -556,17 +925,45 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// Whether a screen is to have a bar.
+    pub fn has_bar(&self, d: &os::power::Display) -> bool {
+        d.primary || self.cfg.bar.all_screens && !self.cfg.bar.screens_off.contains(&d.key)
+    }
+    /// What the settings know a screen by; empty for one that is not known.
+    pub fn screen_key(&self, monitor: isize) -> &str {
+        self.displays.iter().find(|d| d.monitor == monitor).map_or("", |d| d.key.as_str())
+    }
+    /// The same of all screens with a bar.
+    pub fn bar_keys(&self) -> Vec<String> {
+        self.displays.iter().filter(|d| self.has_bar(d)).map(|d| d.key.clone()).collect()
+    }
+    /// The islands of one screen, in order.
+    pub fn order_on(&self, monitor: isize) -> Vec<Island> {
+        self.cfg.bar.order_on(self.screen_key(monitor), &self.bar_keys())
+    }
+    /// The parts of its edges that are put away.
+    pub fn tucked_on(&self, monitor: isize) -> Vec<Nook> {
+        self.cfg.bar.tucked_on(self.screen_key(monitor))
+    }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
-        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+        // What is on a screen without a bar has to be somewhere: on the main one.
+        let rest = || monitor == self.main && self.displays.iter().any(|d| !self.has_bar(d));
+        b.all_screens && (b.apps_on == AppsOn::Own && !rest() || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        if !self.own_only(monitor) {
-            return self.tasks.clone();
+        let mut v = if !self.own_only(monitor) {
+            self.tasks.clone()
+        } else {
+            smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        };
+        // Our own settings come last, as a program just started would.
+        if self.settings_at.is_some() {
+            v.push(Task { id: SETTINGS.into(), windows: vec![-1], pinned: false });
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        v
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -636,7 +1033,10 @@ impl State {
             .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
             .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
             .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
+        // One of ours without a time lasts the day; with one (00:00 too) it is a moment. Those written down before
+        // times were told apart have only midnight to go by.
+        let whole = |e: &OwnEvent| !e.timed && e.start == day.at(0);
+        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, if whole(e) { b } else { e.start }, e.title.clone(), String::new(), Some(i))));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
@@ -650,7 +1050,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
         st.main = 1;
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
@@ -672,8 +1072,27 @@ mod tests {
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
     }
     #[test]
+    fn settings_stand_among_the_apps_until_closed() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
+        st.tasks = vec![Task { id: "pin".into(), windows: vec![], pinned: true }];
+        let shown = |st: &State| st.tasks_on(1).iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&st), ["pin"]);
+        st.settings_at = Some(Page::Look);
+        assert_eq!(shown(&st), ["pin", SETTINGS]);
+    }
+    #[test]
+    fn only_a_settings_window_stays_open_beside_other_programs() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
+        assert!(!st.settings_stay());
+        st.settings_shown = true;
+        assert!(st.settings_stay());
+        // Filling the screen they would hide whatever was clicked.
+        st.cfg.general.settings_big = true;
+        assert!(!st.settings_stay());
+    }
+    #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
@@ -681,5 +1100,14 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn our_midnight_plan_keeps_its_time() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
+        let d = Date::new(2026, 12, 24);
+        st.own = vec![OwnEvent { title: "Pickup".into(), start: d.at(0), timed: true }, OwnEvent { title: "Birthday".into(), start: d.at(0), timed: false }];
+        let v = st.agenda(d);
+        let span = |t: &str| v.iter().find(|e| e.2 == t).map(|e| e.1 - e.0).unwrap();
+        assert_eq!((span("Pickup"), span("Birthday")), (0, 86400));
     }
 }

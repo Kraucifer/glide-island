@@ -31,6 +31,10 @@ pub fn get(url: &str) -> Result<String> {
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
 }
+/// What the server answered instead of the document, if it answered at all.
+pub fn refused(e: &Error) -> Option<u16> {
+    (e.code().0 as u32 & 0xFFFF_0000 == 0x8019_0000).then_some(e.code().0 as u16)
+}
 fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }

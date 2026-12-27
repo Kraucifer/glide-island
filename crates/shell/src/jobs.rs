@@ -12,6 +12,7 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -30,6 +31,13 @@ pub enum Msg {
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
+    Layout(Option<os::keyboard::Layout>),
+    /// Every layout that comes with Windows.
+    Languages(Vec<os::keyboard::Known>),
+    /// One was added to those switched between, or could not be; and the window it was chosen for.
+    LayoutAdded(Box<os::keyboard::Known>, isize, bool),
+    /// Devices that say how charged they are.
+    Charged(Vec<os::charge::Charged>),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
@@ -47,10 +55,24 @@ pub enum Msg {
     AppsChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
+    /// What is pinned in the Start menu of Windows.
+    /// The pins of the Start menu of Windows; `None` when they could not be read.
+    StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
+    /// For which key and place it was asked, as either may have changed since.
+    Air(String, (f64, f64), Result<feeds::Air, feeds::AirTrouble>),
+    /// The games of all launchers, and the launchers there are.
+    Games(Vec<os::apps::Game>, Vec<smooth_core::config::Launcher>),
+    GameAdded(smooth_core::config::OwnGame),
+    /// The picture chosen for a game added by hand.
+    GameCover(String, String),
+    /// What could be cleared away; and, after a cleaning, what was.
+    Cleaned(os::clean::Found, Option<os::clean::Found>),
+    /// Copied by the person from the website of IQAir.
+    AirKey(String),
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
@@ -193,9 +215,9 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// Measures the computer when asked; with `Some`, it also lists the hungriest programs by that measure.
+pub fn stats(link: &Link) -> Sender<Option<os::stats::By>> {
+    let (tx, rx) = channel::<Option<os::stats::By>>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
@@ -204,7 +226,7 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
                 top = t;
             }
             let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            link.send(Msg::Stats(now, top.map(|m| s.all(m))));
         }
     });
     tx
@@ -226,8 +248,15 @@ pub fn apps(link: &Link) {
         }
         v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
         // A newer scan has started in the meantime.
+        if APPS.load(SeqCst) != turn {
+            return;
+        }
+        link.send(Msg::Apps(v));
+        // Takes a moment, as it asks PowerShell, and behind the lock screen up to its time limit: the apps, and
+        // the pins of the bar that need them, do not wait for it.
+        let start = os::apps::start_pins();
         if APPS.load(SeqCst) == turn {
-            link.send(Msg::Apps(v));
+            link.send(Msg::StartPins(start));
         }
     });
 }
@@ -270,6 +299,49 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
+
+/// Unpins in the Start menu of Windows as well. Its menus want a thread of the kind Explorer has,
+/// so this one gets its own.
+pub fn windows_start_unpin(id: String) {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    let _ = std::thread::Builder::new().name("start pin".into()).spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        os::apps::unpin_from_start(&id);
+        CoUninitialize();
+    });
+}
+/// Reads the pins of the Start menu of Windows again whenever it keeps a change. It says nothing
+/// itself, but it writes its file.
+pub fn watch_start(link: &Link) {
+    let link = link.clone();
+    thread("start watch", move || {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let dir = PathBuf::from(local).join(r"Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\LocalState");
+        let stamp = || ["start2.bin", "start.bin"].iter().filter_map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok()).max();
+        let mut was = stamp();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = stamp();
+            if now != was {
+                // Several writes come close together.
+                std::thread::sleep(Duration::from_millis(700));
+                was = stamp();
+                link.send(Msg::StartPins(os::apps::start_pins()));
+            }
+        }
+    });
+}
+pub fn languages(link: &Link) {
+    let link = link.clone();
+    thread("languages", move || link.send(Msg::Languages(os::keyboard::known())));
+}
+pub fn add_layout(link: &Link, k: os::keyboard::Known, window: isize) {
+    let link = link.clone();
+    thread("add layout", move || {
+        let ok = os::keyboard::add(&k);
+        link.send(Msg::LayoutAdded(Box::new(k), window, ok));
+    });
+}
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
@@ -305,8 +377,74 @@ pub fn weather(link: &Link, t: &Town) {
     let link = link.clone();
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
+pub fn air(link: &Link, t: &Town, key: &str) {
+    let (link, key, at) = (link.clone(), key.to_string(), (t.lat, t.lon));
+    thread("air", move || {
+        let r = ask_air(Some(at), &key);
+        link.send(Msg::Air(key, at, r));
+    });
+}
+/// Without a place IQAir answers for wherever the connection seems to be.
+pub fn ask_air(at: Option<(f64, f64)>, key: &str) -> Result<feeds::Air, feeds::AirTrouble> {
+    let at = at.map(|(lat, lon)| format!("lat={lat:.3}&lon={lon:.3}&")).unwrap_or_default();
+    match os::web::get(&format!("https://api.airvisual.com/v2/nearest_city?{at}key={}", smooth_core::search::encode(key))) {
+        Ok(j) => feeds::air(&j).ok_or(feeds::AirTrouble::Silent),
+        Err(e) => Err(feeds::AirTrouble::of(os::web::refused(&e))),
+    }
+}
+pub fn games(link: &Link) {
+    let link = link.clone();
+    thread("games", move || {
+        let mut v = os::apps::games_played();
+        v.extend(os::launchers::games());
+        let there = os::launchers::installed();
+        // Some launchers do not say how big a game is. Counting takes a while, so once is enough while the program runs.
+        static SIZES: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+        let known = |v: &mut Vec<os::apps::Game>| {
+            let sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+            v.iter_mut().filter(|g| g.size == 0).for_each(|g| g.size = sizes.get(&g.place).copied().unwrap_or(0));
+        };
+        known(&mut v);
+        link.send(Msg::Games(v.clone(), there.clone()));
+        let unknown: Vec<_> = v.iter().filter(|g| g.size == 0 && !g.place.is_empty()).map(|g| g.place.clone()).collect();
+        let mut more = false;
+        for place in unknown {
+            let size = os::files::weight(std::path::Path::new(&place));
+            more |= size > 0;
+            SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(place, size);
+        }
+        if more {
+            known(&mut v);
+            link.send(Msg::Games(v, there));
+        }
+    });
+}
+pub fn add_game(link: &Link) {
+    let link = link.clone();
+    thread("add game", move || {
+        if let Some(g) = crate::pick::game() {
+            link.send(Msg::GameAdded(g));
+        }
+    });
+}
+pub fn game_cover(link: &Link, key: String) {
+    let link = link.clone();
+    thread("game cover", move || {
+        if let Some(p) = crate::pick::file() {
+            link.send(Msg::GameCover(key, p));
+        }
+    });
+}
+/// Look at what could be cleared away, after clearing what `first` chooses.
+pub fn clean(link: &Link, first: Option<smooth_core::config::Cleaning>) {
+    let link = link.clone();
+    thread("clean", move || {
+        let gone = first.map(|c| os::clean::clean(&c));
+        link.send(Msg::Cleaned(os::clean::look(), gone));
+    });
+}
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = smooth_core::i18n::code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -354,6 +492,13 @@ pub fn github(link: &Link, user: &str) {
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
 }
+/// The file where Claude Code keeps its state, the limits it last saw among it.
+fn claude_state() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d).join(".claude.json"),
+        None => PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".claude.json"),
+    }
+}
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
@@ -386,6 +531,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     thread("limits", move || {
         let f = claude_file();
         let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+        // What Claude Code keeps itself; `merge` below keeps whichever of the two is newer.
+        all.extend(std::fs::read_to_string(claude_state()).ok().and_then(|t| usage::claude_cache(&t)));
         if cfg.codex {
             all.extend(codex());
         }

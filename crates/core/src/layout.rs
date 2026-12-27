@@ -53,6 +53,24 @@ pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, w
     out
 }
 
+/// Things with a length and a wish, 0 to 1 along `full`, put next to each other within `room`: each as near its wish
+/// as the ones before it let it. They come sorted by the wish.
+pub fn along(items: &[(f32, f32)], full: (f32, f32), room: (f32, f32), gap: f32) -> Vec<f32> {
+    let mut out: Vec<f32> = vec![];
+    let mut from = room.0;
+    for (len, at) in items {
+        let x = (full.0 + (full.1 - full.0 - len).max(0.0) * at).max(from);
+        out.push(x);
+        from = x + len + gap;
+    }
+    let mut to = room.1;
+    for (x, (len, _)) in out.iter_mut().zip(items).rev() {
+        *x = x.min(to - len).round();
+        to = *x - gap;
+    }
+    out
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -93,6 +111,16 @@ pub fn land(size: (f32, f32), at: (f32, f32), work: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn things_along_an_edge_do_not_overlap() {
+        let all = (0.0, 1000.0);
+        assert_eq!(super::along(&[(100.0, 0.0), (100.0, 0.5), (100.0, 1.0)], all, all, 8.0), [0.0, 450.0, 900.0]);
+        assert_eq!(super::along(&[(100.0, 0.5), (100.0, 0.5)], all, all, 8.0), [450.0, 558.0]);
+        assert_eq!(super::along(&[(100.0, 1.0), (100.0, 1.0)], all, all, 8.0), [792.0, 900.0]);
+        // Something else has the middle.
+        assert_eq!(super::along(&[(100.0, 0.4)], all, (0.0, 300.0), 8.0), [200.0]);
+        assert_eq!(super::along(&[(100.0, 0.6)], all, (700.0, 1000.0), 8.0), [700.0]);
+    }
     use super::*;
     #[test]
     fn a_dropped_window_stays_on_its_screen() {

@@ -41,6 +41,8 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    // A pointer left large while it grew, however the program ended.
+    smooth_platform::shake::restore_if_left();
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         taskbar::restore();
@@ -72,11 +74,11 @@ pub fn watch(pid: u32) {
 }
 
 /// Each data folder has its own instance.
-fn name() -> HSTRING {
+pub fn name() -> HSTRING {
     let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     HSTRING::from(format!("Local\\SmoothShell-{id:016x}"))
 }
-fn running() -> bool {
+pub fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }
 }
 /// `true` when this is the only instance using this data folder.

@@ -101,6 +101,16 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     }
 }
 
+/// The text that is there now, for something the person has just asked to have picked up. It is
+/// told apart from whether the clipboard could be opened at all, and so is not for keeping:
+/// a private window marks everything copied from it as not to be remembered.
+pub fn plain_text() -> Option<Option<String>> {
+    unsafe {
+        let _open = Open::new(0)?;
+        Some(GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| text_in(HGLOBAL(h.0))))
+    }
+}
+
 fn read_open() -> Option<Clip> {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();

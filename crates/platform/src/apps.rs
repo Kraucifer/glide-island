@@ -187,28 +187,108 @@ fn steam_libs() -> Vec<PathBuf> {
     libs.retain(|p| seen.insert(p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()));
     libs
 }
-/// Installed Steam games.
-pub fn steam() -> Vec<App> {
-    use smooth_core::feeds::vdf;
-    let mut out: Vec<App> = vec![];
+/// A game Steam or another launcher has installed, or is installing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Game {
+    pub from: smooth_core::config::Launcher,
+    /// The link that starts it, the same as among the apps.
+    pub id: String,
+    /// The number Steam knows it by; empty for the others.
+    pub app: String,
+    /// Not for Steam: the file its icon is in, and a cover, if there is one on this computer.
+    pub exe: String,
+    pub cover: String,
+    pub name: String,
+    pub place: String,
+    /// When it was started last, in seconds; 0 if never.
+    pub played: i64,
+    /// How long it has been played in all.
+    pub minutes: u32,
+    pub size: u64,
+    /// All of it is there.
+    pub ready: bool,
+    pub update: bool,
+}
+impl Game {
+    /// From the file Steam keeps for each game in a library.
+    fn read(manifest: &str, lib: &std::path::Path) -> Option<Game> {
+        use smooth_core::feeds::vdf;
+        let get = |k: &str| vdf(manifest, k).first().map(|v| v.to_string());
+        let (app, name) = (get("appid")?, get("name")?);
+        // Libraries that games share.
+        if name.starts_with("Steamworks") || !app.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let flags = get("StateFlags").and_then(|f| f.parse::<u32>().ok()).unwrap_or(4);
+        Some(Game {
+            from: smooth_core::config::Launcher::Steam,
+            exe: String::new(),
+            cover: String::new(),
+            id: format!("{STEAM}{app}"),
+            place: get("installdir").map(|d| lib.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default(),
+            played: get("LastPlayed").and_then(|t| t.parse().ok()).unwrap_or(0),
+            minutes: 0,
+            size: get("SizeOnDisk").and_then(|t| t.parse().ok()).unwrap_or(0),
+            ready: flags & 4 != 0,
+            update: flags & 2 != 0,
+            app,
+            name,
+        })
+    }
+}
+pub fn games() -> Vec<Game> {
+    let mut out: Vec<Game> = vec![];
     for l in steam_libs() {
         for f in std::fs::read_dir(l.join("steamapps")).into_iter().flatten().flatten() {
             let n = f.file_name().to_string_lossy().into_owned();
             if !(n.starts_with("appmanifest_") && n.ends_with(".acf")) {
                 continue;
             }
-            let Ok(t) = std::fs::read_to_string(f.path()) else { continue };
-            if let (Some(id), Some(name)) = (vdf(&t, "appid").first(), vdf(&t, "name").first()) {
-                let place = vdf(&t, "installdir").first().map(|d| l.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default();
-                let remove = Remove::Steam(id.to_string());
-                let id = format!("{STEAM}{id}");
-                if !name.starts_with("Steamworks") && !out.iter().any(|a| a.id == id) {
-                    out.push(App { id, name: name.to_string(), place, remove, ..Default::default() });
-                }
+            if let Some(g) = std::fs::read_to_string(f.path()).ok().and_then(|t| Game::read(&t, &l)).filter(|g| out.iter().all(|o| o.id != g.id)) {
+                out.push(g);
             }
         }
     }
     out
+}
+/// The games with the hours the user has played them.
+pub fn games_played() -> Vec<Game> {
+    let mut v = games();
+    let times = steam_user().and_then(|p| std::fs::read(p).ok()).map(|b| smooth_core::feeds::playtimes(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    for g in &mut v {
+        if let Some((last, minutes)) = times.get(&g.app) {
+            (g.played, g.minutes) = (g.played.max(*last), *minutes);
+        }
+    }
+    v
+}
+/// The file of the user signed in to Steam, or, while it is closed, of whoever was last.
+fn steam_user() -> Option<PathBuf> {
+    let dir = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?).join("userdata");
+    let file = |d: PathBuf| Some(d.join("config/localconfig.vdf")).filter(|f| f.is_file());
+    let now = crate::util::reg_u32(HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "ActiveUser").filter(|u| *u != 0);
+    now.and_then(|u| file(dir.join(u.to_string()))).or_else(|| {
+        let all = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|d| file(d.path()));
+        all.max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok())
+    })
+}
+/// Installed Steam games, as apps.
+pub fn steam() -> Vec<App> {
+    games().into_iter().map(|g| App { remove: Remove::Steam(g.app), id: g.id, name: g.name, place: g.place, ..Default::default() }).collect()
+}
+/// Steam itself.
+pub fn steam_exe() -> Option<String> {
+    let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
+    let exe = root.join("steam.exe");
+    exe.is_file().then(|| exe.to_string_lossy().replace('/', "\\"))
+}
+/// The upright cover Steam keeps of a game, in its folder or in one with a hashed name below that.
+pub fn steam_cover(app: &str, px: u32) -> Option<Pixels> {
+    let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
+    let dir = root.join("appcache/librarycache").join(app);
+    let below = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir());
+    let file = std::iter::once(dir.clone()).chain(below).flat_map(|d| ["library_600x900.jpg", "library_capsule.jpg"].map(|n| d.join(n))).find(|p| p.is_file())?;
+    image::load(&file.to_string_lossy(), px).ok()
 }
 
 fn item(id: &str) -> Result<IShellItem> {
@@ -300,8 +380,60 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// A line of a menu: its number, its name in no language, and its words.
+type Line = (u32, String, String);
+
+/// What the shell's own menu offers for an app, line by line.
+fn shell_menu(id: &str) -> Result<(IContextMenu, Vec<Line>)> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, MF_BYPOSITION};
+    unsafe {
+        let cm: IContextMenu = item(id)?.BindToHandler(None, &BHID_SFUIObject)?;
+        let menu = CreatePopupMenu()?;
+        let mut out = vec![];
+        if cm.QueryContextMenu(menu, 0, 1, 0x7fff, CMF_NORMAL).is_ok() {
+            for i in 0..GetMenuItemCount(Some(menu)) {
+                let cmd = GetMenuItemID(menu, i);
+                // Lines between groups, and submenus.
+                if cmd == 0 || cmd == u32::MAX {
+                    continue;
+                }
+                let mut verb = [0u16; 128];
+                let _ = cm.GetCommandString(cmd as usize - 1, GCS_VERBW, None, PSTR(verb.as_mut_ptr() as _), verb.len() as u32);
+                let mut label = [0u16; 256];
+                let n = GetMenuStringW(menu, i as u32, Some(&mut label), MF_BYPOSITION).max(0) as usize;
+                out.push((cmd, crate::util::text(&verb), String::from_utf16_lossy(&label[..n.min(label.len())])));
+            }
+        }
+        let _ = DestroyMenu(menu);
+        Ok((cm, out))
+    }
+}
+
+/// Unpins an app from the Start menu of Windows, as its own menu there would. `false` when
+/// Windows offers no such thing for it, as for games of Steam, or does not allow it.
+///
+/// There is no pinning the other way: Windows answers "access denied" to anybody but the person
+/// at the menu, even when Explorer is asked to choose the line itself (tried on Windows 11 26300).
+pub fn unpin_from_start(id: &str) -> bool {
+    if id.starts_with(STEAM) {
+        return false;
+    }
+    let Ok((cm, lines)) = shell_menu(id) else { return false };
+    let Some((cmd, ..)) = lines.iter().find(|l| ["unpinfromstartscreen", "unpintostartscreen"].iter().any(|w| l.1.eq_ignore_ascii_case(w))) else { return false };
+    unsafe {
+        let info = CMINVOKECOMMANDINFO {
+            cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+            // The number of the line, as the shell expects it in place of a name.
+            lpVerb: PCSTR((*cmd as usize - 1) as *const u8),
+            nShow: windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        cm.InvokeCommand(&info).is_ok()
+    }
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
-    if id.starts_with("steam:") {
+    if id.contains("://") {
         return crate::util::open(id);
     }
     let direct = id.contains(":\\");
@@ -334,6 +466,209 @@ pub fn taskbar_pins() -> Vec<Shortcut> {
     }
     out
 }
+/// What is pinned in the Start menu of Windows, in its order; `None` when it could not be read, which is not the
+/// same as nothing pinned. Windows keeps it in a file of its own format; `Export-StartLayout` is the documented
+/// way to read it.
+pub fn start_pins() -> Option<Vec<Shortcut>> {
+    use std::os::windows::process::CommandExt;
+    static CALL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = std::env::var_os("TEMP")?;
+    // Two reads may overlap (the first one and a change seen in the meantime): each has its own file.
+    let call = CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = PathBuf::from(tmp).join(format!("smooth-start-{}-{call}.json", std::process::id()));
+    // After -Command the rest is more of the command, not its arguments: the path goes inside, quoted.
+    let quoted = file.to_string_lossy().replace('\'', "''");
+    let child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("Export-StartLayout -Path '{quoted}'")])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn();
+    // Behind the lock screen the Start menu does not answer, and the export waits for it for good.
+    let ok = child.is_ok_and(|mut c| finished(&mut c, std::time::Duration::from_secs(20)));
+    let text = if ok { std::fs::read_to_string(&file).unwrap_or_default() } else { String::new() };
+    let _ = std::fs::remove_file(&file);
+    if !text.contains("\"pinnedList\"") {
+        return None;
+    }
+    let mut out: Vec<Shortcut> = vec![];
+    for (key, value) in start_layout(&text) {
+        let p = match key {
+            "packagedAppId" => Some(Shortcut { id: value, program: String::new(), file: String::new() }),
+            "desktopAppId" => Some(desktop_app(&value)),
+            _ => link(&expand(&value)),
+        };
+        if let Some(p) = p {
+            if !out.iter().any(|o| o.id == p.id) {
+                out.push(p);
+            }
+        }
+    }
+    Some(out)
+}
+/// A desktop app pinned by its app id: an AppUserModelID, or a known folder and the path of a program in it
+/// (`{F38BF404-…}\\regedit.exe`), which Smooth knows by the program's full path.
+fn desktop_app(value: &str) -> Shortcut {
+    let path = value.strip_prefix('{').and_then(|v| v.split_once("}\\")).and_then(|(guid, rest)| {
+        let guid = GUID::try_from(guid).ok()?;
+        unsafe {
+            let p = SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None).ok()?;
+            let dir = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as _));
+            Some(format!("{}\\{rest}", dir?))
+        }
+    });
+    match path {
+        Some(p) => Shortcut { id: p.clone(), program: p, file: String::new() },
+        None => Shortcut { id: value.to_string(), program: String::new(), file: String::new() },
+    }
+}
+/// Whether a program ended well within `time`. One that has not is stopped.
+pub(crate) fn finished(c: &mut std::process::Child, time: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + time;
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
+}
+/// The pins of an exported Start layout, in order: `desktopAppLink` or `packagedAppId`, and its value.
+fn start_layout(text: &str) -> Vec<(&'static str, String)> {
+    let keys = ["desktopAppLink", "packagedAppId", "desktopAppId"];
+    let mut out = vec![];
+    let mut rest = text;
+    loop {
+        let found = keys.iter().filter_map(|k| rest.find(&format!("\"{k}\"")).map(|i| (i, *k))).min();
+        let Some((i, key)) = found else { break };
+        rest = &rest[i + key.len() + 2..];
+        let Some(open) = rest.find('"') else { break };
+        rest = &rest[open + 1..];
+        let (mut value, mut chars) = (String::new(), rest.char_indices());
+        let mut end = rest.len();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' => {
+                    end = at + 1;
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some((_, 'u')) => {
+                        let hex: String = (0..4).filter_map(|_| chars.next().map(|x| x.1)).collect();
+                        value.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                    }
+                    Some((_, 'n')) => value.push('\n'),
+                    Some((_, 't')) => value.push('\t'),
+                    Some((_, x)) => value.push(x),
+                    None => {}
+                },
+                c => value.push(c),
+            }
+        }
+        rest = &rest[end.min(rest.len())..];
+        if !value.is_empty() {
+            out.push((key, value));
+        }
+    }
+    out
+}
+/// `%NAME%` replaced by the value of that variable.
+fn expand(path: &str) -> String {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(a) = rest.find('%') {
+        let Some(b) = rest[a + 1..].find('%').map(|b| a + 1 + b) else { break };
+        out.push_str(&rest[..a]);
+        match std::env::var(&rest[a + 1..b]) {
+            Ok(v) if b > a + 1 => {
+                out.push_str(&v);
+                rest = &rest[b + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = &rest[a + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+/// A shortcut file, read like a pin on the taskbar.
+fn link(path: &str) -> Option<Shortcut> {
+    if !Path::new(path).is_file() {
+        return None;
+    }
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let mut target = prop(&i, &PKEY_Link_TargetParsingPath);
+        // A shortcut to a folder of the shell, such as This PC, names it instead: the shortcut itself starts it.
+        if !(target.get(1..3) == Some(":\\") || target.starts_with("\\\\")) {
+            target.clear();
+        }
+        let mut id = prop(&i, &PKEY_AppUserModel_ID);
+        if id.is_empty() {
+            id = if target.is_empty() { path.to_string() } else { target.clone() };
+        }
+        let plain = prop(&i, &PKEY_Link_Arguments).is_empty();
+        Some(Shortcut { id, program: if plain { target } else { String::new() }, file: path.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    #[test]
+    fn a_game_says_whether_it_is_all_there() {
+        let read = |flags: u32| Game::read(&format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"500\"\n\t\"name\"\t\t\"Left 4 Dead\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"installdir\"\t\t\"left 4 dead\"\n\t\"LastPlayed\"\t\t\"17\"\n}}"), std::path::Path::new(r"D:\Lib")).unwrap();
+        let g = read(4);
+        assert_eq!((g.id.as_str(), g.place.as_str(), g.played), ("steam://rungameid/500", r"D:\Lib\steamapps\common\left 4 dead", 17));
+        assert_eq!([4, 6, 1026, 516].map(|f| (read(f).ready, read(f).update)), [(true, false), (true, true), (false, true), (true, false)]);
+    }
+    #[test]
+    fn an_exported_layout_keeps_its_order() {
+        let t = r#"{"pinnedList":[{"desktopAppLink":"%APPDATA%\\A\\b.lnk"},{"packagedAppId":"X_1!App"},{"desktopAppLink":"C:\\\u0418.lnk"}]}"#;
+        let v = start_layout(t);
+        assert_eq!(v, vec![("desktopAppLink", r"%APPDATA%\A\b.lnk".to_string()), ("packagedAppId", "X_1!App".into()), ("desktopAppLink", "C:\\И.lnk".into())]);
+        assert!(start_layout("").is_empty());
+        let w = start_layout(r#"{"pinnedList":[{"desktopAppId":"Microsoft.Windows.Explorer"}]}"#);
+        assert_eq!(w, vec![("desktopAppId", "Microsoft.Windows.Explorer".to_string())]);
+        assert_eq!(desktop_app("Microsoft.Windows.Explorer").id, "Microsoft.Windows.Explorer");
+        let regedit = desktop_app(r"{F38BF404-1D43-42F2-9305-67DE0B28FC23}\regedit.exe");
+        assert!(regedit.id.to_lowercase().ends_with(r"\windows\regedit.exe"), "{}", regedit.id);
+        std::env::set_var("SMOOTH_T", "D:\\x");
+        assert_eq!(expand(r"%SMOOTH_T%\y.lnk"), r"D:\x\y.lnk");
+        assert_eq!(expand("50% off"), "50% off");
+    }
+    /// Reads this computer's Start menu: `cargo test -p smooth-platform -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn this_start_menu() {
+        // As on the threads of the program.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let v = start_pins().expect("Start could be read");
+        for p in &v {
+            println!("{} | {} | {}", p.id, p.program, p.file);
+        }
+        assert!(!v.is_empty());
+    }
+    /// What the shell's menu offers for the first pin of Start, in an apartment as Explorer has.
+    #[test]
+    #[ignore]
+    fn the_menu_of_a_pin() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let pins = start_pins().unwrap_or_default();
+        for id in pins.iter().take(2).map(|p| p.id.clone()).chain(["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()]) {
+            println!("== {id}");
+            for (cmd, verb, label) in shell_menu(&id).map(|m| m.1).unwrap_or_default() {
+                println!("{cmd:>4} {verb:<28} {label}");
+            }
+        }
+    }
+}
+
 fn pin(list: &[u8]) -> Option<Shortcut> {
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     // Check the chain of lengths before letting the shell walk it.
@@ -391,7 +726,7 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
-fn link_target(lnk: &str) -> Option<String> {
+pub fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())

@@ -14,6 +14,39 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_numerics::{Matrix3x2, Vector2};
 
 const ICONS: &str = "Segoe Fluent Icons";
+
+/// How round corners are, for the whole interface (Settings → Appearance → Roundness); 1 is as drawn.
+static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+pub fn set_round(k: f32) {
+    ROUND.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn round() -> f32 {
+    f32::from_bits(ROUND.load(std::sync::atomic::Ordering::Relaxed))
+}
+/// Draw as if the interface were `k` times as round as drawn, then as round as before: corners that are already
+/// worked out (pass 1), or pictures of another roundness.
+pub fn with_round<R>(k: f32, f: impl FnOnce() -> R) -> R {
+    let was = round();
+    set_round(k);
+    let r = f();
+    set_round(was);
+    r
+}
+/// A corner of `radius` on a box of `w`×`h`, as round as the interface is set to be. Whole pills and circles stay so;
+/// a large box gets no rounder than `MOST`, or it would turn into a stadium.
+pub fn corner(radius: f32, w: f32, h: f32) -> f32 {
+    corner_at(round(), radius, w, h)
+}
+/// `corner`, with the interface `k` times as round as drawn.
+pub fn corner_at(k: f32, radius: f32, w: f32, h: f32) -> f32 {
+    let half = w.min(h) / 2.0;
+    if radius <= 0.0 || radius >= half - 0.5 {
+        return radius;
+    }
+    (radius * k).min(half).min(MOST.max(radius))
+}
+/// The roundest corner of something drawn inside a panel.
+pub const MOST: f32 = 32.0;
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -164,12 +197,32 @@ pub struct Bitmap {
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
     gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
+    extent: std::cell::Cell<Option<f32>>,
 }
 
 impl Bitmap {
+    /// How much of its box the picture reaches, along its longer side: 1 for one that touches its edges, about 0.85
+    /// for an app icon drawn with the usual margin.
+    pub fn extent(&self) -> f32 {
+        if let Some(e) = self.extent.get() {
+            return e;
+        }
+        let (w, h) = (self.w as usize, self.h as usize);
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                if self.bgra.get((y * w + x) * 4 + 3).is_some_and(|a| *a > 40) {
+                    (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                }
+            }
+        }
+        let e = if x1 < x0 { 1.0 } else { (x1 - x0 + 1).max(y1 - y0 + 1) as f32 / w.max(h).max(1) as f32 };
+        self.extent.set(Some(e));
+        e
+    }
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
-        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
+        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None), extent: Default::default() })
     }
 }
 
@@ -226,19 +279,20 @@ impl<'a> Painter<'a> {
         if col.a <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
             return;
         }
-        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        let q = corner(radius, a.w, a.h).min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
         }
     }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {
-        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        let q = corner(radius, a.w, a.h).min(a.w / 2.0).min(a.h / 2.0);
         let end = if horizontal { (a.right(), a.y) } else { (a.x, a.bottom()) };
         if let Some(b) = self.gradient(stops, (a.x, a.y), end) {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
         }
     }
     pub fn stroke(&self, a: Rect, radius: f32, width: f32, col: Color) {
+        let radius = corner(radius, a.w, a.h);
         let a = a.inset(width / 2.0, width / 2.0);
         let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
@@ -248,6 +302,12 @@ impl<'a> Painter<'a> {
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
+        }
+    }
+    /// A straight line with round ends.
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color) {
+        if let Some(br) = self.brush(col) {
+            unsafe { self.dc.DrawLine(v2(a.0, a.1), v2(b.0, b.1), &br, width, &self.gfx.shared.round) }
         }
     }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
@@ -290,6 +350,49 @@ impl<'a> Painter<'a> {
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
+    }
+    /// A closed shape through `points`, filled, with an optional edge of that width and colour.
+    pub fn shape(&self, points: &[(f32, f32)], fill: Color, edge: Option<(f32, Color)>) {
+        let Some((first, rest)) = points.split_first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+            for p in rest {
+                s.AddLine(v2(p.0, p.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        let Some(g) = g else { return };
+        if let Some(b) = self.brush(fill) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+        if let Some((w, col)) = edge {
+            if let Some(b) = self.brush(col) {
+                unsafe { self.dc.DrawGeometry(&g, &b, w, &self.gfx.shared.round) }
+            }
+        }
+    }
+    /// Draw turned by `deg` degrees clockwise and stretched by `scale` around `about`, then carry on as before.
+    pub fn turned(&mut self, about: (f32, f32), deg: f32, scale: (f32, f32), draw: impl FnOnce(&mut Painter)) {
+        let (s, c) = deg.to_radians().sin_cos();
+        let (sx, sy) = scale;
+        let (x, y) = about;
+        // Around the point: move it to the origin, stretch, turn, move it back.
+        let m = Matrix3x2 { M11: sx * c, M12: sx * s, M21: -sy * s, M22: sy * c, M31: 0.0, M32: 0.0 };
+        let m = Matrix3x2 { M31: x - (x * m.M11 + y * m.M21), M32: y - (x * m.M12 + y * m.M22), ..m };
+        let b = self.base;
+        let base = Matrix3x2 {
+            M11: m.M11 * b.M11 + m.M12 * b.M21,
+            M12: m.M11 * b.M12 + m.M12 * b.M22,
+            M21: m.M21 * b.M11 + m.M22 * b.M21,
+            M22: m.M21 * b.M12 + m.M22 * b.M22,
+            M31: m.M31 * b.M11 + m.M32 * b.M21 + b.M31,
+            M32: m.M31 * b.M12 + m.M32 * b.M22 + b.M32,
+        };
+        let mut p = Painter::new(self.dc, self.gfx, base, self.scale, self.size);
+        p.seen = self.seen;
+        draw(&mut p);
+        drop(p);
+        unsafe { self.dc.SetTransform(&self.base) }
     }
     #[allow(clippy::too_many_arguments)]
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, value: f32, col: Color, track: Color) {
@@ -346,6 +449,26 @@ impl<'a> Painter<'a> {
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
+    /// One line that fades out at its end instead of ending with an ellipsis, when it does not fit.
+    pub fn text_fade(&self, s: &str, a: Rect, t: TextStyle) {
+        if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
+            return;
+        }
+        if self.measure(s, t.size, t.weight) <= a.w {
+            return self.text(s, a, t);
+        }
+        let fade = 20.0f32.min(a.w / 2.0);
+        let Some(b) = self.gradient(&[(0.0, t.color), (1.0, t.color.alpha(0.0))], (a.right() - fade, a.y), (a.right(), a.y)) else { return };
+        unsafe {
+            let sh = &self.gfx.shared;
+            let Ok(f) = sh.format(t.size, t.weight, Align::Left, false, false) else { return };
+            let utf: Vec<u16> = s.encode_utf16().collect();
+            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            let _ = l.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_NONE, ..Default::default() }, None);
+            let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measure(s, size, weight, None).0
     }
@@ -392,13 +515,18 @@ impl<'a> Painter<'a> {
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
+        self.image_part(b, a, a, radius, opacity);
+    }
+    /// The image laid over `cover` as `image` would, but only the part of it inside `a`: what glass there shows.
+    pub fn image_part(&self, b: &Bitmap, cover: Rect, a: Rect, radius: f32, opacity: f32) {
         if !self.sees(a) {
             return;
         }
+        let radius = corner(radius, a.w, a.h);
         let Some(img) = self.upload(b) else { return };
-        let k = (a.w / b.w as f32).max(a.h / b.h as f32);
+        let k = (cover.w / b.w as f32).max(cover.h / b.h as f32);
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cover.cx() - w / 2.0, M32: cover.cy() - h / 2.0 };
         unsafe {
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };
@@ -406,6 +534,14 @@ impl<'a> Painter<'a> {
                 self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
             }
         }
+    }
+    /// The whole image stretched over `a`.
+    pub fn image_stretch(&self, b: &Bitmap, a: Rect, opacity: f32) {
+        if !self.sees(a) {
+            return;
+        }
+        let Some(img) = self.upload(b) else { return };
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(a)), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
     }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
@@ -442,7 +578,7 @@ impl<'a> Painter<'a> {
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
+        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None), extent: Default::default() };
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }

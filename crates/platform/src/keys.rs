@@ -1,8 +1,10 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::shortcut;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
@@ -29,6 +31,18 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Win+Space: the next keyboard layout, and the list of them; with Shift the one before.
+    Layouts(bool),
+    /// Win let go after Win+Space.
+    LayoutsDone,
+    /// Win+Alt+K: the microphone on or off.
+    MicMute,
+    /// Win+Ctrl+V: where the sound goes.
+    Sound,
+    /// One of the user's own shortcuts, counted in the order they were given with `bind`.
+    Own(usize),
+    /// Keys pressed while a shortcut is being recorded, as `shortcut::Combo` packs them.
+    Recorded(u32),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -40,6 +54,31 @@ pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
+/// The user's own shortcuts, packed as `shortcut::Combo`.
+static BINDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Since when the next keys are recorded for a shortcut, in milliseconds since the start of Windows; 0 for not.
+static RECORD: AtomicU64 = AtomicU64::new(0);
+/// Recording gives up by itself, so that typing can never stay swallowed.
+const RECORD_MOST: u64 = 20_000;
+
+/// The user's own shortcuts; `Key::Own` counts in this order.
+pub fn bind(v: Vec<u32>) {
+    if let Ok(mut b) = BINDS.lock() {
+        *b = v;
+    }
+}
+/// Have any been given?
+pub fn bound() -> bool {
+    BINDS.lock().is_ok_and(|b| !b.is_empty())
+}
+/// Take the next keys pressed, anywhere, as a shortcut being recorded, instead of letting them do anything.
+pub fn record(on: bool) {
+    RECORD.store(if on { unsafe { GetTickCount64() }.max(1) } else { 0 }, Relaxed);
+}
+fn recording() -> bool {
+    let t = RECORD.load(Relaxed);
+    t != 0 && unsafe { GetTickCount64() }.saturating_sub(t) < RECORD_MOST
+}
 
 /// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
 pub fn since_snip() -> Option<u64> {
@@ -58,28 +97,35 @@ struct Machine {
     alt: bool,
     shift: bool,
     alt_kept: bool,
+    /// Win+Space was pressed since Win went down.
+    layouts: bool,
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, layouts: false, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
 struct Verdict {
     swallow: bool,
-    /// Slip a meaningless key in, so that releasing Win or Alt does not count as pressing it alone.
+    /// Slip a meaningless key in, so that releasing Win or Alt does not count as pressing it alone. It goes in as
+    /// soon as a key held with Win is kept from Windows, while Win is still down: slipped in only when Win comes up,
+    /// it reaches Windows after the release, and the Start menu of Windows opens (Win+Space did that).
     mask: bool,
     key: Option<Key>,
 }
-struct On {
+struct On<'a> {
     win: bool,
     alt_tab: bool,
     volume: bool,
     clips: bool,
     switching: bool,
+    /// The keys for a shortcut are being recorded.
+    recording: bool,
+    binds: &'a [u32],
 }
 
 /// The modifiers as Windows sees them.
@@ -133,10 +179,13 @@ impl Machine {
             VK_LWIN | VK_RWIN => {
                 if down {
                     if !was {
-                        (self.win, self.used, self.kept) = (true, false, false);
+                        (self.win, self.used, self.kept, self.layouts) = (true, false, false, false);
                     }
                 } else {
                     self.win = false;
+                    if std::mem::take(&mut self.layouts) {
+                        out.key = Some(Key::LayoutsDone);
+                    }
                     if !self.used && (on.win || self.kept) {
                         out.mask = true;
                         if !self.kept {
@@ -169,6 +218,24 @@ impl Machine {
             }
             _ => {}
         }
+        // The user's own shortcuts go before anything else, also before keys taken over from Windows; and while one
+        // is being recorded, every key is for that.
+        if !on.switching {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            let mods = [(self.win, shortcut::WIN), (ctrl, shortcut::CTRL), (self.alt, shortcut::ALT), (self.shift, shortcut::SHIFT)].iter().filter(|m| m.0).fold(0, |a, m| a | m.1);
+            let held = shortcut::Combo::new(vk as u8, mods).0;
+            let key = if on.recording {
+                Some(Key::Recorded(held))
+            } else {
+                on.binds.iter().position(|b| *b == held).map(Key::Own)
+            };
+            if let Some(k) = key {
+                self.kept |= self.win;
+                // Alt let go alone would open the menu of the program in front.
+                self.alt_kept |= self.alt;
+                return Verdict { swallow: true, mask: down && !was && self.win, key: (down && !was).then_some(k) };
+            }
+        }
         if on.volume && !self.win {
             let k = match v {
                 VK_VOLUME_UP => Some(Key::VolumeUp),
@@ -189,10 +256,27 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
         if self.win {
-            if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            // As in Windows: Win+Alt+K the microphone, Win+Ctrl+V where the sound goes.
+            let both = match vk {
+                0x4B if on.win && self.alt && !ctrl && !self.shift => Some(Key::MicMute),
+                0x56 if on.win && ctrl && !self.alt && !self.shift => Some(Key::Sound),
+                _ => None,
+            };
+            if let Some(k) = both {
+                self.kept = true;
+                // Alt let go alone would open the menu of the program in front.
+                self.alt_kept |= self.alt;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(k) };
+            }
+            if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     _ if !on.win => None,
+                    0x20 => {
+                        self.layouts = true;
+                        Some(Key::Layouts(self.shift))
+                    }
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
@@ -202,7 +286,7 @@ impl Machine {
                 };
                 if let Some(k) = k {
                     self.kept = true;
-                    return Verdict { swallow: true, mask: false, key: (down && !was).then_some(k) };
+                    return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(k) };
                 }
             }
             if down {
@@ -246,7 +330,16 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let binds = BINDS.lock().ok();
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                    recording: recording(),
+                    binds: binds.as_deref().map_or(&[], |b| b.as_slice()),
+                };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -324,7 +417,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, recording: false, binds: &[] };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -348,7 +441,7 @@ mod tests {
     #[test]
     fn numbered_apps() {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (0x33, true), (0x33, true), (0x33, false), (LWIN, false)]);
-        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::App(2, false)) });
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::App(2, false)) }, "masked while Win is down");
         assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
         assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
     }
@@ -359,7 +452,7 @@ mod tests {
         // With and without the Windows key itself; neither opens the Start menu of Windows afterwards.
         for on in [ALL, On { win: false, ..ALL }] {
             let v = run(&mut Machine::default(), &on, &press);
-            assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Clips) });
+            assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Clips) });
             assert_eq!((v[2].key, v[2].swallow, v[3].swallow), (None, true, true));
             assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
         }
@@ -407,8 +500,57 @@ mod tests {
         assert_eq!(m.step(0x41, true, &ALL), Verdict::default(), "just the letter a");
     }
     #[test]
+    fn layouts_microphone_and_sound() {
+        const SPACE: u16 = 0x20;
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (SPACE, true), (SPACE, true), (SPACE, false), (SPACE, true), (SPACE, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Layouts(false)) });
+        assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding Space does not spin through them");
+        assert_eq!(v[4].key, Some(Key::Layouts(false)));
+        assert_eq!(v[6], Verdict { swallow: false, mask: true, key: Some(Key::LayoutsDone) }, "and Start stays shut");
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (ALT, true), (0x4B, true), (0x4B, false), (ALT, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::MicMute) });
+        assert!(v[3].swallow && v[4].mask, "Alt let go must not open a menu");
+        const CTRL: u16 = VK_LCONTROL.0;
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (CTRL, true), (0x56, true), (0x56, false), (CTRL, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Sound) });
+        // Win+V alone is still the list of copied things.
+        assert_eq!(run(&mut Machine::default(), &ALL, &[(LWIN, true), (0x56, true)])[1].key, Some(Key::Clips));
+    }
+    #[test]
+    fn own_shortcuts_go_first_and_hide_their_keys() {
+        use smooth_core::shortcut::Combo;
+        const N: u16 = 0x4E;
+        let binds = [Combo::parse("Win+Alt+N").unwrap().0, Combo::parse("Win+A").unwrap().0, Combo::parse("Ctrl+Shift+F9").unwrap().0];
+        let on = On { binds: &binds, ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (ALT, true), (N, true), (N, true), (N, false), (ALT, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Own(0)) });
+        assert_eq!(v[3], Verdict { swallow: true, ..Default::default() }, "held, it does not repeat");
+        assert!(v[4].swallow, "the release goes where the press went");
+        assert!(v[5].mask, "Alt let go must not open a menu");
+        assert!(!v[6].swallow && v[6].key.is_none(), "Windows saw Alt with Win, so its Start stays shut");
+        // Over a key taken from Windows; without Alt, Win+N stays with Windows.
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (0x41, true)])[1].key, Some(Key::Own(1)));
+        assert_eq!(run(&mut Machine::default(), &on, &[(LWIN, true), (N, true)])[1], Verdict::default());
+        let v = run(&mut Machine::default(), &on, &[(VK_LCONTROL.0, true), (VK_LSHIFT.0, true), (VK_F9.0, true), (VK_F9.0, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Own(2)) });
+        // Not in the middle of Alt+Tab.
+        assert_eq!(run(&mut Machine::default(), &On { switching: true, ..on }, &[(LWIN, true), (ALT, true), (N, true)])[2].key, Some(Key::SwitchKey(N)));
+    }
+    #[test]
+    fn recording_takes_whatever_is_pressed() {
+        use smooth_core::shortcut::Combo;
+        let on = On { recording: true, ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (0x4A, true), (0x4A, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Recorded(Combo::parse("Win+Shift+J").unwrap().0)) });
+        assert!(v[3].swallow && v[5].mask && v[5].key.is_none());
+        // Esc alone too: the shell takes it as giving up.
+        assert_eq!(run(&mut Machine::default(), &on, &[(VK_ESCAPE.0, true)])[0].key, Some(Key::Recorded(0x1B)));
+        // Modifiers on their own are not keys yet.
+        assert!(run(&mut Machine::default(), &on, &[(VK_LCONTROL.0, true), (ALT, true)]).iter().all(|v| v.key.is_none() && !v.swallow));
+    }
+    #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, recording: false, binds: &[] };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

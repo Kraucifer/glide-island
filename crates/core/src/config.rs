@@ -17,6 +17,78 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// A side of the screen an island can be kept at.
+    Rim { Bottom, Top, Left, Right }
+);
+impl Rim {
+    /// Islands there stand upright.
+    pub fn side(self) -> bool {
+        matches!(self, Rim::Left | Rim::Right)
+    }
+}
+impl From<Edge> for Rim {
+    fn from(e: Edge) -> Rim {
+        match e {
+            Edge::Bottom => Rim::Bottom,
+            Edge::Top => Rim::Top,
+        }
+    }
+}
+/// An island taken off the bar, to a place of its own at an edge of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dock {
+    pub island: Island,
+    pub rim: Rim,
+    /// How far along that edge, 0 to 1.
+    pub at: f32,
+}
+choice!(
+    /// A third of an edge: its middle, or the corner it begins or ends with, from the left or from the top.
+    Stretch { Middle, Start, End }
+);
+/// A part of an edge whose islands come and go together. The row of the bar is the middle of its own edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nook {
+    pub rim: Rim,
+    pub part: Stretch,
+}
+/// Islands of a part of an edge that are put away until the pointer touches it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tuck {
+    /// The path of the screen's device; empty for every screen.
+    #[serde(default)]
+    pub screen: String,
+    pub rim: Rim,
+    #[serde(default)]
+    pub part: Stretch,
+}
+impl Tuck {
+    pub fn nook(&self) -> Nook {
+        Nook { rim: self.rim, part: self.part }
+    }
+}
+/// The only screen an island is on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lives {
+    pub island: Island,
+    pub screen: String,
+}
+choice!(
+    /// How long the pill may get. It is as long as the name of the song that played last, up to this much of it.
+    PillSize { Short, Medium, Long }
+);
+impl PillSize {
+    /// The most room the name gets, in points: about 12, 21 and 33 letters. The pill around it is 88 longer, so the
+    /// longest takes a sixth of a screen 1920 wide.
+    pub fn text(self) -> f32 {
+        match self {
+            PillSize::Short => 80.0,
+            PillSize::Medium => 140.0,
+            PillSize::Long => 220.0,
+        }
+    }
+}
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -55,7 +127,27 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Es, De, Fr, It, Pl, Pt, Tr, Uk, Ru, Uz });
+impl Lang {
+    /// Its number in `i18n`; `system` is the one of Windows.
+    pub fn id(self, system: u8) -> u8 {
+        let code = match self {
+            Lang::Auto => return system,
+            Lang::En => "en",
+            Lang::Es => "es",
+            Lang::De => "de",
+            Lang::Fr => "fr",
+            Lang::It => "it",
+            Lang::Pl => "pl",
+            Lang::Pt => "pt",
+            Lang::Tr => "tr",
+            Lang::Uk => "uk",
+            Lang::Ru => "ru",
+            Lang::Uz => "uz",
+        };
+        crate::i18n::find(code).unwrap_or(crate::i18n::EN)
+    }
+}
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -105,14 +197,90 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
+    /// How full the batteries of wireless things are.
+    Charge,
+    /// The weather where the user is, apart from the clock and the switches.
+    Weather,
+    /// The keyboard layout (РУС / ENG), apart from the clock; shown only when there is another one to switch to.
+    Layout,
+    /// Processor, memory, disks and network on one island, which opens a small task manager.
+    System,
+    /// A small icon that opens the cleaning.
+    Clean,
+    /// The icon of Steam, which opens the games installed through it.
+    Games,
+    /// The pinned games as covers, whichever launcher they are from, and all the others a click further.
+    Shelf,
+    /// A button that starts the calculator of Windows.
+    Calculator,
+    /// A button that takes a picture of the screen, as Win+Shift+S does.
+    Snip,
+    /// The text copied last, which opens everything that was copied.
+    Clip,
+    /// The quality of the air, apart from the weather.
+    Air,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray, Island::Charge, Island::Weather, Island::Layout, Island::System, Island::Clean, Island::Games, Island::Shelf, Island::Calculator, Island::Snip, Island::Clip, Island::Air];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
+    }
+}
+
+/// What the resources island shows: each part can be switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gauges {
+    pub cpu: bool,
+    pub memory: bool,
+    pub disk: bool,
+    pub network: bool,
+    /// What the programs in the small task manager are listed by.
+    pub by: TopBy,
+    /// Programs with a window open come before those that only run in the background.
+    pub open_first: bool,
+}
+impl Default for Gauges {
+    fn default() -> Self {
+        Gauges { cpu: true, memory: true, disk: true, network: true, by: TopBy::Cpu, open_first: true }
+    }
+}
+/// What the small task manager lists the programs by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TopBy {
+    #[default]
+    Cpu,
+    Memory,
+    Disk,
+}
+impl Gauges {
+    /// The islands that can go together, in the order they are shown.
+    pub const PARTS: [Island; 4] = [Island::Cpu, Island::Memory, Island::Disk, Island::Network];
+    pub fn has(&self, i: Island) -> bool {
+        match i {
+            Island::Cpu => self.cpu,
+            Island::Memory => self.memory,
+            Island::Disk => self.disk,
+            Island::Network => self.network,
+            _ => false,
+        }
+    }
+    /// Switches a part on or off. With none left, the island is a mere meter that opens the panel.
+    pub fn flip(&mut self, i: Island) {
+        match i {
+            Island::Cpu => self.cpu ^= true,
+            Island::Memory => self.memory ^= true,
+            Island::Disk => self.disk ^= true,
+            Island::Network => self.network ^= true,
+            _ => {}
+        }
+    }
+    pub fn shown(&self) -> impl Iterator<Item = Island> + '_ {
+        Self::PARTS.into_iter().filter(|i| self.has(*i))
     }
 }
 
@@ -129,6 +297,319 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// Looks of the user's own, each kept under a name, for all the settings of how things look at once.
+    pub profiles: Profiles,
+    /// Keys of the user's own for what Smooth does.
+    pub shortcuts: crate::shortcut::Shortcuts,
+    pub cleaning: Cleaning,
+    pub library: Library,
+}
+
+/// How the games are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GameView {
+    #[default]
+    Covers,
+    List,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GameSort {
+    /// Those played last first.
+    #[default]
+    Recent,
+    Name,
+    Hours,
+    Size,
+}
+/// Games of Steam and those added by hand: all in one, next to each other, or one above the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GameSplit {
+    #[default]
+    Together,
+    Side,
+    Stacked,
+}
+/// Where games come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Launcher {
+    #[default]
+    Steam,
+    Epic,
+    Xbox,
+    Gog,
+    Ea,
+    Ubisoft,
+    BattleNet,
+    Riot,
+    Rockstar,
+}
+impl Launcher {
+    pub const ALL: [Launcher; 9] = [Launcher::Steam, Launcher::Epic, Launcher::Xbox, Launcher::Gog, Launcher::Ea, Launcher::Ubisoft, Launcher::BattleNet, Launcher::Riot, Launcher::Rockstar];
+    pub fn name(self) -> &'static str {
+        match self {
+            Launcher::Steam => "Steam",
+            Launcher::Epic => "Epic",
+            Launcher::Xbox => "Xbox",
+            Launcher::Gog => "GOG",
+            Launcher::Ea => "EA",
+            Launcher::Ubisoft => "Ubisoft",
+            Launcher::BattleNet => "Battle.net",
+            Launcher::Riot => "Riot",
+            Launcher::Rockstar => "Rockstar",
+        }
+    }
+}
+/// A game added by hand.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnGame {
+    /// The file that starts it: a program or a shortcut.
+    pub path: String,
+    /// The program itself, by which the time played is counted; empty when a shortcut does not say.
+    pub exe: String,
+    pub name: String,
+    /// A picture chosen for it.
+    pub cover: String,
+}
+/// The window of games.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    pub view: GameView,
+    pub sort: GameSort,
+    /// The other way round: from Z to A, the least first.
+    pub back: bool,
+    pub split: GameSplit,
+    /// Pinned games stand apart, in a panel at a side of the window: whether they do, at which side, how they are
+    /// shown there and how wide it is.
+    pub shelf: bool,
+    pub shelf_left: bool,
+    pub shelf_view: GameView,
+    pub shelf_w: f32,
+    /// By the link of Steam or the path of the file.
+    pub pinned: Vec<String>,
+    pub hidden: Vec<String>,
+    /// Whose games are shown, besides those added by hand.
+    pub launchers: Vec<Launcher>,
+    pub own: Vec<OwnGame>,
+    /// Pictures chosen for games of launchers.
+    pub covers: BTreeMap<String, String>,
+}
+impl Default for Library {
+    fn default() -> Self {
+        Library {
+            view: GameView::Covers,
+            sort: GameSort::Recent,
+            back: false,
+            split: GameSplit::Together,
+            shelf: true,
+            shelf_left: false,
+            shelf_view: GameView::Covers,
+            shelf_w: Library::SHELF,
+            pinned: vec![],
+            hidden: vec![],
+            launchers: vec![Launcher::Steam, Launcher::Epic, Launcher::Xbox],
+            own: vec![],
+            covers: BTreeMap::new(),
+        }
+    }
+}
+impl Library {
+    /// How wide the panel of pinned games is at first: two covers.
+    pub const SHELF: f32 = 252.0;
+    /// In the list if it was not, out of it if it was.
+    pub fn flip(list: &mut Vec<String>, key: &str) {
+        let n = list.len();
+        list.retain(|k| k != key);
+        if list.len() == n {
+            list.push(key.into());
+        }
+    }
+    /// Add one, unless it is there already.
+    pub fn add(&mut self, g: OwnGame) {
+        if self.own.iter().all(|o| !o.path.eq_ignore_ascii_case(&g.path)) {
+            self.own.push(g);
+        }
+    }
+    pub fn forget(&mut self, path: &str) {
+        self.own.retain(|o| o.path != path);
+        self.pinned.retain(|k| k != path);
+        self.hidden.retain(|k| k != path);
+    }
+}
+
+/// What programs leave behind and can be cleared away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Litter {
+    /// The caches of browsers.
+    Browsers,
+    Temp,
+    Shaders,
+    Crashes,
+    /// The recycle bin.
+    Bin,
+    Cookies,
+}
+impl Litter {
+    pub const ALL: [Litter; 6] = [Litter::Browsers, Litter::Temp, Litter::Shaders, Litter::Crashes, Litter::Bin, Litter::Cookies];
+    /// Clearing it loses something of the user's: files, or being signed in.
+    pub fn dear(self) -> bool {
+        matches!(self, Litter::Bin | Litter::Cookies)
+    }
+}
+
+/// Which of it a cleaning takes. Nothing that would be missed, unless the user says so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cleaning {
+    pub browsers: bool,
+    pub temp: bool,
+    pub shaders: bool,
+    pub crashes: bool,
+    pub bin: bool,
+    pub cookies: bool,
+}
+impl Default for Cleaning {
+    fn default() -> Self {
+        Self { browsers: true, temp: true, shaders: true, crashes: true, bin: false, cookies: false }
+    }
+}
+impl Cleaning {
+    pub fn has(&self, l: Litter) -> bool {
+        match l {
+            Litter::Browsers => self.browsers,
+            Litter::Temp => self.temp,
+            Litter::Shaders => self.shaders,
+            Litter::Crashes => self.crashes,
+            Litter::Bin => self.bin,
+            Litter::Cookies => self.cookies,
+        }
+    }
+}
+
+/// How each device's battery is drawn on the battery island.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChargeStyle {
+    /// A battery that fills up.
+    #[default]
+    Battery,
+    /// A half ring with the percent inside.
+    Arc,
+}
+
+/// How panels and pop-ups come out, after the shells they are known from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appear {
+    /// Grow out of what opened them, a little past their size and back. The springy pop of Hyprland looked
+    /// the same, and is read as this.
+    #[default]
+    #[serde(alias = "spring")]
+    Ios,
+    /// Fade in, barely growing: GNOME, Windows. Steam's settling from a little larger looked the same.
+    #[serde(alias = "steam")]
+    Fade,
+    /// Rise a little from the bar: KDE's sliding popups, the flyouts of Windows 11.
+    Slide,
+    /// Unfold from the edge, narrow and flat at first: the magic lamp.
+    Lamp,
+}
+impl Appear {
+    pub const ALL: [Appear; 4] = [Appear::Ios, Appear::Fade, Appear::Slide, Appear::Lamp];
+}
+
+/// What shaking the mouse does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shake {
+    /// A magnifying glass opens around the pointer and goes with it.
+    #[default]
+    Glass,
+    /// The pointer grows, as on a Mac.
+    Pointer,
+}
+
+/// What an app icon on the bar does under the pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hover {
+    /// The icons near the pointer grow and the neighbours step aside a little, as in the Dock of macOS. Latte
+    /// Dock's parabola, Cairo-Dock's wave and one icon swelling looked the same, and are read as this.
+    #[default]
+    #[serde(alias = "parabolic", alias = "wave", alias = "swell")]
+    Magnify,
+    /// The icon rises a little, as raised things do in Material. A single hop looked the same.
+    #[serde(alias = "hop")]
+    Lift,
+    /// The icon rocks to and fro, as on the home screen of iOS while it is being arranged.
+    Sway,
+    /// The icon squashes and stretches like rubber: rubberBand of animate.css.
+    Jelly,
+    /// Only the light under the pointer, as on the taskbar of Windows 11.
+    Glow,
+}
+impl Hover {
+    pub const ALL: [Hover; 5] = [Hover::Magnify, Hover::Lift, Hover::Sway, Hover::Jelly, Hover::Glow];
+    /// The icons near the pointer follow it all the time, not only the one under it; they reach above the bar.
+    pub fn follows(self) -> bool {
+        self == Hover::Magnify
+    }
+}
+
+/// How the app icons change places when the wheel goes through them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Roll {
+    /// The whole row moves along, and fades at its ends. Moving one icon after another, or swinging past the
+    /// place, looked the same, and is read as this.
+    #[default]
+    #[serde(alias = "wave", alias = "spring")]
+    Ribbon,
+    /// Each place turns like the drum of a slot machine.
+    Drum,
+    /// Each icon turns over like a card.
+    Flip,
+    /// The old icons melt away under the new ones.
+    Melt,
+}
+impl Roll {
+    pub const ALL: [Roll; 4] = [Roll::Ribbon, Roll::Drum, Roll::Flip, Roll::Melt];
+    /// The icons travel to their new places, instead of being exchanged where they are.
+    pub fn travels(self) -> bool {
+        self == Roll::Ribbon
+    }
+}
+
+/// How many letters name the keyboard layout on the bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutLetters {
+    /// РУС, ENG, as on the Windows taskbar.
+    #[default]
+    Three,
+    /// РУ, EN.
+    Two,
+}
+
+/// Where Start opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartPlace {
+    /// Next to the bar, in the middle of it.
+    #[default]
+    #[serde(alias = "center")]
+    Bottom,
+    /// In the very middle of the screen; dragging an edge grows it on both sides.
+    Middle,
+    /// Over the button that opens it.
+    Button,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +629,17 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Where the settings window was dragged to: how far across and down the room it has, 0 to 1.
+    /// Below 0 it stays in the middle of the screen.
+    pub settings_x: f32,
+    pub settings_y: f32,
+    /// The settings window fills the screen above the bar.
+    pub settings_big: bool,
+    /// Shaking the mouse shows where the pointer is.
+    pub shake_pointer: bool,
+    pub shake: Shake,
+    /// How many times larger the pointer gets, or what is under it, 1.5–5.
+    pub shake_size: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,19 +651,550 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// The colour the glass of panels is painted, as Windows can paint its taskbar: empty leaves it as it is,
+    /// `accent` takes the accent, `windows` the accent of Windows, otherwise `#rrggbb`.
+    pub paint: String,
+    /// How much of that colour goes into the glass, 0–1.
+    pub paint_amount: f32,
+    /// The islands on the bar are painted too, not only the panels.
+    pub paint_islands: bool,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    pub liquid: Liquid,
+    /// How much room things leave around them.
+    pub air: Air,
+    /// How round the corners are.
+    pub roundness: Roundness,
+    /// How round a panel is, in pixels, when set by hand; otherwise the roundness above says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// The shadow under panels and islands.
+    pub shadow: Shadow,
+    /// How panels and pop-ups come out.
+    pub appear: Appear,
+    /// What an app icon on the bar does under the pointer.
+    pub hover: Hover,
+    /// How the app icons move under the wheel.
+    pub roll: Roll,
+}
+
+/// The shadow under panels and islands: a few ready looks, not every knob.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shadow {
+    None,
+    #[default]
+    #[serde(alias = "faint")]
+    Soft,
+    Floating,
+    Deep,
+    Crisp,
+}
+impl Shadow {
+    pub const ALL: [Shadow; 5] = [Shadow::None, Shadow::Soft, Shadow::Floating, Shadow::Deep, Shadow::Crisp];
+    /// The shadow the light casts and the halo all around, each as designers write them: how far down it falls, its
+    /// blur, how much larger than the glass it is (units of the interface), and how dark.
+    pub fn shape(self) -> [(f32, f32, f32, f32); 2] {
+        match self {
+            Shadow::None => [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)],
+            // A wide even haze with no edge to be seen.
+            Shadow::Soft => [(4.0, 44.0, 0.0, 0.50), (0.0, 0.0, 0.0, 0.0)],
+            // Light above, a pool well below: the glass hangs in the air.
+            Shadow::Floating => [(22.0, 28.0, -10.0, 0.85), (0.0, 18.0, 0.0, 0.24)],
+            // Dark on every side, and darker below.
+            Shadow::Deep => [(12.0, 48.0, 0.0, 0.85), (0.0, 18.0, 0.0, 0.70)],
+            // A short one with an edge, as from a hard light.
+            Shadow::Crisp => [(6.0, 3.0, 0.0, 0.70), (0.0, 0.0, 0.0, 0.0)],
+        }
+    }
+}
+
+/// How much room things leave around them: the padding of panels, inside and between the islands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Air {
+    Compact,
+    #[default]
+    Normal,
+    Airy,
+}
+impl Air {
+    /// What spacing is multiplied by; the result is kept on the 4-pixel grid.
+    pub fn factor(self) -> f32 {
+        match self {
+            Air::Compact => 0.75,
+            Air::Normal => 1.0,
+            Air::Airy => 1.25,
+        }
+    }
+}
+
+/// How round corners are; whole pills and circles stay so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Roundness {
+    /// Panels 12 pixels round.
+    #[serde(alias = "less")]
+    Sharp,
+    /// 16.
+    Neat,
+    /// 24.
+    #[default]
+    #[serde(alias = "normal")]
+    Soft,
+    /// 32.
+    #[serde(alias = "more")]
+    Round,
+    /// As round as anything can be: buttons, rows and islands are pills, panels as round as they can be and still
+    /// show their content.
+    Capsule,
+}
+impl Roundness {
+    pub const ALL: [Roundness; 5] = [Roundness::Sharp, Roundness::Neat, Roundness::Soft, Roundness::Round, Roundness::Capsule];
+    /// How round a panel is, in pixels; `None` for as round as it gets.
+    pub fn panel(self) -> Option<f32> {
+        match self {
+            Roundness::Sharp => Some(12.0),
+            Roundness::Neat => Some(16.0),
+            Roundness::Soft => Some(24.0),
+            Roundness::Round => Some(32.0),
+            Roundness::Capsule => None,
+        }
+    }
+    /// Every corner as drawn, times this: panels are drawn 28 round.
+    pub fn factor(self) -> f32 {
+        self.panel().map_or(100.0, |r| r / 28.0)
+    }
+}
+
+impl Look {
+    /// The roundest a panel can be set by hand; past it only capsules.
+    pub const RADIUS_MOST: f32 = 44.0;
+    /// The least: with none at all glass loses its edge, and every row and button turns into a hard box.
+    pub const RADIUS_LEAST: f32 = 4.0;
+    /// Where a radius sits on the slider, 0–1.
+    pub fn radius_share(r: f32) -> f32 {
+        ((r - Self::RADIUS_LEAST) / (Self::RADIUS_MOST - Self::RADIUS_LEAST)).clamp(0.0, 1.0)
+    }
+    /// The radius at a place on the slider, in steps of 2 pixels.
+    pub fn radius_at(v: f32) -> f32 {
+        ((Self::RADIUS_LEAST + (Self::RADIUS_MOST - Self::RADIUS_LEAST) * v.clamp(0.0, 1.0)) / 2.0).round() * 2.0
+    }
+    /// How round a panel is, in pixels; `None` for as round as it gets.
+    pub fn panel_radius(&self) -> Option<f32> {
+        self.radius.or(self.roundness.panel())
+    }
+    /// Every corner as drawn, times this: panels are drawn 28 round.
+    pub fn round(&self) -> f32 {
+        self.radius.map_or(self.roundness.factor(), |r| r / 28.0)
+    }
+    /// A radius set by hand in whole steps of 2 pixels, so that each makes one shadow, not a new one at every pixel.
+    fn repair_radius(&mut self) {
+        self.radius = self.radius.filter(|r| r.is_finite()).map(|r| (r.clamp(Self::RADIUS_LEAST, Self::RADIUS_MOST) / 2.0).round() * 2.0);
+    }
+    fn repair_paint(&mut self) {
+        if !matches!(self.paint.as_str(), "" | "accent" | "windows") && Color::parse(&self.paint).is_none() {
+            self.paint.clear();
+        }
+        self.paint_amount = if self.paint_amount.is_finite() { self.paint_amount.clamp(0.0, 1.0) } else { 0.6 };
+    }
+}
+
+/// How liquid the glass is, after the glass effect of Figma: light that catches the edge, an edge that bends what is
+/// behind it, colours that split there, and frost. All 0–1 except the angle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Liquid {
+    pub preset: LiquidPreset,
+    /// Bend what is really behind the glass, sharp. Smooth then looks at the screen, and is left out of screenshots
+    /// and streams so as not to see itself.
+    pub honest: bool,
+    pub refraction: f32,
+    pub depth: f32,
+    /// Where the light comes from, in degrees: 0 from above, -45 from the top left.
+    pub light_angle: f32,
+    pub light: f32,
+    pub dispersion: f32,
+    pub frost: f32,
+    /// Up to three looks of the user's own: refraction, depth, light angle, light, dispersion and frost.
+    pub saved: Vec<[f32; 6]>,
+    /// What the user called them, in the same order; empty for the name they come with.
+    pub names: Vec<String>,
+    /// Which of them is on, while nothing was moved since.
+    pub slot: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LiquidPreset {
+    /// The look Smooth comes with. Figma, a preset of old, is this one now.
+    #[default]
+    #[serde(alias = "figma")]
+    Ios,
+    Soft,
+    Frosted,
+    Off,
+    /// Moved by hand.
+    Custom,
+}
+
+impl LiquidPreset {
+    pub const ALL: [LiquidPreset; 4] = [LiquidPreset::Ios, LiquidPreset::Soft, LiquidPreset::Frosted, LiquidPreset::Off];
+    /// How many looks of one's own are kept.
+    pub const SLOTS: usize = 3;
+    /// Refraction, depth, light angle, light, dispersion and frost.
+    pub fn values(self) -> Option<[f32; 6]> {
+        Some(match self {
+            LiquidPreset::Ios => [0.55, 0.5, -45.0, 0.75, 0.25, 0.08],
+            LiquidPreset::Soft => [0.3, 0.7, -60.0, 0.45, 0.1, 0.45],
+            LiquidPreset::Frosted => [0.2, 0.3, -45.0, 0.4, 0.05, 0.85],
+            LiquidPreset::Off => [0.0, 0.0, -45.0, 0.0, 0.0, 0.0],
+            LiquidPreset::Custom => return None,
+        })
+    }
+}
+
+impl Default for Liquid {
+    fn default() -> Self {
+        let mut l = Liquid { preset: LiquidPreset::Ios, honest: false, refraction: 0.0, depth: 0.0, light_angle: -45.0, light: 0.0, dispersion: 0.0, frost: 0.0, saved: vec![], names: vec![], slot: None };
+        l.apply(LiquidPreset::Ios);
+        l
+    }
+}
+
+impl Liquid {
+    pub fn apply(&mut self, p: LiquidPreset) {
+        if let Some(v) = p.values() {
+            self.set(v);
+        }
+        (self.preset, self.slot) = (p, None);
+    }
+    pub fn values(&self) -> [f32; 6] {
+        [self.refraction, self.depth, self.light_angle, self.light, self.dispersion, self.frost]
+    }
+    fn set(&mut self, [r, d, a, l, s, f]: [f32; 6]) {
+        (self.refraction, self.depth, self.light_angle, self.light, self.dispersion, self.frost) = (r, d, a, l, s, f);
+    }
+    /// Puts on a look of one's own.
+    pub fn take(&mut self, slot: usize) {
+        if let Some(&v) = self.saved.get(slot) {
+            self.set(v);
+            (self.preset, self.slot) = (LiquidPreset::Custom, Some(slot));
+        }
+    }
+    /// Keeps the look as it is now as one's own: in its own place again if it came from one, else in the next free one.
+    pub fn keep(&mut self) {
+        let v = self.values();
+        match self.slot {
+            Some(s) if s < self.saved.len() => self.saved[s] = v,
+            _ if self.saved.len() < LiquidPreset::SLOTS => {
+                self.saved.push(v);
+                self.names.resize(self.saved.len(), String::new());
+                self.slot = Some(self.saved.len() - 1);
+            }
+            _ => return,
+        }
+        self.preset = LiquidPreset::Custom;
+    }
+    /// Gives up a look of one's own.
+    pub fn forget(&mut self, slot: usize) {
+        if slot < self.saved.len() {
+            self.saved.remove(slot);
+            if slot < self.names.len() {
+                self.names.remove(slot);
+            }
+            self.slot = None;
+        }
+    }
+    /// Nothing of it shows.
+    pub fn off(&self) -> bool {
+        [self.refraction, self.depth, self.light, self.dispersion, self.frost].iter().all(|v| *v <= 0.001)
+    }
+    fn repair(&mut self) {
+        for v in [&mut self.refraction, &mut self.depth, &mut self.light, &mut self.dispersion, &mut self.frost] {
+            *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        self.light_angle = if self.light_angle.is_finite() { (self.light_angle + 180.0).rem_euclid(360.0) - 180.0 } else { -45.0 };
+        // A name goes with its look, also when one is thrown out.
+        self.names.resize(self.saved.len(), String::new());
+        let kept: Vec<_> = self.saved.iter().zip(&self.names).filter(|(v, _)| v.iter().all(|x| x.is_finite())).take(LiquidPreset::SLOTS).map(|(v, n)| (*v, clip_name(n))).collect();
+        (self.saved, self.names) = kept.into_iter().unzip();
+        self.slot = self.slot.filter(|s| *s < self.saved.len());
+    }
+}
+
+/// A name typed by the user, short enough for a tab.
+pub fn clip_name(s: &str) -> String {
+    s.trim().chars().take(24).collect()
+}
+
+/// How the bar stands at its edge: islands that float above it, one plate behind all of them that is fixed to the
+/// edge as the Dock of a Mac was, or a strip along the whole edge as in Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stand {
+    #[default]
+    Islands,
+    Dock,
+    Strip,
+}
+
+/// How the bar looks: where it is, which islands in which order, the icons, and how Start shows its apps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarLook {
+    pub edge: Edge,
+    pub stand: Stand,
+    pub order: Vec<Island>,
+    pub icon_size: f32,
+    pub pill: PillSize,
+    pub icon_only: Vec<Island>,
+    pub magnify: bool,
+    pub labels: bool,
+    pub disk: DiskShows,
+    pub start_size: StartSize,
+    pub start_list: bool,
+    pub all_tiles: bool,
+    pub start_place: StartPlace,
+    pub gauges: Gauges,
+    pub apps_most: u8,
+}
+impl Default for BarLook {
+    fn default() -> Self {
+        BarLook::of(&Bar::default())
+    }
+}
+impl BarLook {
+    pub fn of(b: &Bar) -> Self {
+        BarLook {
+            edge: b.edge,
+            stand: b.stand,
+            order: b.order.clone(),
+            icon_size: b.icon_size,
+            pill: b.pill,
+            icon_only: b.icon_only.clone(),
+            magnify: b.magnify,
+            labels: b.labels,
+            disk: b.disk,
+            start_size: b.start_size,
+            start_list: b.start_list,
+            all_tiles: b.all_tiles,
+            start_place: b.start_place,
+            gauges: b.gauges,
+            apps_most: b.apps_most,
+        }
+    }
+    fn put(&self, b: &mut Bar) {
+        b.stand = self.stand;
+        (b.edge, b.order, b.icon_size, b.magnify, b.labels) = (self.edge, self.order.clone(), self.icon_size, self.magnify, self.labels);
+        (b.disk, b.start_size, b.start_list, b.all_tiles, b.start_place) = (self.disk, self.start_size, self.start_list, self.all_tiles, self.start_place);
+        (b.gauges, b.apps_most, b.pill, b.icon_only) = (self.gauges, self.apps_most, self.pill, self.icon_only.clone());
+    }
+}
+
+/// How the batteries of devices are drawn.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicesLook {
+    pub style: ChargeStyle,
+    pub name: bool,
+    pub icon: bool,
+    pub percent: bool,
+}
+impl DevicesLook {
+    pub fn of(b: &Bar) -> Self {
+        DevicesLook { style: b.charge_style, name: b.charge_name, icon: b.charge_icon, percent: b.charge_percent }
+    }
+    fn put(&self, b: &mut Bar) {
+        (b.charge_style, b.charge_name, b.charge_icon, b.charge_percent) = (self.style, self.name, self.icon, self.percent);
+    }
+}
+
+/// How the keyboard layout is written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutLook {
+    pub letters: LayoutLetters,
+    pub flag: bool,
+    pub latin: bool,
+}
+impl LayoutLook {
+    pub fn of(b: &Bar) -> Self {
+        LayoutLook { letters: b.layout_letters, flag: b.layout_flag, latin: b.layout_latin }
+    }
+    fn put(&self, b: &mut Bar) {
+        (b.layout_letters, b.layout_flag, b.layout_latin) = (self.letters, self.flag, self.latin);
+    }
+}
+
+/// The parts of the settings a look of one's own can keep, each of them only if the user wants it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Theme, glass, liquid glass, shape and motion.
+    Look,
+    Bar,
+    Devices,
+    Layout,
+}
+impl Part {
+    pub const ALL: [Part; 4] = [Part::Look, Part::Bar, Part::Devices, Part::Layout];
+}
+
+/// A look of the user's own across the settings, kept under a name. What it does not keep stays as it is when it is
+/// put on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub look: Option<Look>,
+    pub bar: Option<BarLook>,
+    pub devices: Option<DevicesLook>,
+    pub layout: Option<LayoutLook>,
+}
+impl Profile {
+    /// Everything as it is now.
+    pub fn of(c: &Config) -> Self {
+        let mut p = Profile::default();
+        for part in Part::ALL {
+            p.keep(part, c);
+        }
+        p
+    }
+    pub fn has(&self, part: Part) -> bool {
+        match part {
+            Part::Look => self.look.is_some(),
+            Part::Bar => self.bar.is_some(),
+            Part::Devices => self.devices.is_some(),
+            Part::Layout => self.layout.is_some(),
+        }
+    }
+    /// Keeps this part of the settings as it is now.
+    pub fn keep(&mut self, part: Part, c: &Config) {
+        match part {
+            // Its own looks of liquid glass belong to the user, not to the profile.
+            Part::Look => self.look = Some(Look { liquid: Liquid { saved: vec![], names: vec![], slot: None, ..c.look.liquid.clone() }, ..c.look.clone() }),
+            Part::Bar => self.bar = Some(BarLook::of(&c.bar)),
+            Part::Devices => self.devices = Some(DevicesLook::of(&c.bar)),
+            Part::Layout => self.layout = Some(LayoutLook::of(&c.bar)),
+        }
+    }
+    pub fn drop_part(&mut self, part: Part) {
+        match part {
+            Part::Look => self.look = None,
+            Part::Bar => self.bar = None,
+            Part::Devices => self.devices = None,
+            Part::Layout => self.layout = None,
+        }
+    }
+    /// Again what was kept, wherever it was kept.
+    pub fn keep_again(&mut self, c: &Config) {
+        for part in Part::ALL {
+            if self.has(part) {
+                self.keep(part, c);
+            }
+        }
+    }
+    /// Puts on what it keeps.
+    pub fn put(&self, c: &mut Config) {
+        if let Some(l) = &self.look {
+            let mine = std::mem::take(&mut c.look.liquid);
+            c.look = l.clone();
+            (c.look.liquid.saved, c.look.liquid.names) = (mine.saved, mine.names);
+            c.look.liquid.slot = None;
+        }
+        if let Some(b) = &self.bar {
+            b.put(&mut c.bar);
+        }
+        if let Some(d) = &self.devices {
+            d.put(&mut c.bar);
+        }
+        if let Some(l) = &self.layout {
+            l.put(&mut c.bar);
+        }
+    }
+    /// Whether the settings are as it keeps them.
+    pub fn worn(&self, c: &Config) -> bool {
+        let mut now = c.clone();
+        self.put(&mut now);
+        now.look.liquid.slot = c.look.liquid.slot;
+        now == *c
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profiles {
+    pub saved: Vec<Profile>,
+    /// The one put on last; stays chosen when something is changed afterwards, to be kept again or renamed.
+    pub on: Option<usize>,
+}
+impl Profiles {
+    pub const MOST: usize = 4;
+    /// Keeps everything as it is now under a new name, and chooses it.
+    pub fn add(c: &mut Config) {
+        if c.profiles.saved.len() < Profiles::MOST {
+            let p = Profile::of(c);
+            c.profiles.saved.push(p);
+            c.profiles.on = Some(c.profiles.saved.len() - 1);
+        }
+    }
+    pub fn wear(c: &mut Config, i: usize) {
+        if let Some(p) = c.profiles.saved.get(i).cloned() {
+            p.put(c);
+            c.profiles.on = Some(i);
+        }
+    }
+    pub fn forget(c: &mut Config, i: usize) {
+        if i < c.profiles.saved.len() {
+            c.profiles.saved.remove(i);
+            c.profiles.on = None;
+        }
+    }
+    fn repair(&mut self) {
+        self.saved.truncate(Profiles::MOST);
+        for p in &mut self.saved {
+            p.name = clip_name(&p.name);
+            if let Some(l) = &mut p.look {
+                l.liquid.repair();
+                l.repair_radius();
+                l.repair_paint();
+            }
+        }
+        self.on = self.on.filter(|i| *i < self.saved.len());
+    }
+}
+
+/// The size of the apps in Start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// How the bar stands at its edge.
+    pub stand: Stand,
     pub order: Vec<Island>,
+    /// Those of them that are not in the row, but somewhere else at the edges.
+    pub docks: Vec<Dock>,
+    /// They lie over windows, instead of windows ending beside them.
+    pub docks_over: bool,
+    /// Parts of edges whose islands are put away until the pointer touches them; windows go all the way there.
+    pub tucks: Vec<Tuck>,
+    /// Islands that are on one screen only; the others are on every screen with a bar.
+    pub homes: Vec<Lives>,
     pub all_screens: bool,
+    /// Those that are to have none all the same, by the path of their device. Never the main one.
+    pub screens_off: Vec<String>,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
@@ -181,10 +1204,18 @@ pub struct Bar {
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// How long the pill may get.
+    pub pill: PillSize,
+    /// Islands that are nothing but their icon; the others say something beside it. See `Config::worded`.
+    pub icon_only: Vec<Island>,
+    /// No more app icons at once than this, the wheel brings the others; 0: as many as fit.
+    pub apps_most: u8,
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    /// What the resources island shows, when processor, memory, disks and network are one island.
+    pub gauges: Gauges,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -192,9 +1223,185 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// What was pinned in the Start menu of Windows when last looked at, to tell what changed there since.
+    pub start_seen: Vec<String>,
+    /// Folders among the pins of Start; in `start_pins` each stands as `folder:` and its number.
+    pub start_folders: Vec<StartFolder>,
+    /// Start shows its pins as a list in two columns instead of tiles.
+    pub start_list: bool,
+    /// How big the apps are in Start.
+    pub start_size: StartSize,
+    /// Where Start opens.
+    pub start_place: StartPlace,
+    /// The size Start was dragged to, in points; 0 keeps the size it picks itself.
+    pub start_w: f32,
+    pub start_h: f32,
+    /// The size the resources panel was dragged to, in points; 0 keeps the size it picks itself.
+    pub resources_w: f32,
+    pub resources_h: f32,
+    /// The same for the weather and for the air.
+    pub weather_w: f32,
+    pub weather_h: f32,
+    pub air_w: f32,
+    pub air_h: f32,
+    /// All apps as tiles instead of one list under letters.
+    pub all_tiles: bool,
+    /// Start shows only the first rows of its pins, like Windows, until the rest are asked for.
+    pub start_folded: bool,
+    /// How many rows of pins show while they are folded.
+    pub start_fold_rows: u8,
+    /// What the battery island shows of each device besides the battery itself.
+    pub charge_name: bool,
+    /// The island of the text copied last says only what it is, not the text.
+    pub clip_name: bool,
+    /// Its text has what looks like a password hidden behind stars.
+    pub clip_mask: bool,
+    pub charge_icon: bool,
+    pub charge_percent: bool,
+    pub charge_style: ChargeStyle,
+    /// How the keyboard layout is written: three letters or two; the flag of its country beside them; Latin letters
+    /// even where the language has others.
+    pub layout_letters: LayoutLetters,
+    pub layout_flag: bool,
+    pub layout_latin: bool,
+}
+
+/// Pins of Start put together, as in the Start menu of Windows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartFolder {
+    pub id: u32,
+    pub name: String,
+    pub apps: Vec<String>,
+}
+/// How a folder stands among the pins of Start.
+pub const FOLDER: &str = "folder:";
+pub fn folder_number(key: &str) -> Option<u32> {
+    key.strip_prefix(FOLDER)?.parse().ok()
 }
 
 impl Bar {
+    pub fn dock(&self, i: Island) -> Option<&Dock> {
+        self.docks.iter().find(|d| d.island == i)
+    }
+    /// The side of the screen an island is at.
+    pub fn rim(&self, i: Island) -> Rim {
+        self.dock(i).map_or(self.edge.into(), |d| d.rim)
+    }
+    /// Whether it stands upright. The pill never does: it has things to say, and they take width.
+    pub fn upright(&self, i: Island) -> bool {
+        i != Island::Pill && self.rim(i).side()
+    }
+    /// Where the outer side of an island is, up or down; one at the left or the right stands as at the bottom.
+    pub fn ground(&self, i: Island) -> Edge {
+        if self.rim(i) == Rim::Top {
+            Edge::Top
+        } else {
+            Edge::Bottom
+        }
+    }
+    /// The edges that have islands.
+    pub fn rims(&self) -> Vec<Rim> {
+        Rim::ALL.iter().copied().filter(|r| self.order.iter().any(|i| self.rim(*i) == *r)).collect()
+    }
+    /// The part of an edge an island is at. What stands beside the row, at the same edge, is at one of its ends.
+    pub fn nook(&self, i: Island) -> Nook {
+        let part = match self.dock(i) {
+            None => Stretch::Middle,
+            Some(d) if d.rim == self.edge.into() => if d.at < 0.5 { Stretch::Start } else { Stretch::End },
+            Some(d) if d.at < 1.0 / 3.0 => Stretch::Start,
+            Some(d) if d.at > 2.0 / 3.0 => Stretch::End,
+            Some(_) => Stretch::Middle,
+        };
+        Nook { rim: self.rim(i), part }
+    }
+    /// Where the row of the bar is.
+    pub fn row(&self) -> Nook {
+        Nook { rim: self.edge.into(), part: Stretch::Middle }
+    }
+    /// The parts of edges these islands are at.
+    pub fn nooks(&self, order: &[Island]) -> Vec<Nook> {
+        let all = Rim::ALL.iter().flat_map(|r| [Stretch::Start, Stretch::Middle, Stretch::End].map(|part| Nook { rim: *r, part }));
+        all.filter(|n| order.iter().any(|i| self.nook(*i) == *n)).collect()
+    }
+    /// What is put away on a screen.
+    pub fn tucked_on(&self, screen: &str) -> Vec<Nook> {
+        self.tucks.iter().filter(|t| t.screen.is_empty() || t.screen == screen).map(Tuck::nook).collect()
+    }
+    /// The screen an island is to be on alone.
+    pub fn home(&self, i: Island) -> Option<&str> {
+        self.homes.iter().find(|h| h.island == i).map(|h| h.screen.as_str())
+    }
+    /// The islands a screen has. `screens`: all those with a bar; an island that lives on none of them is on each, or
+    /// it would be lost while its screen is not connected.
+    pub fn order_on(&self, screen: &str, screens: &[String]) -> Vec<Island> {
+        let here = |i: &Island| self.home(*i).is_none_or(|h| h == screen || !screens.iter().any(|s| s == h));
+        self.order.iter().copied().filter(here).collect()
+    }
+    /// Keep an island on one screen, or have it on all of them.
+    pub fn house(&mut self, island: Island, screen: Option<&str>) {
+        self.homes.retain(|h| h.island != island);
+        if let Some(s) = screen.filter(|s| !s.is_empty() && !island.fixed()) {
+            self.homes.push(Lives { island, screen: s.into() });
+        }
+    }
+    /// The edges beside that of the bar where windows are to make room for these islands, but for what is away. The
+    /// pill stands across a side of the screen, and a strip as wide as it is would be a waste.
+    pub fn held(&self, order: &[Island], away: &[Nook]) -> Vec<Rim> {
+        if self.docks_over || self.hide != Hide::Never {
+            return vec![];
+        }
+        let stands = |r: Rim| self.docks.iter().any(|d| d.rim == r && order.contains(&d.island) && !away.contains(&self.nook(d.island)) && !(r.side() && d.island == Island::Pill));
+        Rim::ALL.iter().copied().filter(|r| *r != self.edge.into() && stands(*r)).collect()
+    }
+    /// Put the islands of a part of an edge away on one of the `screens`, or have them back there. The others stay
+    /// as they are.
+    pub fn tuck(&mut self, screen: &str, screens: &[String], n: Nook, away: bool) {
+        let everywhere = self.tucks.iter().any(|t| t.screen.is_empty() && t.nook() == n);
+        if away && everywhere {
+            return;
+        }
+        self.tucks.retain(|t| t.nook() != n || !t.screen.is_empty() && t.screen != screen);
+        let mut add = |s: &str| self.tucks.push(Tuck { screen: s.into(), rim: n.rim, part: n.part });
+        if away {
+            add(screen);
+        } else if everywhere {
+            screens.iter().filter(|s| *s != screen).for_each(|s| add(s));
+        }
+    }
+    /// All of them at once: back as soon as any is away.
+    pub fn tuck_all(&mut self) {
+        self.tucks = if self.tucks.is_empty() { self.nooks(&self.order).into_iter().map(|n| Tuck { screen: String::new(), rim: n.rim, part: n.part }).collect() } else { vec![] };
+    }
+    /// Always there, with windows ending beside the bar.
+    pub fn pinned(&self) -> bool {
+        self.hide == Hide::Never && self.reserve_space && self.tucks.is_empty()
+    }
+    /// Pinned, or out of the way as soon as a window needs the place.
+    pub fn pin(&mut self, on: bool) {
+        self.hide = if on { Hide::Never } else { Hide::Covered };
+        if on {
+            self.reserve_space = true;
+            self.tucks.clear();
+        }
+    }
+    /// Keep an island at a place of its own.
+    pub fn put(&mut self, island: Island, rim: Rim, at: f32) {
+        self.docks.retain(|d| d.island != island);
+        self.docks.push(Dock { island, rim, at });
+    }
+    /// The quality of the air on an island of its own, beside the weather, or back on that of the weather.
+    pub fn split_air(&mut self, on: bool) {
+        self.order.retain(|i| *i != Island::Air);
+        if on {
+            let at = self.order.iter().position(|i| *i == Island::Weather).map_or(0, |i| i + 1);
+            self.order.insert(at, Island::Air);
+        }
+    }
+    /// Back into the row.
+    pub fn undock(&mut self, i: Island) {
+        self.docks.retain(|d| d.island != i);
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -209,8 +1416,96 @@ impl Bar {
 }
 
 impl Bar {
+    /// Whether processor, memory, disks and network are one island.
+    pub fn merged(&self) -> bool {
+        self.order.contains(&Island::System)
+    }
+    /// Processor, memory, disks and network as one island, where the first of them was; it shows those that were on
+    /// the bar.
+    pub fn merge_gauges(&mut self) {
+        let had: Vec<Island> = self.order.iter().copied().filter(|i| Gauges::PARTS.contains(i)).collect();
+        if !had.is_empty() {
+            for p in Gauges::PARTS {
+                if self.gauges.has(p) != had.contains(&p) {
+                    self.gauges.flip(p);
+                }
+            }
+        }
+        let at = self.order.iter().position(|i| Gauges::PARTS.contains(i) || *i == Island::System);
+        self.order.retain(|i| !Gauges::PARTS.contains(i) && *i != Island::System);
+        match at {
+            Some(n) => self.order.insert(n.min(self.order.len()), Island::System),
+            None => self.order.insert(0, Island::System),
+        }
+    }
+    /// Back to an island for each part that was shown, in the same place.
+    pub fn split_gauges(&mut self) {
+        let Some(at) = self.order.iter().position(|i| *i == Island::System) else { return };
+        self.order.remove(at);
+        let parts: Vec<Island> = self.gauges.shown().filter(|p| !self.order.contains(p)).collect();
+        for (k, p) in parts.into_iter().enumerate() {
+            self.order.insert(at + k, p);
+        }
+    }
+}
+
+impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+
+    pub fn folder(&self, key: &str) -> Option<&StartFolder> {
+        let n = folder_number(key)?;
+        self.start_folders.iter().find(|f| f.id == n)
+    }
+    pub fn folder_mut(&mut self, key: &str) -> Option<&mut StartFolder> {
+        let n = folder_number(key)?;
+        self.start_folders.iter_mut().find(|f| f.id == n)
+    }
+    /// The folder an app of Start is in.
+    pub fn folder_of(&self, app: &str) -> Option<String> {
+        self.start_folders.iter().find(|f| f.apps.iter().any(|a| a == app)).map(|f| format!("{FOLDER}{}", f.id))
+    }
+    /// A new folder of these apps, at the place of the first of them. Its key.
+    pub fn new_folder(&mut self, apps: Vec<String>, name: &str) -> Option<String> {
+        let pins = self.start_pins.as_mut()?;
+        let at = apps.iter().filter_map(|a| pins.iter().position(|p| p == a)).min()?;
+        let id = self.start_folders.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+        let key = format!("{FOLDER}{id}");
+        pins.retain(|p| !apps.contains(p));
+        pins.insert(at.min(pins.len()), key.clone());
+        self.start_folders.push(StartFolder { id, name: name.into(), apps });
+        Some(key)
+    }
+    /// A folder of fewer than two is just its app again, and an app is pinned once.
+    fn tidy_start(&mut self) {
+        let Some(pins) = self.start_pins.take() else {
+            self.start_folders.clear();
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = vec![];
+        for p in pins {
+            match folder_number(&p).map(|n| self.start_folders.iter_mut().find(|f| f.id == n)) {
+                Some(None) => {}
+                Some(Some(f)) => {
+                    f.apps.retain(|a| folder_number(a).is_none() && seen.insert(a.clone()));
+                    if f.apps.len() >= 2 {
+                        out.push(p);
+                    } else {
+                        out.append(&mut f.apps);
+                    }
+                }
+                None => {
+                    if seen.insert(p.clone()) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        let used: Vec<u32> = out.iter().filter_map(|p| folder_number(p)).collect();
+        self.start_folders.retain(|f| used.contains(&f.id));
+        self.start_pins = Some(out);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +1525,10 @@ pub struct Home {
 pub struct WeatherCfg {
     pub town: Option<Town>,
     pub units: Units,
+    /// The user's own key for the API of IQAir; without it nothing is asked about the air.
+    pub air_key: String,
+    /// The air is on the weather island too, not only in its panel.
+    pub air_bar: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -301,6 +1600,12 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            settings_x: -1.0,
+            settings_y: -1.0,
+            settings_big: false,
+            shake_pointer: true,
+            shake: Shake::Glass,
+            shake_size: 3.0,
         }
     }
 }
@@ -311,11 +1616,22 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            paint: String::new(),
+            paint_amount: 0.6,
+            paint_islands: true,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            liquid: Liquid::default(),
+            air: Air::Normal,
+            roundness: Roundness::Soft,
+            radius: None,
+            shadow: Shadow::Soft,
+            appear: Appear::Ios,
+            hover: Hover::Magnify,
+            roll: Roll::Ribbon,
         }
     }
 }
@@ -324,22 +1640,57 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            stand: Stand::Islands,
+            order: vec![Disk, Memory, Cpu, Weather, Layout, Status, Pill, Apps, Ai],
+            docks: vec![],
+            docks_over: false,
+            tucks: vec![],
+            homes: vec![],
             all_screens: true,
+            screens_off: vec![],
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
+            pill: PillSize::Short,
+            icon_only: vec![Games, Clean, Calculator, Snip],
+            apps_most: 0,
             magnify: true,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            gauges: Gauges::default(),
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            start_seen: vec![],
+            start_folders: vec![],
+            start_list: false,
+            start_size: StartSize::Normal,
+            start_place: StartPlace::Bottom,
+            start_w: 0.0,
+            start_h: 0.0,
+            resources_w: 0.0,
+            resources_h: 0.0,
+            weather_w: 0.0,
+            weather_h: 0.0,
+            air_w: 0.0,
+            air_h: 0.0,
+            all_tiles: false,
+            start_folded: false,
+            start_fold_rows: 2,
+            charge_name: false,
+            clip_name: false,
+            clip_mask: false,
+            charge_icon: true,
+            charge_percent: true,
+            charge_style: ChargeStyle::Battery,
+            layout_letters: LayoutLetters::Three,
+            layout_flag: false,
+            layout_latin: false,
         }
     }
 }
@@ -350,12 +1701,12 @@ impl Default for Home {
 }
 impl Default for WeatherCfg {
     fn default() -> Self {
-        Self { town: None, units: Units::Celsius }
+        Self { town: None, units: Units::Celsius, air_key: String::new(), air_bar: true }
     }
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: false, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -419,25 +1770,74 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            profiles: section(&t, "profiles"),
+            shortcuts: section(&t, "shortcuts"),
+            cleaning: section(&t, "cleaning"),
+            library: section(&t, "library"),
         };
+        // Saved before icons had ways to answer the pointer: magnifying switched off meant only the light.
+        if !c.bar.magnify && t.get("look").and_then(|l| l.get("hover")).is_none() {
+            c.look.hover = Hover::Glow;
+        }
         c.repair();
         c
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        seen.clear();
+        self.bar.docks.retain(|d| seen.insert(d.island));
+        for d in &mut self.bar.docks {
+            d.at = if d.at.is_finite() { d.at.clamp(0.0, 1.0) } else { 0.5 };
+        }
+        // An edge that has nothing any more has nothing to hide either.
+        let nooks = self.bar.nooks(&self.bar.order);
+        self.bar.tucks.retain(|t| nooks.contains(&t.nook()));
+        seen.clear();
+        self.bar.homes.retain(|h| !h.island.fixed() && !h.screen.is_empty() && seen.insert(h.island));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.liquid.repair();
+        self.look.repair_radius();
+        self.look.repair_paint();
+        self.general.shake_size = if self.general.shake_size.is_finite() { (self.general.shake_size.clamp(1.5, 5.0) * 4.0).round() / 4.0 } else { 3.0 };
+        self.shortcuts.repair();
+        self.profiles.repair();
+        // Magnifying is one of the ways icons answer the pointer now; the old switch follows it.
+        self.bar.magnify = self.look.hover.follows();
+        self.bar.start_fold_rows = self.bar.start_fold_rows.clamp(1, 4);
+        if self.bar.apps_most > 0 {
+            self.bar.apps_most = self.bar.apps_most.clamp(4, 40);
+        }
+        // One island or four, never both.
+        if self.bar.merged() {
+            self.bar.order.retain(|i| !Gauges::PARTS.contains(i));
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.bar.icon_only.retain(|i| seen.insert(*i));
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        for v in [&mut self.bar.start_w, &mut self.bar.start_h, &mut self.bar.resources_w, &mut self.bar.resources_h, &mut self.bar.weather_w, &mut self.bar.weather_h, &mut self.bar.air_w, &mut self.bar.air_h] {
+            *v = if v.is_finite() && *v >= 200.0 { v.min(4000.0).round() } else { 0.0 };
+        }
+        let w = &mut self.library.shelf_w;
+        *w = if w.is_finite() { w.clamp(140.0, 900.0).round() } else { Library::SHELF };
+        // Both or neither: a window half in the middle has no place.
+        let (x, y) = (&mut self.general.settings_x, &mut self.general.settings_y);
+        if x.is_finite() && y.is_finite() && *x >= 0.0 && *y >= 0.0 {
+            (*x, *y) = (x.min(1.0), y.min(1.0));
+        } else {
+            (*x, *y) = (-1.0, -1.0);
+        }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.bar.tidy_start();
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -446,6 +1846,52 @@ impl Config {
             let _ = std::fs::copy(path, path.with_extension("broken.toml"));
         }
         Config::parse(&t)
+    }
+    /// Whether an island has text beside its icon; `None` for those that are not an icon with a text.
+    pub fn worded(&self, i: Island) -> Option<bool> {
+        match i {
+            Island::Pill | Island::Apps | Island::Status | Island::Tray | Island::Wallpaper | Island::Shelf => None,
+            // Its rings are its icon, and have a choice of their own among the AI limits.
+            Island::Ai => Some(self.ai.detail != Detail::Rings),
+            _ => Some(!self.bar.icon_only.contains(&i)),
+        }
+    }
+    pub fn word(&mut self, i: Island, on: bool) {
+        if self.worded(i).is_none_or(|w| w == on) {
+            return;
+        }
+        match i {
+            Island::Ai => self.ai.detail = if on { Detail::Numbers } else { Detail::Rings },
+            _ if on => self.bar.icon_only.retain(|x| *x != i),
+            _ => self.bar.icon_only.push(i),
+        }
+    }
+    /// What is in the file, or nothing when there is none or it cannot be read as settings.
+    pub fn kept(path: &Path) -> Option<Config> {
+        let t = crate::store::read(path)?;
+        t.parse::<toml::Table>().ok().map(|_| Config::parse(&t))
+    }
+    /// Everything as Smooth comes, but for what the user brought into it: names, places, accounts, pins, games and
+    /// saved looks. Whether it asks for new versions stays too: a build of one's own must not be replaced by a reset.
+    pub fn fresh(&self) -> Config {
+        let was = self.clone();
+        let mut c = Config::default();
+        let (g, w) = (&mut c.general, was.general);
+        (g.language, g.name, g.welcomed, g.updates) = (w.language, w.name, w.welcomed, w.updates);
+        (g.settings_x, g.settings_y, g.settings_big) = (w.settings_x, w.settings_y, w.settings_big);
+        (c.look.liquid.saved, c.look.liquid.names) = (was.look.liquid.saved, was.look.liquid.names);
+        let (b, w) = (&mut c.bar, was.bar);
+        (b.pins, b.hidden_apps, b.icons, b.tray_pins) = (w.pins, w.hidden_apps, w.icons, w.tray_pins);
+        (b.start_pins, b.start_seen, b.start_folders) = (w.start_pins, w.start_seen, w.start_folders);
+        (c.weather.town, c.weather.air_key) = (was.weather.town, was.weather.air_key);
+        c.games.exes = was.games.exes;
+        (c.feeds.github, c.feeds.calendars) = (was.feeds.github, was.feeds.calendars);
+        (c.ai.sources, c.ai.accounts) = (was.ai.sources, was.ai.accounts);
+        c.profiles.saved = was.profiles.saved;
+        let (l, w) = (&mut c.library, was.library);
+        (l.pinned, l.hidden, l.own, l.covers) = (w.pinned, w.hidden, w.own, w.covers);
+        c.repair();
+        c
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
@@ -457,6 +1903,174 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn islands_are_an_icon_or_have_words() {
+        let mut c = Config::default();
+        for i in Island::ALL.iter().copied() {
+            let Some(was) = c.worded(i) else { continue };
+            for on in [!was, !was, was] {
+                c.word(i, on);
+                assert_eq!(c.worded(i), Some(on), "{i:?}");
+            }
+        }
+        assert!(!c.bar.order.contains(&Island::Calculator) && !c.bar.order.contains(&Island::Snip), "off until asked for");
+        c.word(Island::Pill, false);
+        assert_eq!(c.worded(Island::Pill), None);
+    }
+    #[test]
+    fn windows_make_room_for_islands_at_other_edges() {
+        let mut b = Bar { order: vec![Island::Weather, Island::Charge, Island::Apps, Island::Pill], ..Bar::default() };
+        let held = |b: &Bar| b.held(&b.order, &b.tucked_on("a"));
+        assert!(held(&b).is_empty(), "nothing is apart from the bar");
+        b.put(Island::Weather, Rim::Left, 0.5);
+        b.put(Island::Charge, b.edge.into(), 0.0);
+        b.put(Island::Pill, Rim::Right, 0.5);
+        // The bar's own edge has a strip already, and one that is off takes nothing.
+        b.put(Island::Games, Rim::Top, 0.5);
+        assert_eq!(held(&b), [Rim::Left]);
+        assert!(b.held(&[Island::Apps], &[]).is_empty(), "nor does one on another screen");
+        let left = Nook { rim: Rim::Left, part: Stretch::Middle };
+        b.tuck("b", &[], left, true);
+        assert_eq!(held(&b), [Rim::Left]);
+        b.tuck("a", &[], left, true);
+        assert!(held(&b).is_empty());
+        b.tuck("a", &[], left, false);
+        b.docks_over = true;
+        assert!(held(&b).is_empty());
+        (b.docks_over, b.hide) = (false, Hide::Always);
+        assert!(held(&b).is_empty());
+    }
+    #[test]
+    fn the_air_goes_beside_the_weather_and_back() {
+        let mut b = Bar { order: vec![Island::Tray, Island::Weather, Island::Apps], ..Bar::default() };
+        b.split_air(true);
+        b.split_air(true);
+        assert_eq!(b.order, [Island::Tray, Island::Weather, Island::Air, Island::Apps]);
+        b.split_air(false);
+        assert_eq!(b.order, [Island::Tray, Island::Weather, Island::Apps]);
+    }
+    #[test]
+    fn a_reset_keeps_what_is_the_users_and_can_be_undone() {
+        let mut c = Config::default();
+        c.general.updates = false;
+        c.general.welcomed = true;
+        c.general.name = "Ann".into();
+        c.general.size = Size::Larger;
+        c.look.tint = 0.4;
+        c.weather.air_key = "key".into();
+        c.bar.pins = Some(vec!["a.exe".into()]);
+        c.bar.put(Island::Weather, Rim::Left, 0.2);
+        c.library.hidden = vec!["steam://rungameid/1".into()];
+        Profiles::add(&mut c);
+        c.repair();
+        let f = c.fresh();
+        assert!(!f.general.updates && f.general.welcomed, "a build of one's own is not replaced");
+        assert_eq!((f.general.name.as_str(), f.weather.air_key.as_str()), ("Ann", "key"));
+        assert_eq!((&f.bar.pins, &f.library.hidden, &f.profiles.saved), (&c.bar.pins, &c.library.hidden, &c.profiles.saved));
+        assert_eq!((f.general.size, f.look.tint, f.profiles.on), (Size::Normal, Look::default().tint, None));
+        assert!(f.bar.docks.is_empty());
+        assert_eq!(f.fresh(), f, "nothing is left to reset");
+
+        let path = std::env::temp_dir().join(format!("smooth-reset-{}.toml", std::process::id()));
+        c.save(&path).unwrap();
+        assert_eq!(Config::kept(&path), Some(c));
+        std::fs::write(&path, "= broken").unwrap();
+        assert_eq!(Config::kept(&path), None, "a broken copy must not pass for the defaults");
+        std::fs::remove_file(&path).unwrap();
+    }
+    #[test]
+    fn edges_are_put_away_one_by_one() {
+        let mut c = Config::default();
+        assert!(c.bar.pinned() && c.bar.tucks.is_empty(), "everything is there from the start");
+        let (row, left) = (c.bar.row(), Nook { rim: Rim::Left, part: Stretch::Start });
+        let screens = ["a".to_string(), "b".to_string()];
+        c.bar.put(Island::Weather, Rim::Left, 0.2);
+        assert_eq!(c.bar.rims(), [Rim::Bottom, Rim::Left]);
+        c.bar.tuck("a", &screens, left, true);
+        c.repair();
+        assert_eq!((c.bar.tucked_on("a"), c.bar.tucked_on("b")), (vec![left], vec![]));
+        // Any that is away comes back first.
+        c.bar.tuck_all();
+        assert!(c.bar.tucks.is_empty());
+        c.bar.tuck_all();
+        assert_eq!(c.bar.tucked_on("b"), [row, left]);
+        // Back on one screen, it stays away on the other.
+        c.bar.tuck("a", &screens, left, false);
+        assert_eq!((c.bar.tucked_on("a"), c.bar.tucked_on("b")), (vec![row], vec![row, left]));
+        assert!(!c.bar.pinned());
+        c.bar.undock(Island::Weather);
+        c.repair();
+        assert_eq!(c.bar.tucked_on("b"), [row], "nothing is left at the left");
+        c.bar.pin(true);
+        assert!(c.bar.pinned());
+        c.bar.pin(false);
+        assert!(!c.bar.pinned() && c.bar.hide == Hide::Covered);
+    }
+
+    #[test]
+    fn every_corner_is_a_place_of_its_own() {
+        let mut b = Bar { order: vec![Island::Weather, Island::Clip, Island::Cpu, Island::Pill], ..Default::default() };
+        b.put(Island::Weather, Rim::Top, 0.0);
+        b.put(Island::Clip, Rim::Top, 1.0);
+        b.put(Island::Cpu, Rim::Bottom, 0.4);
+        let at = |rim, part| Nook { rim, part };
+        assert_eq!(b.nooks(&b.order), [at(Rim::Bottom, Stretch::Start), at(Rim::Bottom, Stretch::Middle), at(Rim::Top, Stretch::Start), at(Rim::Top, Stretch::End)]);
+        assert_eq!(b.nooks(&[Island::Pill]), [b.row()]);
+    }
+    #[test]
+    fn an_island_lives_on_one_screen() {
+        let mut c = Config::default();
+        c.bar.house(Island::Weather, Some("a"));
+        c.bar.house(Island::Weather, Some("b"));
+        c.bar.house(Island::Pill, Some("b"));
+        c.repair();
+        assert_eq!((c.bar.home(Island::Weather), c.bar.home(Island::Pill)), (Some("b"), None));
+        let t = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Config::parse(&t).bar.homes, c.bar.homes);
+        c.bar.order = vec![Island::Weather, Island::Pill];
+        let screens = ["a".to_string(), "b".to_string()];
+        assert_eq!((c.bar.order_on("a", &screens).len(), c.bar.order_on("b", &screens).len()), (1, 2));
+        assert_eq!(c.bar.order_on("a", &screens[..1]).len(), 2, "not lost with its screen");
+        c.bar.house(Island::Weather, None);
+        assert!(c.bar.homes.is_empty());
+    }
+
+    #[test]
+    fn resources_merge_and_split() {
+        let mut b = Bar { order: vec![Island::Disk, Island::Memory, Island::Cpu, Island::Weather, Island::Status], ..Default::default() };
+        b.merge_gauges();
+        assert_eq!(b.order, vec![Island::System, Island::Weather, Island::Status]);
+        assert!(b.gauges.cpu && b.gauges.memory && b.gauges.disk && !b.gauges.network);
+        b.gauges.flip(Island::Disk);
+        // The last part shown can be switched off as well, and on again.
+        let mut g = Gauges { cpu: true, memory: false, disk: false, network: false, ..Default::default() };
+        g.flip(Island::Cpu);
+        assert_eq!(g.shown().count(), 0);
+        g.flip(Island::Network);
+        assert!(!g.cpu && g.network);
+        b.split_gauges();
+        assert_eq!(b.order, vec![Island::Cpu, Island::Memory, Island::Weather, Island::Status]);
+        let mut c = Config::default();
+        c.bar.order.push(Island::System);
+        c.repair();
+        assert!(!c.bar.order.iter().any(|i| Gauges::PARTS.contains(i)));
+    }
+    #[test]
+    fn folders_of_start_survive_saving_and_fall_apart_when_one_is_left() {
+        let mut c = Config::default();
+        c.bar.start_pins = Some(["a", "b", "c", "d"].map(String::from).to_vec());
+        let key = c.bar.new_folder(vec!["c".into(), "b".into()], "Work").unwrap();
+        c.repair();
+        assert_eq!(c.bar.start_pins.as_deref().unwrap(), ["a", key.as_str(), "d"]);
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved.bar.folder(&key).unwrap().apps, ["c", "b"]);
+        assert_eq!(saved.bar.folder_of("b").as_deref(), Some(key.as_str()));
+        // Taking one out leaves one: then it is no folder any more.
+        c.bar.folder_mut(&key).unwrap().apps.retain(|a| a != "c");
+        c.repair();
+        assert_eq!(c.bar.start_pins.as_deref().unwrap(), ["a", "b", "d"]);
+        assert!(c.bar.start_folders.is_empty());
+    }
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -464,6 +2078,133 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+    #[test]
+    fn only_the_ways_that_follow_the_pointer_reach_above_the_bar() {
+        for h in Hover::ALL {
+            let mut c = Config::default();
+            c.look.hover = h;
+            let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+            assert_eq!(saved.look.hover, h);
+            assert_eq!(saved.bar.magnify, h == Hover::Magnify, "{h:?}");
+        }
+    }
+    #[test]
+    fn ways_that_were_dropped_fold_into_their_look_alikes_and_keep_the_rest_of_the_look() {
+        let old = |key: &str, value: &str| Config::parse(&format!("[look]\nair = \"airy\"\nshadow = \"crisp\"\n{key} = \"{value}\""));
+        for (value, now) in [("spring", Appear::Ios), ("steam", Appear::Fade), ("lamp", Appear::Lamp), ("slide", Appear::Slide)] {
+            let c = old("appear", value);
+            assert_eq!((c.look.appear, c.look.air, c.look.shadow), (now, Air::Airy, Shadow::Crisp), "{value}");
+        }
+        for (value, now) in [("parabolic", Hover::Magnify), ("wave", Hover::Magnify), ("swell", Hover::Magnify), ("hop", Hover::Lift), ("sway", Hover::Sway)] {
+            let c = old("hover", value);
+            assert_eq!((c.look.hover, c.look.air), (now, Air::Airy), "{value}");
+        }
+        for (value, now) in [("wave", Roll::Ribbon), ("spring", Roll::Ribbon), ("drum", Roll::Drum)] {
+            let c = old("roll", value);
+            assert_eq!((c.look.roll, c.look.air), (now, Air::Airy), "{value}");
+        }
+        for (value, now) in [("less", Roundness::Sharp), ("normal", Roundness::Soft), ("more", Roundness::Round), ("capsule", Roundness::Capsule)] {
+            let c = old("roundness", value);
+            assert_eq!((c.look.roundness, c.look.air), (now, Air::Airy), "{value}");
+        }
+    }
+    #[test]
+    fn every_roundness_is_rounder_than_the_one_before() {
+        let panels: Vec<f32> = Roundness::ALL.iter().map(|r| r.panel().unwrap_or(f32::MAX)).collect();
+        assert!(panels.windows(2).all(|w| w[0] < w[1]), "{panels:?}");
+        let factors: Vec<f32> = Roundness::ALL.iter().map(|r| r.factor()).collect();
+        assert!(factors.windows(2).all(|w| w[0] < w[1]), "{factors:?}");
+    }
+
+    #[test]
+    fn a_radius_set_by_hand_goes_over_the_preset_in_whole_steps() {
+        let mut c = Config::default();
+        assert_eq!((c.look.radius, c.look.panel_radius(), c.look.round()), (None, Some(24.0), Roundness::Soft.factor()));
+        // Not written while the preset says.
+        assert!(!toml::to_string_pretty(&c).unwrap().contains("radius"));
+        c.look.roundness = Roundness::Capsule;
+        c.look.radius = Some(19.3);
+        c.repair();
+        assert_eq!((c.look.radius, c.look.panel_radius()), (Some(20.0), Some(20.0)));
+        assert!((c.look.round() - 20.0 / 28.0).abs() < 1e-6);
+        let back = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!((back.look.radius, back.look.roundness, back.look.shadow), (Some(20.0), Roundness::Capsule, c.look.shadow));
+        assert_eq!((Look::radius_at(0.0), Look::radius_at(0.5), Look::radius_at(1.0)), (Look::RADIUS_LEAST, 24.0, Look::RADIUS_MOST));
+        assert_eq!(Look::radius_at(Look::radius_share(16.0)), 16.0);
+        for (hand, now) in [(-5.0, Some(Look::RADIUS_LEAST)), (90.0, Some(Look::RADIUS_MOST)), (f32::NAN, None)] {
+            c.look.radius = Some(hand);
+            c.repair();
+            assert_eq!(c.look.radius, now, "{hand}");
+        }
+        // The resources panel keeps a size it was dragged to; nonsense goes back to its own size.
+        (c.bar.resources_w, c.bar.resources_h) = (720.4, f32::INFINITY);
+        c.repair();
+        assert_eq!((c.bar.resources_w, c.bar.resources_h), (720.0, 0.0));
+        // Programs with windows come first in the small task manager unless told otherwise, also in old configs.
+        assert!(c.bar.gauges.open_first && Config::parse("[bar.gauges]\ncpu = false\n").bar.gauges.open_first);
+    }
+    #[test]
+    fn the_shaken_pointer_grows_by_a_sane_amount() {
+        let mut c = Config::default();
+        assert!(c.general.shake_pointer && c.general.shake_size == 3.0);
+        assert!(Config::parse("[general]\nupdates = false\n").general.shake_pointer, "on in configs from before it");
+        assert_eq!(Config::parse("[general]\nshake_pointer = true\n").general.shake, Shake::Glass, "a glass in configs from before it");
+        for (hand, now) in [(9.0, 5.0), (0.2, 1.5), (f32::NAN, 3.0), (2.6, 2.5)] {
+            c.general.shake_size = hand;
+            c.repair();
+            assert_eq!(c.general.shake_size, now, "{hand}");
+        }
+    }
+    #[test]
+    fn own_shortcuts_survive_a_slip_typed_by_hand() {
+        use crate::shortcut::Action;
+        let c = Config::parse("[shortcuts]\nhome = \"Win+Alt+Ж\"\nclock = \"ctrl+shift+f9\"\nweather = 5\nsettings = \"\"\n");
+        assert_eq!(c.shortcuts.get(Action::Home), Action::Home.default_keys(), "a slip goes back to its default");
+        assert_eq!(c.shortcuts.get(Action::Clock).map(|k| k.text()), Some("Ctrl+Shift+F9".into()));
+        assert_eq!(c.shortcuts.get(Action::Weather), Action::Weather.default_keys(), "not text: the rest stays");
+        assert_eq!(c.shortcuts.get(Action::Settings), None, "empty is none");
+        let back = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(back.shortcuts, c.shortcuts);
+        assert!(!toml::to_string_pretty(&Config::default()).unwrap().contains("[shortcuts]\nhome"));
+    }
+    #[test]
+    fn painted_glass_keeps_a_colour_it_can_use_and_an_amount_in_range() {
+        let mut c = Config::default();
+        assert_eq!((c.look.paint.as_str(), c.look.paint_amount, c.look.paint_islands), ("", 0.6, true));
+        // A config from before painting keeps the rest of its look.
+        let old = Config::parse("[look]\ntint = 0.8\nroundness = \"capsule\"\n");
+        assert_eq!((old.look.paint.as_str(), old.look.tint, old.look.roundness), ("", 0.8, Roundness::Capsule));
+        for (hand, kept) in [("accent", "accent"), ("windows", "windows"), ("#1E90FF", "#1E90FF"), ("blue", ""), ("#12345", "")] {
+            c.look.paint = hand.into();
+            c.repair();
+            assert_eq!(c.look.paint, kept, "{hand}");
+        }
+        for (hand, now) in [(1.7, 1.0), (-0.2, 0.0), (f32::NAN, 0.6), (0.35, 0.35)] {
+            c.look.paint_amount = hand;
+            c.repair();
+            assert_eq!(c.look.paint_amount, now, "{hand}");
+        }
+        c.look.paint = "#ff8800".into();
+        c.look.paint_islands = false;
+        let back = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!((back.look.paint.as_str(), back.look.paint_amount, back.look.paint_islands), ("#ff8800", 0.35, false));
+    }
+    #[test]
+    fn the_place_of_the_settings_window_survives_hand_edits() {
+        let mut c = Config::default();
+        assert!(c.general.settings_x < 0.0 && !c.general.settings_big);
+        // A config from before the window could move keeps it in the middle.
+        let old = Config::parse("[general]\nupdates = false\n");
+        assert!(old.general.settings_x < 0.0 && old.general.settings_y < 0.0 && !old.general.updates);
+        for (x, y, want) in [(0.25, 0.75, (0.25, 0.75)), (3.0, 0.5, (1.0, 0.5)), (0.5, -2.0, (-1.0, -1.0)), (f32::NAN, 0.5, (-1.0, -1.0))] {
+            (c.general.settings_x, c.general.settings_y) = (x, y);
+            c.repair();
+            assert_eq!((c.general.settings_x, c.general.settings_y), want, "{x} {y}");
+        }
+        c.general.settings_big = true;
+        let back = Config::parse(&toml::to_string(&c).unwrap());
+        assert!(back.general.settings_big);
     }
 
     #[test]

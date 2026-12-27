@@ -56,3 +56,20 @@ fn find(dir: &str, filter: &str, max: usize) -> Result<Vec<Hit>> {
         .filter(|h| !h.path.is_empty() && !OF_NO_USE.iter().any(|p| h.path.contains(p)))
         .collect())
 }
+
+/// How much all files below a folder take, without following links out of it.
+pub fn weight(dir: &std::path::Path) -> u64 {
+    let (mut all, mut to_do) = (0, vec![dir.to_path_buf()]);
+    while let Some(d) = to_do.pop() {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let Ok(m) = f.metadata() else { continue };
+            if m.is_dir() {
+                to_do.push(f.path());
+            } else if m.is_file() {
+                all += m.len();
+            }
+        }
+    }
+    all
+}
+

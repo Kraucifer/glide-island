@@ -210,6 +210,11 @@ impl Motion {
             self.time(520.0)
         }
     }
+    /// Something an icon does under the pointer because the user asked for it, so even calm motion has it:
+    /// rocking, squashing, a hop. Usually `ms` long.
+    pub fn lasting(&self, ms: f32) -> Duration {
+        self.time(ms)
+    }
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
         self.time(420.0)

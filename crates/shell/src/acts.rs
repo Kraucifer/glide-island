@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -26,21 +26,79 @@ pub struct At {
 
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
-        // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
+        // A menu is gone once something was chosen from it, except a box ticked: there may be more.
+        // A second list opens where the first was, and the first where it had been.
+        let first = self.shown.menu.as_ref().filter(|p| at.slot == Slot::Menu && matches!((&p.what, &a), (What::Menu(Menu::Part(_) | Menu::Isle(_) | Menu::Charge | Menu::Clip), Act::Open(What::Menu(_))) | (_, Act::Open(What::Menu(Menu::Part(_)))))).map(|p| (p.from.x, p.from.y));
+        if at.slot == Slot::Menu && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
             self.close_menu();
         }
         match a {
-            Act::None | Act::Slide(_) => {}
+            Act::None | Act::Slide(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::ResizeShelf => {}
+            // Only from the keyboard: the mouse drags it.
+            Act::MoveShelf => self.set(|c| c.library.shelf_left ^= true),
+            Act::SettingsAt(p, name) => {
+                self.st.settings_folded = false;
+                self.open(What::Settings(p), None, None);
+                self.seek = Some(name);
+                self.dirty |= topic::VIEW;
+            }
+            // As a click on their icon would: the icon stays among the apps and brings them back as they were.
+            Act::Minimize if self.st.settings_shown => self.act(Act::App(SETTINGS.into()), at),
+            Act::Minimize => {}
+            Act::Maximize => self.set(|c| c.general.settings_big = !c.general.settings_big),
+            Act::Section(p, i, y) => {
+                self.st.settings_folded = false;
+                if self.panel() == Some(&What::Settings(p)) {
+                    self.glide = Some(y);
+                } else {
+                    self.open(What::Settings(p), None, None);
+                    self.jump = Some(y);
+                }
+                self.st.settings_section = Some(i);
+                self.dirty |= topic::VIEW;
+            }
+            Act::FoldSettings => {
+                self.st.settings_folded ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Record(a) => self.record(if self.st.recording == a { None } else { a }),
+            Act::Hold(exe) => {
+                match self.st.held.iter().position(|e| *e == exe) {
+                    Some(i) => {
+                        self.st.held.remove(i);
+                    }
+                    None => {
+                        self.st.held.insert(0, exe);
+                        self.st.held.truncate(HELD_MOST);
+                        self.st.held_since = Some(Instant::now());
+                        self.later(Tick::Grow, 0);
+                    }
+                }
+                self.st.ending = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::CloseFind => {
+                self.st.drafts.remove(&Field::Processes);
+                self.set_field(None);
+                self.dirty |= topic::EDIT | topic::VIEW;
+            }
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
-                    self.close(false);
+                    self.step_back();
                 }
-                self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+                let (x, y) = first.unwrap_or((at.x, at.y));
+                self.open_menu(What::Menu(m), at.monitor, x, y)
             }
-            // It must not take the keyboard from whatever the screenshot is for.
-            Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
+            // Pointing at the pill shows the screenshot; a click opens it in the Snipping Tool, as a click on the
+            // notification of Windows does.
+            Act::Open(What::Shot) => {
+                let path = self.st.shot.and_then(|s| Some(self.st.stash.get(s.id)?.face()?.to_string()));
+                match path {
+                    Some(p) => self.draw_on(p),
+                    None => self.open_soft(What::Shot, at.monitor, at.from),
+                }
+            }
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -49,12 +107,25 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let beside = matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Calendar | What::Clock | What::Layouts);
+                    let from = (crate::overlay::floats(&self.st, &w) || beside).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::Close if matches!(self.panel(), Some(What::Settings(_))) => self.close_settings(),
             Act::Close => self.close(true),
 
+            // Our own settings, as a click on any app: put away when they are in front, else brought back as they were.
+            Act::App(id) | Act::NewWindow(id) if id == SETTINGS => {
+                if self.st.settings_shown {
+                    self.poke(&id, Poke::Dip);
+                    self.close(true)
+                } else {
+                    self.poke(&id, Poke::Hop(STEP));
+                    self.open(What::Settings(self.st.settings_at.unwrap_or(Page::General)), Some(at.monitor), None)
+                }
+            }
+            Act::CloseApp(id) if id == SETTINGS => self.close_settings(),
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
@@ -76,9 +147,88 @@ impl App {
                 let mut v = crate::views::start::pinned(&self.st);
                 v.retain(|p| *p != id);
                 if on {
-                    v.push(id);
+                    v.push(id.clone());
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+                self.set(|c| {
+                    for f in &mut c.bar.start_folders {
+                        f.apps.retain(|a| *a != id);
+                    }
+                    c.bar.start_pins = Some(v);
+                });
+                // Windows lets nobody but the person at its menu pin there, but unpinning it follows.
+                if !on {
+                    jobs::windows_start_unpin(id);
+                }
+            }
+            Act::StartFront(id) => match self.st.cfg.bar.folder_of(&id) {
+                Some(key) => self.set(|c| {
+                    if let Some(f) = c.bar.folder_mut(&key) {
+                        f.apps.retain(|a| *a != id);
+                        f.apps.insert(0, id.clone());
+                    }
+                }),
+                None => {
+                    let mut v = crate::views::start::pinned(&self.st);
+                    v.retain(|p| *p != id);
+                    v.insert(0, id);
+                    self.set(|c| c.bar.start_pins = Some(v));
+                }
+            },
+            Act::StartFolder(key) => self.open_start_folder(key),
+            Act::StartList(on) => self.set(move |c| c.bar.start_list = on),
+            Act::AllTiles(on) => self.set(move |c| c.bar.all_tiles = on),
+            Act::AllApps(on) => {
+                (self.st.start_all, self.st.start_letters) = (on, false);
+                self.dirty |= topic::SEARCH | topic::VIEW;
+            }
+            Act::Letters(on) => {
+                self.st.start_letters = on;
+                self.dirty |= topic::SEARCH | topic::VIEW;
+            }
+            // Back to the list, at that letter.
+            Act::Letter(l) => {
+                self.st.start_letters = false;
+                self.jump = crate::views::start::letter_y(&self.st, l);
+                self.dirty |= topic::SEARCH | topic::VIEW;
+            }
+            Act::RenameFolder(key) => {
+                self.open_start_folder(Some(key));
+                if self.st.start_folder.is_some() {
+                    self.set_field(Some(Field::Folder));
+                    if let Some(t) = self.st.drafts.get_mut(&Field::Folder) {
+                        t.select_all();
+                    }
+                }
+            }
+            Act::Ungroup(key) => {
+                self.set(|c| {
+                    let apps = c.bar.folder(&key).map(|f| f.apps.clone()).unwrap_or_default();
+                    if let Some(p) = c.bar.start_pins.as_mut() {
+                        if let Some(at) = p.iter().position(|x| *x == key) {
+                            p.splice(at..=at, apps);
+                        }
+                    }
+                });
+                if self.st.start_folder.as_deref() == Some(key.as_str()) {
+                    self.open_start_folder(None);
+                }
+            }
+            Act::OutOfFolder(id) => {
+                let Some(key) = self.st.cfg.bar.folder_of(&id) else { return };
+                self.set(|c| {
+                    if let Some(f) = c.bar.folder_mut(&key) {
+                        f.apps.retain(|a| *a != id);
+                    }
+                    // Right after the folder it came from.
+                    if let Some(p) = c.bar.start_pins.as_mut() {
+                        let at = p.iter().position(|x| *x == key).map_or(p.len(), |i| i + 1);
+                        p.insert(at, id.clone());
+                    }
+                });
+                // A folder of one is no folder: then there is nothing left to show.
+                if self.st.cfg.bar.folder(&key).is_none() {
+                    self.open_start_folder(None);
+                }
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -112,13 +262,30 @@ impl App {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
                 }
             }
+            Act::EndAsk(exe) => {
+                self.st.ending = exe;
+                self.dirty |= topic::STATS;
+            }
+            Act::EndExe(exe) => {
+                self.st.ending = None;
+                let pids = smooth_platform::stats::pids_of(&exe);
+                let ended = pids.iter().filter(|p| wins::end_task(**p)).count();
+                if ended == 0 && !pids.is_empty() {
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                } else {
+                    self.st.top.retain(|p| p.exe != exe);
+                    self.st.held.retain(|e| *e != exe);
+                }
+                self.dirty |= topic::STATS;
+                self.later(Tick::Stats, 300);
+            }
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
             Act::Window(h) => {
-                self.close(false);
+                self.step_back();
                 wins::activate(h);
             }
             Act::CloseWindow(h) => {
@@ -154,11 +321,6 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
-            Act::Tab(t) => {
-                self.set_field(None);
-                self.st.tab = t;
-                self.dirty |= topic::VIEW;
-            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -227,10 +389,6 @@ impl App {
                 self.st.day = d;
                 self.dirty |= topic::VIEW;
             }
-            Act::Month => {
-                self.st.month ^= true;
-                self.dirty |= topic::VIEW;
-            }
             Act::EventDelete(i) => {
                 if i < self.st.own.len() {
                     self.st.own.remove(i);
@@ -286,6 +444,45 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::Input(id) => {
+                self.st.sound.input.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::Input(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::MuteMic => {
+                self.st.sound.mic_muted ^= true;
+                let _ = self.to.audio.send(audio::Cmd::ToggleMic);
+                self.dirty |= topic::SOUND;
+            }
+            Act::NextLayout => smooth_platform::keyboard::next(),
+            Act::Language(i) => self.commit_language(i),
+            Act::FindLanguage => self.find_language(),
+            Act::LanguagePack(tag) => {
+                self.expect();
+                self.close(false);
+                let said = [tr("Windows is downloading the language pack. This can take a few minutes."), tr("Done. It can be chosen in the language settings of Windows."), tr("Windows could not install it:"), tr("Press Enter to close")];
+                util::thread("language pack", move || {
+                    smooth_platform::keyboard::download_pack(&tag, said);
+                });
+            }
+            Act::Layout(hkl) if self.panel() == Some(&What::Picker) => {
+                self.st.layout_pick = Some(hkl);
+                self.commit_pick();
+            }
+            Act::Layout(hkl) => {
+                smooth_platform::keyboard::choose(hkl);
+                self.st.layout_pick = None;
+                // Chosen: the list has done its job.
+                if self.panel() == Some(&What::Layouts) {
+                    self.close(false);
+                }
+            }
+            Act::ChargeShows(n) => self.set(move |c| match n {
+                0 => c.bar.charge_name ^= true,
+                1 => c.bar.charge_icon ^= true,
+                2 => c.bar.charge_percent ^= true,
+                _ => c.bar.order.retain(|i| *i != smooth_core::config::Island::Charge),
+            }),
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
@@ -331,6 +528,95 @@ impl App {
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
+            }
+            Act::GamesTab(p) => {
+                (self.st.games_tab, self.st.games_down) = (p, 0.0);
+                self.dirty |= topic::VIEW;
+            }
+            Act::GameAdd => {
+                self.close(false);
+                crate::jobs::add_game(&self.link);
+            }
+            Act::GameCover(key) => {
+                self.close(false);
+                crate::jobs::game_cover(&self.link, key);
+            }
+            Act::GameRename(key) => {
+                let name = self.st.cfg.library.own.iter().find(|g| g.path == key).map(|g| g.name.clone()).unwrap_or_default();
+                self.st.drafts.insert(Field::GameName, TextBox::new(&name));
+                self.set_field(Some(Field::GameName));
+                self.st.game_rename = Some(key);
+                self.dirty |= topic::VIEW;
+            }
+            Act::GameForget(key) => {
+                self.st.game_times.remove(&key);
+                self.unsaved.screen = true;
+                self.set(|c| c.library.forget(&key));
+            }
+            Act::GamesHidden => {
+                self.st.games_hidden ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Clean => {
+                use smooth_core::config::Litter;
+                let c = self.st.cfg.cleaning.clone();
+                let s = &mut self.st.clean;
+                if s.busy {
+                    return;
+                }
+                if !s.sure && Litter::ALL.iter().any(|l| l.dear() && c.has(*l)) {
+                    s.sure = true;
+                } else {
+                    (s.busy, s.sure, s.gone) = (true, false, None);
+                    crate::jobs::clean(&self.link, Some(c));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::CleanNot => {
+                self.st.clean.sure = false;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Reset => {
+                self.set_field(None);
+                let fresh = self.st.cfg.fresh();
+                if fresh == self.st.cfg {
+                    // The copy of before stays: there is nothing new to keep.
+                    return self.say(tr("Everything is at its default already"), "");
+                }
+                if self.st.cfg.save(&crate::app::file(crate::app::BEFORE_RESET)).is_err() {
+                    return self.say(tr("Nothing was reset"), tr("The settings of now could not be saved"));
+                }
+                self.st.reset_kept = true;
+                self.dirty |= topic::VIEW;
+                self.set(|c| *c = fresh);
+                self.drafts();
+            }
+            Act::ResetBack => {
+                self.dirty |= topic::VIEW;
+                self.set_field(None);
+                let path = crate::app::file(crate::app::BEFORE_RESET);
+                let Some(mut old) = smooth_core::config::Config::kept(&path) else {
+                    self.st.reset_kept = path.exists();
+                    return self.say(tr("The earlier settings could not be read"), "");
+                };
+                old.general.updates = self.st.cfg.general.updates;
+                self.set(|c| *c = old);
+                self.drafts();
+                // The copy goes only once what was in it is safely on the disk.
+                if self.st.cfg.save(&crate::app::file("config.toml")).is_ok() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                self.st.reset_kept = path.exists();
+            }
+            Act::AirKey(window) => {
+                self.expect();
+                self.close(false);
+                crate::connect::begin(&self.link, self.st.cfg.weather.town.as_ref(), window);
+            }
+            Act::AirMap => {
+                self.expect();
+                self.close(false);
+                crate::connect::map(self.st.cfg.weather.town.as_ref());
             }
             Act::Url(u) => {
                 self.expect();
@@ -389,6 +675,11 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::ToWindows => {
+                crate::away::leave();
+                self.quit();
+            }
+            Act::Island(i) => self.set(move |c| if c.bar.order.contains(&i) { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) }),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();
@@ -417,18 +708,18 @@ impl App {
         };
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
-                self.close(false);
+                self.step_back();
                 self.poke(id, Poke::Dip);
                 wins::minimize(w[i]);
             }
             Some(_) => {
-                self.close(false);
+                self.step_back();
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
                 wins::activate(*w.last().unwrap());
             }
             None => {
-                self.close(false);
+                self.step_back();
                 self.poke(id, Poke::Hop(STEP));
                 wins::activate(first);
             }
@@ -441,13 +732,13 @@ impl App {
         let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
             return self.launch(id.to_string(), false);
         };
-        self.close(false);
+        self.step_back();
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
-        self.close(false);
+        self.step_back();
         self.starts(&id);
         util::thread("launch", move || {
             apps::launch(&id, admin);
@@ -509,7 +800,13 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Language | Field::Processes => {}
+            Field::Games => {
+                let first = crate::views::games::first(&self.st);
+                if let Some(id) = first.filter(|_| !text.is_empty()) {
+                    self.act(Act::App(id), self.keyboard());
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };
@@ -521,13 +818,31 @@ impl App {
                         self.todos_changed();
                     }
                     (_, m) => {
-                        self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
+                        self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)), timed: m.is_some() });
                         self.events_changed();
                         if f == Field::Todo {
                             self.st.day = day;
                         }
                     }
                 }
+                clear(self);
+            }
+            // The calendar by the clock: with a time it is an event, without one a task for that day.
+            Field::Plan => {
+                let today = self.st.today();
+                let Some(e) = quickadd::parse(&text, today) else { return };
+                let day = crate::views::calendar::day_for(self.st.day, today, e.day);
+                match e.minutes {
+                    None => {
+                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.todos_changed();
+                    }
+                    Some(m) => {
+                        self.st.own.push(OwnEvent { title: e.title, start: day.at(m), timed: true });
+                        self.events_changed();
+                    }
+                }
+                self.st.day = day;
                 clear(self);
             }
             Field::Timer => {
@@ -583,8 +898,28 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::AirKey | Field::LookName | Field::ProfileName => self.set_field(None),
+            Field::Folder => self.set_field(Some(Field::Search)),
+            Field::GameName => self.set_field(Some(Field::Games)),
         }
+    }
+    /// Show what is in a folder of Start, or the pins again; a new name typed for the last one is kept.
+    pub fn open_start_folder(&mut self, key: Option<String>) {
+        if self.st.field == Some(Field::Folder) {
+            self.set_field(Some(Field::Search));
+        }
+        let name = key.as_deref().and_then(|k| self.st.cfg.bar.folder(k)).map(|f| crate::views::start::folder_name(f).to_string());
+        self.st.start_folder = key.filter(|_| name.is_some());
+        self.st.drafts.insert(Field::Folder, TextBox::new(&name.unwrap_or_default()));
+        self.dirty |= topic::SEARCH | topic::EDIT | topic::VIEW;
+    }
+    fn commit_folder_name(&mut self, name: String) {
+        let Some(key) = self.st.start_folder.clone() else { return };
+        self.set(|c| {
+            if let Some(f) = c.bar.folder_mut(&key) {
+                f.name = name;
+            }
+        });
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
@@ -593,6 +928,29 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::LookName => self.set(|c| {
+                let l = &mut c.look.liquid;
+                l.names.resize(l.saved.len(), String::new());
+                if let Some(n) = l.slot.and_then(|s| l.names.get_mut(s)) {
+                    *n = smooth_core::config::clip_name(&t);
+                }
+            }),
+            Field::ProfileName => self.set(|c| {
+                if let Some(p) = c.profiles.on.and_then(|i| c.profiles.saved.get_mut(i)) {
+                    p.name = smooth_core::config::clip_name(&t);
+                }
+            }),
+            Field::Folder => self.commit_folder_name(t),
+            Field::GameName => {
+                self.dirty |= topic::VIEW;
+                let Some(key) = self.st.game_rename.take().filter(|_| !t.is_empty()) else { return };
+                self.set(|c| {
+                    if let Some(g) = c.library.own.iter_mut().find(|g| g.path == key) {
+                        g.name = t;
+                    }
+                });
+            }
+            Field::AirKey => self.set(|c| c.weather.air_key = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

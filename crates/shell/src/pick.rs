@@ -25,6 +25,28 @@ pub fn file() -> Option<String> {
     }
 }
 
+/// A game to add: a program, or a shortcut to one or to a store. Blocks, as the one above does.
+pub fn game() -> Option<smooth_core::config::OwnGame> {
+    let path = unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let name = HSTRING::from(tr("Programs and shortcuts"));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.exe;*.lnk;*.url;*.bat;*.cmd") }]).ok()?;
+        // The shortcut itself: it may start the program in a way of its own.
+        d.SetOptions(d.GetOptions().ok()? | FOS_NODEREFERENCELINKS).ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)?
+    };
+    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (exe, name) = match ext.as_str() {
+        "exe" => (path.clone(), smooth_platform::wins::describe(&path)),
+        "lnk" => (smooth_platform::apps::link_target(&path).filter(|t| t.to_lowercase().ends_with(".exe")).unwrap_or_default(), smooth_platform::util::file_stem(&path)),
+        _ => (String::new(), smooth_platform::util::file_stem(&path)),
+    };
+    Some(smooth_core::config::OwnGame { path, exe, name, cover: String::new() })
+}
+
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);

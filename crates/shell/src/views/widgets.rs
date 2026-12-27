@@ -10,7 +10,10 @@ use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
 
-const PAD: f32 = 18.0;
+/// Padding of the panel, with the room the user wants.
+fn pad() -> f32 {
+    super::air(16.0)
+}
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
@@ -19,7 +22,7 @@ pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
-        What::Weather => (400.0, 376.0),
+        What::Weather => dragged(st, ctx, w, (st.cfg.bar.weather_w, st.cfg.bar.weather_h), (400.0, weather_height(st, DAY_ROW, 5))),
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
@@ -27,12 +30,22 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Memory | Island::Cpu => (340.0, pad() * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            // As it was dragged to, or else as wide as it needs and tall enough for nine programs.
+            Island::System => {
+                let (w, h) = (st.cfg.bar.resources_w, st.cfg.bar.resources_h);
+                let w = if w > 0.0 { w } else { 560.0 };
+                // Dragged small, it still has room for the cards held on top and two programs under them.
+                let h = if h > 0.0 { h.max(system_height(st, 2)) } else { system_height(st, smooth_platform::stats::ROWS + 1) };
+                (w.min(ctx.w - 24.0), h.min(max))
+            }
+            Island::Air => dragged(st, ctx, w, (st.cfg.bar.air_w, st.cfg.bar.air_h), (400.0, air_height(LEVEL_ROW))),
+            Island::Network => (340.0, pad() * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Disk => (330.0, pad() * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Ai => (404.0, (pad() * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 8.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::Charge => (330.0, pad() * 2.0 + 30.0 + st.charged.len().max(1) as f32 * 56.0 + 8.0 + 34.0),
+            Island::ScreenTime => (350.0, pad() * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -44,9 +57,32 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
+type Size = (f32, f32);
+/// The panels that can be dragged bigger or smaller, besides Start: the island they stand over, and the least and the
+/// most they can be.
+pub fn pulled(st: &State, w: &What) -> Option<(Island, Size, Size)> {
+    Some(match w {
+        What::Widget(Island::System) => (Island::System, SYSTEM_LEAST, (f32::MAX, f32::MAX)),
+        What::Widget(Island::Air) => (Island::Air, (320.0, air_height(0.0)), (760.0, air_height(LEVEL_ROW * 1.8))),
+        What::Weather => {
+            let on = |i: &Island| st.cfg.bar.order.contains(i);
+            let owner = [Island::Weather, Island::Air].into_iter().find(on).unwrap_or(Island::Status);
+            let days = st.weather.as_ref().map_or(5, |w| w.days.len()).max(2);
+            (owner, (372.0, weather_height(st, DAY_ROW, 2)), (960.0, weather_height(st, DAY_ROW * 1.8, days)))
+        }
+        _ => return None,
+    })
+}
+/// The size a panel was dragged to, or else its usual one.
+fn dragged(st: &State, ctx: Ctx, w: &What, was: (f32, f32), usual: (f32, f32)) -> (f32, f32) {
+    let Some((_, least, most)) = pulled(st, w) else { return usual };
+    let pick = |was: f32, usual: f32, least: f32, most: f32| if was > 0.0 { was.clamp(least, most) } else { usual };
+    (pick(was.0, usual.0, least.0, most.0).min(ctx.w - 24.0), pick(was.1, usual.1, least.1, most.1).min(ctx.h - 90.0))
+}
+
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let mut h = a.cut_top(24.0);
-    a.cut_top(6.0);
+    a.cut_top(8.0);
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
     ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
@@ -54,9 +90,12 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
 
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut a = ui.p.area().inset(pad(), pad());
     let i = match w {
-        What::Weather => return weather(ui, a),
+        What::Weather => {
+            grips(ui, w);
+            return weather(ui, a);
+        }
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
@@ -80,8 +119,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
+            r = r.inset(12.0, 12.0);
+            ui.text(&load(st.stats.cpu), r.cut_left(100.0), 26.0, 600, c.text);
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
@@ -116,10 +155,10 @@ pub fn draw(ui: &mut Ui, w: &What) {
             for d in &st.stats.disks {
                 let r = a.cut_top(72.0).inset(0.0, 4.0);
                 ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
+                let mut q = r.inset(12.0, 12.0);
                 let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} {} · {} {}", percent(d.busy), tr("active"), bytes(d.free), tr("free")), t.cut_right(180.0), 12.0, 400, c.dim);
+                ui.right(&format!("{} {} · {} {}", load(d.busy), tr("active"), bytes(d.free), tr("free")), t.cut_right(196.0), 12.0, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
@@ -127,24 +166,59 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
-            a.cut_top(6.0);
+            a.cut_top(8.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::System => {
+            // First, so that everything inside lies above its edges.
+            grips(ui, w);
+            system(ui, a)
+        }
+        Island::Air => {
+            grips(ui, w);
+            air_panel(ui, a)
+        }
         Island::Github => github(ui, a),
+        Island::Charge => {
+            title(ui, &mut a, tr("Devices battery"), "");
+            if st.charged.is_empty() {
+                ui.text(tr("No devices that report their battery"), a.cut_top(56.0).inset(4.0, 0.0), 13.0, 400, c.dim);
+            }
+            for d in &st.charged {
+                let mut r = a.cut_top(56.0).inset(0.0, 4.0);
+                ui.card(r);
+                r = r.inset(12.0, 0.0);
+                let i = r.cut_left(34.0).center(34.0, 34.0);
+                ui.p.circle(i.cx(), i.cy(), 17.0, c.track);
+                ui.p.icon(device_glyph(d.kind), i, 15.0, c.text);
+                r.cut_left(12.0);
+                super::bar::battery_as(ui, r.cut_right(40.0).center(40.0, 19.0), d.level, d.charging, true, d.asleep);
+                r.cut_right(8.0);
+                let sub = match () {
+                    _ if d.asleep => format!("{}% · {}", d.level, tr("Asleep, last known")),
+                    _ if d.charging => format!("{}% · {}", d.level, tr("Charging")),
+                    _ => format!("{}%", d.level),
+                };
+                ui.text(&d.name, rect(r.x, r.cy() - 18.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(&sub, rect(r.x, r.cy() + 1.0, r.w, 16.0), 11.5, 400, c.dim);
+            }
+            a.cut_top(8.0);
+            ui.button(a.cut_top(34.0), None, tr("Bluetooth and devices"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
+        }
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
             a.cut_top(4.0);
             let foot = a.cut_bottom(34.0);
-            a.cut_bottom(10.0);
+            a.cut_bottom(8.0);
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Apps => {
             let tasks = st.tasks_on(ui.ctx.monitor);
-            let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
-            for (n, t) in rest.iter().enumerate() {
+            let seen = super::bar::apps_seen(st, ui.ctx, tasks.len());
+            for (n, t) in tasks[..seen.start].iter().chain(&tasks[seen.end..]).enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
                 let name = st.app_name(&t.id);
                 let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
@@ -161,6 +235,515 @@ pub fn draw(ui: &mut Ui, w: &What) {
     }
 }
 
+/// The edges to drag, under everything else.
+fn grips(ui: &mut Ui, w: &What) {
+    if let Some((owner, ..)) = pulled(ui.st, w) {
+        super::start::edges(ui, tr("Size of the panel"), false, ui.st.cfg.bar.ground(owner));
+    }
+}
+
+const TILE: f32 = 100.0;
+const ROW: f32 = 36.0;
+const GAP: f32 = 8.0;
+/// The names of the columns of the small task manager, and how wide each is.
+const COLUMNS: f32 = 22.0;
+const CELL: f32 = 80.0;
+/// How wide each column of numbers is in a list `w` wide: wider as the panel is dragged wider, so that the bars
+/// grow and the names keep at least 200 points.
+fn cell_w(w: f32) -> f32 {
+    ((w - 34.0 - 28.0 - 200.0) / 3.0 - 12.0).clamp(CELL, 150.0).floor()
+}
+/// The line over the programs: their name, whether open ones go first, the search.
+const TOOLS: f32 = 28.0;
+/// The least the resources panel can be made: the cards two by two, and two programs under them.
+pub const SYSTEM_LEAST: (f32, f32) = (480.0, 500.0);
+/// How tall the resources panel is with room for `rows` programs; those held on top add their cards.
+fn system_height(st: &State, rows: usize) -> f32 {
+    let held = held(st).len() as f32 * (HELD + 8.0);
+    pad() * 2.0 + 28.0 + 12.0 + 28.0 + 16.0 + TILE * 2.0 + GAP + 16.0 + TOOLS + 8.0 + COLUMNS + held + rows as f32 * ROW
+}
+/// How far the search has grown out of its button, 0–1: quickly at first, then settling.
+fn grown(st: &State) -> f32 {
+    let t = st.find_since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / FIND_GROW.as_secs_f32()).min(1.0));
+    let e = 1.0 - (1.0 - t).powi(3);
+    if st.find_open {
+        e
+    } else {
+        1.0 - e
+    }
+}
+/// Whether a program goes by these letters: its name as shown, or the name of its file.
+fn found(st: &State, p: &smooth_platform::stats::Process, q: &str) -> bool {
+    st.app_name(&p.exe).to_lowercase().contains(q) || p.exe.rsplit('\\').next().is_some_and(|f| f.to_lowercase().contains(q))
+}
+/// The name of the list of programs; to its right a tick that puts those with a window first, and the search: a
+/// round button that grows into a field.
+fn tools(ui: &mut Ui, mut r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let title = tr("What loads it");
+    let tw = ui.p.measure(title, 13.0, 600).ceil();
+    ui.text(title, r.cut_left(tw), 13.0, 600, c.text);
+    r.cut_left(16.0);
+    let label = tr("Show running");
+    let chip_w = 12.0 + 14.0 + 8.0 + ui.p.measure(label, 12.0, 600).ceil() + 14.0;
+    let k = grown(st);
+    let wide = (r.w - chip_w - 8.0).clamp(TOOLS, 280.0);
+    let find = r.cut_right(TOOLS + (wide - TOOLS) * k);
+    r.cut_right(8.0);
+    let chip = r.cut_right(chip_w);
+    let on = st.cfg.bar.gauges.open_first;
+    ui.p.fill(chip, 14.0, if on { c.accent.alpha(0.2) } else { c.track });
+    let mut q = chip.inset(12.0, 0.0);
+    let tick = q.cut_left(14.0).center(14.0, 14.0);
+    if on {
+        ui.p.fill(tick, 4.0, c.accent);
+        ui.p.icon(g::CHECK, tick, 9.0, c.on_accent);
+    } else {
+        ui.p.stroke(tick.inset(0.75, 0.75), 3.25, 1.5, c.dim);
+    }
+    q.cut_left(8.0);
+    ui.text(label, q, 12.0, 600, if on { c.text } else { c.dim });
+    let s = ui.spot(chip, label, 14.0, Act::Set(std::rc::Rc::new(|c: &mut smooth_core::config::Config| c.bar.gauges.open_first ^= true)));
+    s.role = Role::Toggle(on);
+    s.detail = tr("Programs with a window open come before those in the background").into();
+    // The search: a round button, and once open a field with a cross that empties and folds it.
+    let focused = st.field == Some(Field::Processes);
+    let fr = find.h / 2.0;
+    ui.p.fill(find, fr, if focused { c.raised } else { c.track });
+    let mut q = find;
+    ui.p.icon(g::SEARCH, q.cut_left(TOOLS), 12.0, if focused { c.text } else { c.dim });
+    if !st.find_open {
+        let s = ui.spot(find, tr("Search programs"), fr, Act::Field(Field::Processes));
+        s.glow = None;
+        return;
+    }
+    let close = q.cut_right(TOOLS);
+    let s = ui.spot(find, tr("Search programs"), fr, Act::Field(Field::Processes));
+    s.role = Role::Field;
+    s.glow = None;
+    if q.w > 24.0 {
+        ui.edit(q, Field::Processes, tr("Search programs"), 12.5);
+    }
+    if k > 0.6 {
+        ui.p.icon(g::CLOSE, close.center(20.0, 20.0), 9.0, c.dim);
+        ui.spot(close.center(24.0, 24.0), tr("Close search"), 12.0, Act::CloseFind);
+    }
+}
+fn sort_by(b: smooth_core::config::TopBy) -> Act {
+    Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.bar.gauges.by = b))
+}
+fn platform_by(b: smooth_core::config::TopBy) -> smooth_platform::stats::By {
+    use smooth_core::config::TopBy;
+    use smooth_platform::stats::By;
+    match b {
+        TopBy::Cpu => By::Cpu,
+        TopBy::Memory => By::Memory,
+        TopBy::Disk => By::Disk,
+    }
+}
+
+/// The small task manager: which parts the island shows, how hard each works now, and the programs that make it.
+fn system(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::config::TopBy;
+    let (st, c) = (ui.st, ui.c);
+    let gs = st.cfg.bar.gauges;
+    // The name, and the real Task Manager a click away for the rest.
+    let mut h = a.cut_top(28.0);
+    a.cut_top(12.0);
+    let more = tr("Task Manager");
+    let w = ui.p.measure(more, 12.5, 600).ceil() + 42.0;
+    let b = h.cut_right(w);
+    ui.p.fill(b, 14.0, c.track);
+    let mut q = b.inset(12.0, 0.0);
+    ui.p.icon(g::POPOUT, q.cut_right(12.0), 11.0, c.dim);
+    q.cut_right(6.0);
+    ui.text(more, q, 12.5, 600, c.text);
+    ui.spot(b, more, 14.0, Act::Url("taskmgr.exe".into()));
+    ui.text(tr("Resources"), h, 16.0, 600, c.text);
+    // What the island on the bar shows; here everything is seen all the time.
+    chips(ui, a.cut_top(28.0));
+    a.cut_top(16.0);
+    let area = a.cut_top(TILE * 2.0 + GAP);
+    a.cut_top(16.0);
+    let half = ((area.w - GAP) / 2.0).floor();
+    for (k, p) in smooth_core::config::Gauges::PARTS.into_iter().enumerate() {
+        let x = if k % 2 == 0 { area.x } else { area.right() - half };
+        tile(ui, p, rect(x, area.y + (k / 2) as f32 * (TILE + GAP), half, TILE));
+    }
+    // The programs, each with all that it takes. A column's name puts the hungriest by it on top.
+    tools(ui, a.cut_top(TOOLS));
+    a.cut_top(8.0);
+    let mut h = a.cut_top(COLUMNS);
+    h.cut_right(28.0);
+    let mut heads = [Rect::default(); 3];
+    for k in [2, 1, 0] {
+        heads[k] = h.cut_right(cell_w(a.w));
+        h.cut_right(12.0);
+    }
+    h.cut_left(34.0);
+    ui.text(tr("Name"), h, 12.0, 400, c.dim);
+    for (r, (b, name)) in heads.into_iter().zip([(TopBy::Cpu, tr("CPU")), (TopBy::Memory, tr("Memory")), (TopBy::Disk, tr("Disk"))]) {
+        let on = gs.by == b;
+        ui.text(name, r, 12.0, if on { 600 } else { 400 }, if on { c.accent } else { c.dim });
+        if on {
+            let w = ui.p.measure(name, 12.0, 600).ceil();
+            ui.p.icon(g::DOWN, rect(r.x + w + 5.0, r.y, 10.0, r.h), 8.0, c.accent);
+        }
+        ui.spot(r.inset(-6.0, 2.0), name, 8.0, sort_by(b)).role = Role::Radio(on);
+    }
+    // Those held on top, each in a card of its own; under them all the others, scrolled.
+    let held = held(st);
+    let k = st.held_since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / FIND_GROW.as_secs_f32()).min(1.0));
+    for (i, p) in held.iter().enumerate() {
+        let r = a.cut_top(HELD);
+        a.cut_top(8.0);
+        // The one held last rises into its place from the list under it; the room for it is there at once, so the
+        // list does not have to be laid out again on the way.
+        let e = if i == 0 { 1.0 - (1.0 - k).powi(3) } else { 1.0 };
+        if e > 0.2 {
+            held_card(ui, rect(r.x - 8.0, r.y + (1.0 - e) * 24.0, r.w + 16.0, HELD), p);
+        }
+    }
+    let (list, rest, _) = listed(st);
+    if list.is_empty() && rest.is_none() {
+        let text = if !st.draft(Field::Processes).trim().is_empty() {
+            tr("Nothing found")
+        } else if held.is_empty() {
+            tr("Looking…")
+        } else {
+            return;
+        };
+        ui.text(text, a.cut_top(ROW).inset(4.0, 0.0), 13.0, 400, c.dim);
+        return;
+    }
+    ui.out.body = Some((a, lines(st).iter().map(Line::height).sum()));
+}
+/// A line of the scrolled list: the name of a group with how many are in it, or a program and whether it has a
+/// window open, or all those past the end added together.
+enum Line {
+    Group(&'static str, usize),
+    Program(smooth_platform::stats::Process, bool),
+    Rest(smooth_platform::stats::Process),
+}
+/// How tall the name of a group is.
+const GROUP: f32 = 30.0;
+impl Line {
+    fn height(&self) -> f32 {
+        match self {
+            Line::Group(..) => GROUP,
+            _ => ROW,
+        }
+    }
+}
+/// The list as it is shown: with running programs shown apart, their group first under its name, then the one of
+/// those in the background under its own.
+fn lines(st: &State) -> Vec<Line> {
+    let (list, rest, all) = listed(st);
+    let open = open_exes(st);
+    let here = |p: &smooth_platform::stats::Process| open.contains(&p.exe.to_lowercase());
+    let mut out = vec![];
+    if st.cfg.bar.gauges.open_first {
+        let running = list.iter().filter(|p| here(p)).count();
+        if running > 0 {
+            out.push(Line::Group(tr("Running"), running));
+        }
+        for (n, p) in list.into_iter().enumerate() {
+            if n == running {
+                out.push(Line::Group(tr("In the background"), all - running));
+            }
+            out.push(Line::Program(p, n < running));
+        }
+    } else {
+        out.extend(list.into_iter().map(|p| {
+            let open = here(&p);
+            Line::Program(p, open)
+        }));
+    }
+    out.extend(rest.map(Line::Rest));
+    out
+}
+/// How tall the card of a program held on top is.
+const HELD: f32 = 76.0;
+/// The most programs the list goes through; those after them go together into one row at its end.
+const LISTED: usize = 60;
+/// The programs with a window open, by the path of their file in small letters.
+fn open_exes(st: &State) -> std::collections::HashSet<String> {
+    st.wins.iter().map(|w| w.exe.to_lowercase()).filter(|e| !e.is_empty()).collect()
+}
+/// The programs held on top that still run, the one held last first.
+fn held(st: &State) -> Vec<smooth_platform::stats::Process> {
+    st.held.iter().filter_map(|e| st.top.iter().find(|p| p.exe == *e).cloned()).collect()
+}
+/// The others that go by what is typed, the hungriest first, those with a window before the rest when asked; past
+/// `LISTED`, all added together. Last, how many there are in all.
+fn listed(st: &State) -> (Vec<smooth_platform::stats::Process>, Option<smooth_platform::stats::Process>, usize) {
+    let gs = st.cfg.bar.gauges;
+    let q = st.draft(Field::Processes).trim().to_lowercase();
+    let open = open_exes(st);
+    let mut list: Vec<_> = st.top.iter().filter(|p| !p.exe.is_empty() && !st.held.contains(&p.exe) && (q.is_empty() || found(st, p, &q))).cloned().collect();
+    smooth_platform::stats::sort(&mut list, platform_by(gs.by));
+    if gs.open_first {
+        list.sort_by_key(|p| !open.contains(&p.exe.to_lowercase()));
+    }
+    let all = list.len();
+    let rest = (list.len() > LISTED).then(|| {
+        let mut o = smooth_platform::stats::Process { exe: String::new(), cpu: 0.0, memory: 0, io: 0.0 };
+        list.drain(LISTED..).for_each(|p| o.add(&p));
+        o
+    });
+    (list, rest, all)
+}
+/// The scrolled list of the small task manager.
+fn programs(ui: &mut Ui) {
+    let c = ui.c;
+    let mut a = ui.p.area();
+    for (n, line) in lines(ui.st).into_iter().enumerate() {
+        let r = a.cut_top(line.height());
+        match line {
+            // The name of a group, how many, and a line from them to the edge that keeps it apart from the one above.
+            Line::Group(name, count) => {
+                let mut q = rect(r.x, r.y + if n == 0 { 4.0 } else { 10.0 }, r.w, 20.0);
+                let w = ui.p.measure(name, 12.0, 600).ceil();
+                ui.text(name, q.cut_left(w), 12.0, 600, c.dim);
+                q.cut_left(6.0);
+                let count = count.to_string();
+                let cw = ui.p.measure(&count, 11.5, 600).ceil() + 12.0;
+                let pill = q.cut_left(cw).center(cw, 18.0);
+                ui.p.fill(pill, 9.0, c.track);
+                ui.center(&count, pill, 11.5, 600, c.dim);
+                q.cut_left(10.0);
+                ui.p.fill(rect(q.x, q.cy(), q.w, 1.0), 0.0, c.line);
+            }
+            Line::Program(p, open) => program_row(ui, r, &p, open),
+            Line::Rest(p) => program_row(ui, r, &p, false),
+        }
+    }
+}
+/// The three numbers of a program, each with a bar of how much of the whole computer it takes, right to left.
+fn numbers(ui: &mut Ui, r: &mut Rect, p: &smooth_platform::stats::Process, w: f32) {
+    use smooth_core::config::TopBy;
+    let st = ui.st;
+    let mem = p.memory as f64 / st.stats.mem_total.max(1) as f64;
+    for (k, (v, value)) in [(p.cpu as f64, share(p.cpu)), (mem, bytes(p.memory)), (p.io / DISK_FULL, speed(p.io))].into_iter().enumerate().rev() {
+        let cell = r.cut_right(cell_w(w));
+        r.cut_right(12.0);
+        cell_of(ui, cell, v as f32, &value, [TopBy::Cpu, TopBy::Memory, TopBy::Disk][k] == st.cfg.bar.gauges.by);
+    }
+}
+/// One program in the list. A click holds it on top; the cross, then the red button in place of the numbers, ends it.
+fn program_row(ui: &mut Ui, mut r: Rect, p: &smooth_platform::stats::Process, open: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let others = p.exe.is_empty();
+    let name = match () {
+        _ if !others => st.app_name(&p.exe),
+        _ if st.draft(Field::Processes).trim().is_empty() => tr("All the others").to_string(),
+        _ => tr("The other matches").to_string(),
+    };
+    if !others {
+        let s = ui.spot(r, &name, 10.0, Act::Hold(p.exe.clone()));
+        s.detail = tr("Hold on top").into();
+    }
+    let pic = r.cut_left(24.0);
+    r.cut_left(10.0);
+    if others {
+        ui.p.icon(g::MORE, pic.center(22.0, 22.0), 13.0, c.dim);
+    } else {
+        ui.picture(&IconRef::App(p.exe.clone()), pic.center(22.0, 22.0));
+    }
+    // Under a program with a window, the same mark as under an open app on the bar.
+    if open {
+        ui.p.fill(rect(pic.cx() - 3.0, pic.cy() + 13.0, 6.0, 3.0), 1.5, c.accent);
+    }
+    // Parts of Windows and Smooth itself have no cross.
+    let end = r.cut_right(28.0);
+    let asked = !others && st.ending.as_deref() == Some(p.exe.as_str());
+    if smooth_platform::stats::endable(&p.exe) {
+        let b = end.center(26.0, 26.0);
+        let (col, act, label) = if asked { (c.dim, Act::EndAsk(None), tr("Cancel")) } else { (c.faint, Act::EndAsk(Some(p.exe.clone())), tr("End task")) };
+        ui.p.icon(g::CLOSE, b, 10.0, col);
+        ui.spot(b, label, 13.0, act).detail = name.clone();
+    }
+    if asked {
+        let b = r.cut_right(132.0).center(132.0, 28.0);
+        end_button(ui, b, p, &name);
+        r.cut_right(12.0);
+    } else {
+        numbers(ui, &mut r, p, ui.p.area().w);
+    }
+    ui.text(&name, r, 13.0, 400, if others { c.dim } else { c.text });
+}
+/// The red button that ends a program; a shade deeper, so the white words stand out on dark glass too.
+fn end_button(ui: &mut Ui, b: Rect, p: &smooth_platform::stats::Process, name: &str) {
+    ui.p.fill(b, 14.0, ui.c.bad.mix(smooth_core::color::Color::BLACK, 0.2));
+    ui.center(tr("End task"), b, 12.5, 600, smooth_core::color::Color::WHITE);
+    ui.spot(b, tr("End task"), 14.0, Act::EndExe(p.exe.clone())).detail = name.into();
+}
+/// A program held on top: its name and whether it has a window on the first line, with a button to let it go and
+/// one to end it; its numbers under them, in the columns of the list.
+fn held_card(ui: &mut Ui, card: Rect, p: &smooth_platform::stats::Process) {
+    let (st, c) = (ui.st, ui.c);
+    let name = st.app_name(&p.exe);
+    ui.card(card);
+    ui.p.stroke(card.inset(0.75, 0.75), 15.25, 1.5, c.accent.alpha(0.55));
+    ui.spot(card, &name, 16.0, Act::Hold(p.exe.clone())).detail = tr("Let go").into();
+    // The same columns as the list under it: the card reaches 8 past it on each side.
+    let mut q = rect(card.x + 8.0, card.y + 10.0, card.w - 16.0, card.h - 20.0);
+    let mut top = q.cut_top(28.0);
+    q.cut_top(2.0);
+    let pic = top.cut_left(24.0);
+    ui.picture(&IconRef::App(p.exe.clone()), pic.center(24.0, 24.0));
+    top.cut_left(10.0);
+    if smooth_platform::stats::endable(&p.exe) {
+        let b = top.cut_right(124.0);
+        end_button(ui, b, p, &name);
+        top.cut_right(8.0);
+    }
+    let go = top.cut_right(28.0);
+    ui.p.fill(go, 14.0, c.track);
+    ui.p.icon(g::UNPIN, go, 12.0, c.dim);
+    ui.spot(go, tr("Let go"), 14.0, Act::Hold(p.exe.clone())).detail = name.clone();
+    top.cut_right(8.0);
+    ui.text(&name, top, 14.0, 600, c.text);
+    let mut low = q;
+    low.cut_left(34.0);
+    low.cut_right(28.0);
+    numbers(ui, &mut low, p, card.w - 16.0);
+    let open = open_exes(st).contains(&p.exe.to_lowercase());
+    let (dot, what) = if open { (c.accent, tr("Has a window open")) } else { (c.faint, tr("In the background")) };
+    ui.p.circle(low.x + 3.0, low.cy(), 3.0, dot);
+    low.cut_left(12.0);
+    ui.text(what, low, 12.0, 400, c.dim);
+}
+/// What counts as a disk at full work for one program, bytes a second.
+const DISK_FULL: f64 = 200.0 * 1024.0 * 1024.0;
+/// How long the bar is for a part of the whole computer. A quarter of it already fills half of the bar, so that small
+/// loads can be told apart, and none looks full until it is.
+fn stretch(v: f32) -> f32 {
+    v.clamp(0.0, 1.0).sqrt()
+}
+/// One number of a program, with a bar under it: how much of the whole computer that is.
+fn cell_of(ui: &mut Ui, r: Rect, v: f32, value: &str, by: bool) {
+    let c = ui.c;
+    ui.text(value, rect(r.x, r.cy() - 14.0, r.w, 18.0), 12.0, if by { 600 } else { 400 }, if by { c.text } else { c.dim });
+    let bar = rect(r.x, r.cy() + 7.0, r.w, 4.0);
+    ui.p.fill(bar, 2.0, c.track);
+    if v > 0.0005 {
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * stretch(v)).max(4.0), bar.h), 2.0, load_color(&c, v));
+    }
+}
+/// Which parts the island shows, as switches: each chip as wide as its words, the room left shared out, with a tick
+/// when there is room for it.
+fn chips(ui: &mut Ui, mut f: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let gs = st.cfg.bar.gauges;
+    let label = tr("On the bar");
+    let lw = ui.p.measure(label, 12.0, 400).ceil() + 12.0;
+    ui.text(label, f.cut_left(lw), 12.0, 400, c.dim);
+    let names = smooth_core::config::Gauges::PARTS.map(|p| match p {
+        Island::Cpu => tr("CPU"),
+        Island::Memory => tr("Memory"),
+        Island::Disk => tr("Disks"),
+        _ => tr("Network"),
+    });
+    let words: Vec<f32> = names.iter().map(|n| ui.p.measure(n, 12.0, 600).ceil()).collect();
+    let gaps = 3.0 * 6.0;
+    let ticks = words.iter().sum::<f32>() + 4.0 * (24.0 + 18.0) + gaps <= f.w;
+    let natural: Vec<f32> = words.iter().map(|w| w + 24.0 + if ticks { 18.0 } else { 0.0 }).collect();
+    let extra = ((f.w - gaps - natural.iter().sum::<f32>()) / 4.0).max(0.0);
+    let mut x = f.x;
+    for (k, p) in smooth_core::config::Gauges::PARTS.into_iter().enumerate() {
+        let r = rect(x, f.y, natural[k] + extra, f.h);
+        x = r.right() + 6.0;
+        let on = gs.has(p);
+        ui.p.fill(r, 14.0, if on { c.accent.alpha(0.2) } else { c.track });
+        let mut q = r.center((words[k] + if ticks { 18.0 } else { 0.0 }).min(r.w - 8.0), r.h);
+        if ticks {
+            ui.p.icon(if on { g::CHECK } else { gauge_glyph(st, p) }, q.cut_left(12.0), 10.0, if on { c.accent } else { c.faint });
+            q.cut_left(6.0);
+        }
+        ui.text(names[k], q, 12.0, 600, if on { c.text } else { c.dim });
+        let s = ui.spot(r, super::settings::island_name(p), 14.0, Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.bar.gauges.flip(p))));
+        s.role = Role::Toggle(on);
+    }
+}
+fn gauge_glyph(st: &State, p: Island) -> char {
+    match p {
+        Island::Cpu => g::CPU,
+        Island::Memory => g::MEMORY,
+        Island::Disk => g::DISK,
+        _ => net_glyph(st),
+    }
+}
+/// One part of the computer. The same shape for each: its name on top; at the bottom how much of it is used, big,
+/// with a line of detail under it on the left and a picture of it on the right.
+fn tile(ui: &mut Ui, p: Island, r: Rect) {
+    use smooth_core::config::TopBy;
+    let (st, c) = (ui.st, ui.c);
+    let s = &st.stats;
+    let gs = st.cfg.bar.gauges;
+    ui.card(r);
+    if matches!((p, gs.by), (Island::Cpu, TopBy::Cpu) | (Island::Memory, TopBy::Memory) | (Island::Disk, TopBy::Disk)) {
+        ui.p.stroke(r.inset(0.75, 0.75), 15.25, 1.5, c.accent.alpha(0.6));
+    }
+    let mut q = r.inset(14.0, 14.0);
+    let disk = busiest_disk(st).cloned().unwrap_or_default();
+    let name = match p {
+        Island::Disk if disk.letter.is_ascii_alphabetic() => format!("{} {}:", tr("Disk"), disk.letter),
+        _ => super::settings::island_name(p).to_string(),
+    };
+    let mut head = q.cut_top(16.0);
+    ui.p.icon(gauge_glyph(st, p), head.cut_left(14.0), 11.0, c.dim);
+    head.cut_left(6.0);
+    ui.text(&name, head, 12.0, 500, c.dim);
+    let sub = q.cut_bottom(16.0);
+    q.cut_bottom(2.0);
+    let value = q.cut_bottom(28.0);
+    let block = rect(value.x, value.y, value.w, sub.bottom() - value.y);
+    // The picture: a line of the last minute for what changes, a ring for what fills up.
+    let ring = |ui: &mut Ui, v: f32| {
+        ui.p.ring(block.right() - 21.0, block.cy(), 18.0, 5.0, v, load_color(&c, v), c.track);
+        44.0
+    };
+    let chart = |ui: &mut Ui, part: f32, lines: &[(Vec<f32>, smooth_core::color::Color, bool)]| {
+        let w = (block.w * part).clamp(48.0, 200.0);
+        let box_ = rect(block.right() - w, block.y + 6.0, w, block.h - 8.0);
+        for (h, col, fill) in lines {
+            let mut h = h.clone();
+            while h.len() < 40 {
+                h.insert(0, 0.0);
+            }
+            ui.p.chart(box_, &h[h.len() - 40..], 1.5, *col, *fill);
+        }
+        w
+    };
+    let (big, small, room, act) = match p {
+        Island::Cpu => {
+            let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
+            let room = chart(ui, 0.42, &[(st.cpu.iter().copied().collect(), load_color(&c, s.cpu), true)]);
+            (load(s.cpu), tr("Threads: {}").replace("{}", &threads.to_string()), room, sort_by(TopBy::Cpu))
+        }
+        Island::Memory => {
+            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            (load(v), format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), ring(ui, v), sort_by(TopBy::Memory))
+        }
+        Island::Disk => (load(disk.busy), format!("{} {}", bytes(disk.free), tr("free")), ring(ui, disk.busy), sort_by(TopBy::Disk)),
+        _ => {
+            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+            let down = st.traffic.iter().map(|t| t.0 / peak).collect();
+            let up = st.traffic.iter().map(|t| t.1 / peak).collect();
+            // Speeds are long words: the picture leaves them more room.
+            let room = chart(ui, 0.34, &[(down, c.accent, true), (up, c.good, false)]);
+            (format!("↓ {}", speed(s.down)), format!("↑ {}", speed(s.up)), room, Act::Open(What::Widget(Island::Network)))
+        }
+    };
+    // The number as big as there is room for, so long speeds fit beside the picture.
+    let left = block.w - room - 10.0;
+    let size = (24.0 * left / ui.p.measure(&big, 24.0, 600).max(1.0)).floor().clamp(14.0, 24.0);
+    ui.text(&big, rect(value.x, value.y, left, value.h), size, 600, c.text);
+    ui.text(&small, rect(sub.x, sub.y, left, sub.h), 11.5, 400, c.dim);
+    ui.spot(r, &name, 16.0, act);
+}
+
 fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let c = ui.c;
     let r = a.cut_top(80.0);
@@ -170,15 +753,15 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let ring = q.cut_left(56.0);
     ui.p.ring(ring.cx(), ring.cy(), 24.0, 6.0, v, load_color(&c, v), c.track);
     q.cut_left(16.0);
-    ui.text(&percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
+    ui.text(&load(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
     ui.text(what, rect(q.x, q.cy() + 7.0, q.w, 18.0), 12.5, 400, c.dim);
 }
 
-/// Small loads with a digit after the point, or everything would be 0%.
+/// A program's share, always with its tenth.
 fn share(v: f32) -> String {
     let p = v * 100.0;
-    let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
+    let s = format!("{p:.1}%");
+    if smooth_core::i18n::comma() {
         s.replace('.', ",")
     } else {
         s
@@ -187,16 +770,100 @@ fn share(v: f32) -> String {
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
-    a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    a.cut_top(8.0);
+    for p in st.top.iter().filter(|p| !p.exe.is_empty()).take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
+        r.cut_left(8.0);
         ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
 
+const AIR: f32 = 56.0;
+pub fn air_name(level: usize) -> &'static str {
+    match level {
+        0 => tr("Good air"),
+        1 => tr("Moderate air"),
+        2 => tr("Unhealthy for sensitive people"),
+        3 => tr("Unhealthy air"),
+        4 => tr("Very unhealthy air"),
+        _ => tr("Hazardous air"),
+    }
+}
+/// The way to the map with the stations, at the foot of a panel.
+const MAP: f32 = 34.0;
+fn map_button(ui: &mut Ui, r: Rect) {
+    ui.button(r, Some(g::GLOBE), tr("Map of the air"), Kind::Normal, Act::AirMap);
+}
+const LEVEL_ROW: f32 = 26.0;
+const LEVELS: [&str; 6] = ["0–50", "51–100", "101–150", "151–200", "201–300", "301+"];
+/// How tall the panel of the air is with rows this high for what the numbers mean.
+fn air_height(row: f32) -> f32 {
+    2.0 * pad() + 32.0 + AIR + 8.0 + 24.0 + if row > 0.0 { 6.0 * row + 8.0 } else { 0.0 } + MAP
+}
+/// The air by itself: what it is now, where that is on the scale, and what the scale says.
+fn air_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    title(ui, &mut a, tr("Air quality"), st.air.as_ref().map_or("", |x| x.city.as_str()));
+    let foot = a.cut_bottom(MAP);
+    map_button(ui, foot);
+    let Some(x) = &st.air else {
+        return ui.text(tr("Connect IQAir"), a.cut_top(AIR), 13.0, 400, c.dim);
+    };
+    air(ui, a.cut_top(AIR), x);
+    a.cut_top(8.0);
+    // Six equal parts, though the numbers in them are not: the marker goes by its part and its place in it.
+    let bar = a.cut_top(16.0);
+    let level = x.level().min(5);
+    let parts = rect(bar.x, bar.cy() - 3.0, bar.w, 6.0).columns(6, 3.0);
+    for (n, r) in parts.iter().enumerate() {
+        ui.p.fill(*r, 3.0, air_color(n).alpha(if n == level { 1.0 } else { 0.45 }));
+    }
+    let (from, to) = [(0.0, 50.0), (50.0, 100.0), (100.0, 150.0), (150.0, 200.0), (200.0, 300.0), (300.0, 500.0)][level];
+    let at = parts[level].x + parts[level].w * ((x.aqi as f32 - from) / (to - from)).clamp(0.0, 1.0);
+    ui.p.circle(at, bar.cy(), 7.0, c.text);
+    ui.p.circle(at, bar.cy(), 4.5, air_color(level));
+    a.cut_top(8.0);
+    a.cut_bottom(8.0);
+    let row = a.h / 6.0;
+    if row < 20.0 {
+        return;
+    }
+    for (n, says) in LEVELS.iter().enumerate() {
+        let r = a.cut_top(row);
+        let now = n == level;
+        if now {
+            ui.p.fill(r.inset(0.0, 1.0), 9.0, c.card);
+        }
+        let mut q = r.inset(12.0, 0.0);
+        ui.p.circle(q.x + 5.0, q.cy(), 5.0, air_color(n));
+        q.cut_left(20.0);
+        ui.right(says, q.cut_right(64.0), 12.0, 600, if now { c.text } else { c.dim });
+        ui.text(air_name(n), q, 12.5, if now { 600 } else { 400 }, if now { c.text } else { c.dim });
+    }
+}
+/// How clean the air is: the index, what it means, what there is the most of, and who measured it when.
+fn air(ui: &mut Ui, r: Rect, x: &smooth_core::feeds::Air) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut q = r.inset(12.0, 8.0);
+    let col = air_color(x.level());
+    let badge = q.cut_left(48.0).center(48.0, 32.0);
+    ui.p.fill(badge, 10.0, col);
+    ui.center(&x.aqi.to_string(), badge, 16.0, 600, smooth_core::color::rgb(0x101014));
+    super::bar::gas_mask(ui, q.cut_right(30.0).center(28.0, 28.0), col);
+    q.cut_left(12.0);
+    ui.text(air_name(x.level()), rect(q.x, q.cy() - 19.0, q.w, 20.0), 13.5, 600, c.text);
+    let age = super::home::ago(st, x.at);
+    let sub = ["AQI", x.main, "IQAir", &x.city, &age].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+    ui.text(&sub, rect(q.x, q.cy() + 1.0, q.w, 18.0), 12.0, 400, c.dim);
+}
+/// The height of a day, and of the weather with this many of them.
+const DAY_ROW: f32 = 27.0;
+fn weather_height(st: &State, row: f32, days: usize) -> f32 {
+    2.0 * pad() + 204.0 + if st.air.is_some() { AIR + 8.0 } else { 0.0 } + row * days as f32 + 8.0 + MAP
+}
 fn weather(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(w) = &st.weather else { return };
@@ -209,24 +876,39 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
     let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} km/h", w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
+    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
     }
-    a.cut_top(10.0);
+    let foot = a.cut_bottom(MAP);
+    a.cut_bottom(8.0);
+    map_button(ui, foot);
+    a.cut_top(8.0);
+    if let Some(x) = &st.air {
+        let r = a.cut_top(AIR);
+        air(ui, r, x);
+        ui.spot(r, tr("Air quality"), 14.0, Act::Open(What::Widget(Island::Air)));
+        a.cut_top(8.0);
+    }
     let hours = a.cut_top(92.0);
     ui.card(hours);
-    for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
+    // Every other hour; a wide panel has room for each.
+    let most = (hours.w / 52.0).floor().max(1.0) as usize;
+    let (step, n) = if most >= w.hours.len() { (1, w.hours.len()) } else { (2, most.min(w.hours.len().div_ceil(2))) };
+    for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(n.max(1), 0.0).into_iter().zip(w.hours.iter().step_by(step)) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
         ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, smooth_compose::Align::Center));
         ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
         ui.center(&if *rain >= 10.0 { format!("{rain:.0}%") } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
-    a.cut_top(10.0);
-    let (lo, hi) = w.days.iter().take(5).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
-    for (n, (d, l, h, s)) in w.days.iter().take(5).enumerate() {
-        let mut r = a.cut_top(27.0);
+    a.cut_top(8.0);
+    // As many days as fit, and what is left over spread among them.
+    let days = ((a.h / DAY_ROW + 0.05) as usize).clamp(1, w.days.len().max(1));
+    let each = (a.h / days as f32).clamp(DAY_ROW - 1.0, DAY_ROW * 1.8);
+    let (lo, hi) = w.days.iter().take(days).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
+    for (n, (d, l, h, s)) in w.days.iter().take(days).enumerate() {
+        let mut r = a.cut_top(each);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
         ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
@@ -276,7 +958,7 @@ fn trouble(p: &Plan, now: i64) -> Option<String> {
 }
 fn plan_height(p: &Plan, now: i64) -> f32 {
     let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
-    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + 10.0
+    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + 8.0
 }
 fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
@@ -302,7 +984,7 @@ fn limits(ui: &mut Ui, mut a: Rect) {
 fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let (st, c, now) = (ui.st, ui.c, utc(ui.st));
     ui.card(r);
-    let mut q = r.inset(15.0, 13.0);
+    let mut q = r.inset(16.0, 12.0);
     let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
     h.h = 22.0;
     // The program of that service lends its icon, if it is here.
@@ -312,7 +994,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
         None => letter(ui.p, &c, &p.maker, icon),
     }
-    h.cut_left(9.0);
+    h.cut_left(8.0);
     if now - p.seen > 1800 {
         let old = format!("{} {}", tr("Last seen"), span(now - p.seen));
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
@@ -406,7 +1088,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let today = st.today();
     let day = today.add(st.screen_day);
     let mut h = a.cut_top(34.0);
-    a.cut_top(6.0);
+    a.cut_top(8.0);
     if st.screen_day < 0 {
         ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Next day"), Act::ScreenDay(st.screen_day + 1));
     } else {
@@ -453,7 +1135,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     for (id, s) in top {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(id.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
+        r.cut_left(8.0);
         ui.right(&span(s), r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&id), r, 13.0, 400, c.text);
     }
@@ -534,6 +1216,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::System) {
+        return programs(ui);
+    }
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
@@ -555,7 +1240,7 @@ mod tests {
     use super::*;
 
     fn example() -> State {
-        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
@@ -564,6 +1249,35 @@ mod tests {
         st
     }
 
+    #[test]
+    fn the_small_task_manager_holds_finds_and_puts_open_programs_first() {
+        let mut st = example();
+        let exe = |n: usize| format!(r"C:\Apps\App{n}.exe");
+        // 70 programs, the hungriest first; the last one has a window open.
+        st.top = (0..70).map(|n| smooth_platform::stats::Process { exe: exe(n), cpu: 1.0 - n as f32 / 100.0, memory: 1, io: 0.0 }).collect();
+        st.wins[0].exe = exe(69);
+        let (list, rest, all) = listed(&st);
+        assert_eq!((list.len(), all, list[0].exe.as_str()), (LISTED, 70, exe(69).as_str()));
+        assert_eq!(list[1].exe, exe(0));
+        // Nothing is lost: what does not fit is added up at the end.
+        assert!((list.iter().chain(&rest).map(|p| p.cpu).sum::<f32>() - st.top.iter().map(|p| p.cpu).sum::<f32>()).abs() < 1e-3);
+        // Running ones under a name of their own, then a divider with how many run in the background.
+        let names: Vec<_> = lines(&st).iter().filter_map(|l| if let Line::Group(n, c) = l { Some((*n, *c)) } else { None }).collect();
+        assert_eq!(names, vec![(tr("Running"), 1), (tr("In the background"), 69)]);
+        assert!(matches!(&lines(&st)[1], Line::Program(p, true) if p.exe == exe(69)));
+        st.cfg.bar.gauges.open_first = false;
+        assert_eq!(listed(&st).0[0].exe, exe(0));
+        assert!(!lines(&st).iter().any(|l| matches!(l, Line::Group(..))));
+        // One held is on top and out of the list; held ones that have ended are gone.
+        st.held = vec![exe(5), exe(99)];
+        assert_eq!(held(&st).iter().map(|p| p.exe.clone()).collect::<Vec<_>>(), vec![exe(5)]);
+        assert!(!listed(&st).0.iter().any(|p| p.exe == exe(5)));
+        // Typing finds by the name of the file; what is left of the finds goes together, not everything else.
+        st.drafts.insert(Field::Processes, smooth_core::edit::TextBox::new("app6"));
+        let (list, rest, _) = listed(&st);
+        assert_eq!(list.iter().map(|p| p.exe.clone()).collect::<Vec<_>>(), std::iter::once(6).chain(60..70).map(exe).collect::<Vec<_>>());
+        assert!(rest.is_none());
+    }
     #[test]
     fn shared_executable_does_not_target_another_profile() {
         let mut st = example();

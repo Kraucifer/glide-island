@@ -1,91 +1,214 @@
 //! English is the source language; the key is the English text itself.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
-static POLISH: AtomicBool = AtomicBool::new(false);
+pub const EN: u8 = 0;
+pub const PL: u8 = 1;
+pub const RU: u8 = 2;
 
+/// Every language there is: its code, its own name for itself and its words, in the order of the numbers `lang` gives.
+/// Dates and units of the ones after Russian stand in their files as `date: …`.
+const TONGUES: [(&str, &str, &str); 11] = [
+    ("en", "English", ""),
+    ("pl", "Polski", include_str!("pl.txt")),
+    ("ru", "Русский", include_str!("ru.txt")),
+    ("es", "Español", include_str!("es.txt")),
+    ("de", "Deutsch", include_str!("de.txt")),
+    ("fr", "Français", include_str!("fr.txt")),
+    ("pt", "Português (Brasil)", include_str!("pt.txt")),
+    ("it", "Italiano", include_str!("it.txt")),
+    ("tr", "Türkçe", include_str!("tr.txt")),
+    ("uk", "Українська", include_str!("uk.txt")),
+    ("uz", "O‘zbekcha", include_str!("uz.txt")),
+];
+
+static LANG: AtomicU8 = AtomicU8::new(EN);
+
+pub fn set_lang(l: u8) {
+    LANG.store(if (l as usize) < TONGUES.len() { l } else { EN }, Ordering::Relaxed);
+}
+pub fn lang() -> u8 {
+    LANG.load(Ordering::Relaxed)
+}
+/// The language with this code, if Smooth speaks it.
+pub fn find(code: &str) -> Option<u8> {
+    TONGUES.iter().position(|t| t.0 == code).map(|i| i as u8)
+}
+/// `en`, `ru`, `de`…
+pub fn code() -> &'static str {
+    TONGUES[lang() as usize].0
+}
+/// What the speakers of a language call it.
+pub fn name(l: u8) -> &'static str {
+    TONGUES[l as usize].1
+}
+/// The language of Windows itself, from the number Windows gives it; English for one that Smooth does not speak.
+pub fn of_windows(langid: u16) -> u8 {
+    let code = match langid & 0x3ff {
+        0x15 => "pl",
+        0x19 => "ru",
+        0x0a => "es",
+        0x07 => "de",
+        0x0c => "fr",
+        0x16 => "pt",
+        0x10 => "it",
+        0x1f => "tr",
+        0x22 => "uk",
+        0x43 => "uz",
+        _ => "en",
+    };
+    find(code).unwrap_or(EN)
+}
 pub fn set_polish(on: bool) {
-    POLISH.store(on, Ordering::Relaxed);
+    set_lang(if on { PL } else { EN });
 }
 pub fn polish() -> bool {
-    POLISH.load(Ordering::Relaxed)
+    lang() == PL
+}
+pub fn russian() -> bool {
+    lang() == RU
+}
+/// Whether numbers are written with a decimal comma.
+pub fn comma() -> bool {
+    lang() != EN
 }
 
-fn table() -> &'static HashMap<&'static str, &'static str> {
-    static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    T.get_or_init(|| include_str!("pl.txt").lines().filter_map(|l| l.split_once(" = ")).collect())
+type Table = HashMap<&'static str, &'static str>;
+fn table(l: u8) -> &'static Table {
+    static T: [OnceLock<Table>; TONGUES.len()] = [const { OnceLock::new() }; TONGUES.len()];
+    T[l as usize].get_or_init(|| TONGUES[l as usize].2.lines().filter_map(|l| l.split_once(" = ")).collect())
 }
 
 pub fn tr(en: &'static str) -> &'static str {
-    if polish() {
-        table().get(en).copied().unwrap_or(en)
-    } else {
-        en
+    match lang() {
+        EN => en,
+        l => table(l).get(en).copied().unwrap_or(en),
     }
 }
+/// Whether every translation has this text.
 pub fn known(en: &str) -> bool {
-    table().contains_key(en)
+    (1..TONGUES.len() as u8).all(|l| table(l).contains_key(en))
+}
+/// Part `i` of a `|` list among the dates of a language.
+fn date_part(l: u8, list: &str, i: usize) -> Option<&'static str> {
+    table(l).get(format!("date: {list}").as_str())?.split('|').nth(i)
+}
+
+/// Which of the three Russian forms goes with `n`: `1 файл`, `2 файла`, `5 файлов`.
+fn russian_form(n: u64) -> usize {
+    match (n % 10, n % 100) {
+        (1, t) if t != 11 => 0,
+        (2..=4, t) if !(12..=14).contains(&t) => 1,
+        _ => 2,
+    }
+}
+/// A counted word, kept in the file of the language as `plural: <English plural> = one|many`, or `one|few|many`
+/// for the languages that count like Russian.
+fn counted(l: u8, n: u64, many: &str) -> Option<&'static str> {
+    let v: Vec<&'static str> = table(l).get(format!("plural: {many}").as_str())?.split('|').collect();
+    let one = n == 1 || n == 0 && matches!(TONGUES[l as usize].0, "fr" | "pt");
+    v.get(if v.len() == 3 { russian_form(n) } else { usize::from(!one) }).copied()
 }
 
 /// `n` of something, with Polish plural forms: `plural(5, "app", "apps", ["aplikacja", "aplikacje", "aplikacji"])`.
+/// The forms of the other languages are looked up by the English plural.
 pub fn plural(n: u64, one: &str, many: &str, pl: [&str; 3]) -> String {
-    let word = if polish() {
-        match (n, n % 10, n % 100) {
+    let english = if n == 1 { one } else { many };
+    let word = match lang() {
+        PL => match (n, n % 10, n % 100) {
             (1, ..) => pl[0],
             (_, 2..=4, t) if !(12..=14).contains(&t) => pl[1],
             _ => pl[2],
-        }
-    } else if n == 1 {
-        one
-    } else {
-        many
+        },
+        EN => english,
+        l => counted(l, n, many).unwrap_or(english),
     };
     format!("{n} {word}")
+}
+
+/// A short unit after a number: `d`, `h`, `m`, `s` or `min`.
+pub fn unit(en: &'static str) -> &'static str {
+    let l = lang();
+    if l > RU {
+        let i = ["d", "h", "m", "s", "min"].iter().position(|u| *u == en);
+        return i.and_then(|i| date_part(l, "units", i)).unwrap_or(en);
+    }
+    if l != RU {
+        return en;
+    }
+    match en {
+        "d" => "д",
+        "h" => "ч",
+        "m" => "м",
+        "s" => "с",
+        "min" => "мин",
+        _ => en,
+    }
 }
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const MONTHS_PL: [&str; 12] = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
 const MONTHS_PL_NOM: [&str; 12] = ["Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień"];
+const MONTHS_RU: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const MONTHS_RU_NOM: [&str; 12] = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const DAYS_PL: [&str; 7] = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
 const SHORT_PL: [&str; 7] = ["pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedz."];
+const DAYS_RU: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+const SHORT_RU: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 
 pub fn weekday(w: usize) -> &'static str {
-    if polish() {
-        DAYS_PL[w % 7]
-    } else {
-        DAYS[w % 7]
+    match lang() {
+        PL => DAYS_PL[w % 7],
+        RU => DAYS_RU[w % 7],
+        l => date_part(l, "days", w % 7).unwrap_or(DAYS[w % 7]),
     }
 }
 pub fn weekday_short(w: usize) -> &'static str {
-    if polish() {
-        SHORT_PL[w % 7]
-    } else {
-        &DAYS[w % 7][..3]
+    match lang() {
+        PL => SHORT_PL[w % 7],
+        RU => SHORT_RU[w % 7],
+        l => date_part(l, "short days", w % 7).unwrap_or(&DAYS[w % 7][..3]),
     }
 }
 pub fn month(m: u8) -> &'static str {
     let i = (m.max(1) as usize - 1) % 12;
-    if polish() {
-        MONTHS_PL_NOM[i]
-    } else {
-        MONTHS[i]
+    match lang() {
+        PL => MONTHS_PL_NOM[i],
+        RU => MONTHS_RU_NOM[i],
+        l => date_part(l, "months", i).unwrap_or(MONTHS[i]),
     }
 }
-/// Polish names of days are written small, but not at the beginning of a line.
+/// Many languages have names of days that are written small, but not at the beginning of a line.
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
-/// `Thursday, December 24` / `czwartek, 24 grudnia`.
-pub fn long_date(d: crate::date::Date) -> String {
-    let i = (d.m.max(1) as usize - 1) % 12;
-    if polish() {
-        format!("{}, {} {}", weekday(d.weekday()), d.d, MONTHS_PL[i])
-    } else {
-        format!("{}, {} {}", weekday(d.weekday()), MONTHS[i], d.d)
+/// How a language puts a date: `{w}` the day of the week, `{d}` the day, `{m}` the month.
+fn date_form() -> &'static str {
+    match lang() {
+        EN => "{w}, {m} {d}",
+        PL | RU => "{w}, {d} {m}",
+        l => table(l).get("date: long").copied().unwrap_or("{w}, {d} {m}"),
     }
+}
+fn fill(form: &str, d: crate::date::Date) -> String {
+    let i = (d.m.max(1) as usize - 1) % 12;
+    let month = match lang() {
+        PL => MONTHS_PL[i],
+        RU => MONTHS_RU[i],
+        l => date_part(l, "months of", i).unwrap_or(MONTHS[i]),
+    };
+    form.replace("{w}", weekday(d.weekday())).replace("{d}", &d.d.to_string()).replace("{m}", month)
+}
+/// `Thursday, December 24` / `czwartek, 24 grudnia` / `четверг, 24 декабря` / `24 Aralık Perşembe`.
+pub fn long_date(d: crate::date::Date) -> String {
+    fill(date_form(), d)
+}
+/// The same without the day of the week: `December 24`.
+pub fn day_month(d: crate::date::Date) -> String {
+    fill(date_form().replace("{w}", "").trim_matches([',', ' ']), d)
 }
 
 #[cfg(test)]
@@ -102,5 +225,40 @@ mod tests {
         assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "czwartek, 24 grudnia");
         set_polish(false);
         assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "Thursday, December 24");
+    }
+    // Without switching the language, which other tests running at the same time rely on.
+    #[test]
+    fn every_language_is_whole() {
+        assert_eq!([1, 2, 5, 11, 12, 21, 22, 25, 101, 111].map(russian_form), [0, 1, 2, 2, 2, 0, 1, 2, 0, 2]);
+        assert_eq!([1, 2, 5].map(|n| counted(RU, n, "windows")), ["окно", "окна", "окон"].map(Some));
+        let l = |c| find(c).unwrap();
+        assert_eq!([1, 3, 11].map(|n| counted(l("uk"), n, "days")), ["день", "дні", "днів"].map(Some));
+        assert_eq!([0, 1, 2].map(|n| counted(l("fr"), n, "days")), ["jour", "jour", "jours"].map(Some));
+        assert_eq!([0, 1, 2].map(|n| counted(l("de"), n, "days")), ["Tage", "Tag", "Tage"].map(Some));
+        let missing: Vec<_> = table(PL).keys().filter(|k| !table(RU).contains_key(*k)).collect();
+        assert!(missing.is_empty(), "not in ru.txt: {missing:?}");
+        let counted_words: Vec<_> = table(RU).keys().filter(|k| k.starts_with("plural: ")).collect();
+        for l in RU..TONGUES.len() as u8 {
+            let (code, t) = (TONGUES[l as usize].0, table(l));
+            let forms = if matches!(code, "ru" | "uk") { 3 } else { 2 };
+            for k in &counted_words {
+                assert_eq!(t.get(*k).map(|v| v.split('|').count()), Some(forms), "{code}: {k}");
+            }
+            // What is filled in later must have its place, and nothing may be empty.
+            for (k, v) in t.iter().filter(|(k, _)| !k.starts_with("date: ")) {
+                assert!(!v.trim().is_empty() && k.matches("{}").count() == v.matches("{}").count(), "{code}: {k} = {v}");
+            }
+            if l > RU {
+                for (list, n) in [("months", 12), ("months of", 12), ("days", 7), ("short days", 7), ("units", 5)] {
+                    assert_eq!(t.get(format!("date: {list}").as_str()).map(|v| v.split('|').count()), Some(n), "{code}: {list}");
+                }
+                assert!(["{w}", "{d}", "{m}"].iter().all(|p| t["date: long"].contains(p)), "{code}");
+            }
+        }
+    }
+    #[test]
+    fn the_language_of_windows() {
+        let of = |id| TONGUES[of_windows(id) as usize].0;
+        assert_eq!([0x0419, 0x0409, 0x0416, 0x0816, 0x0c0a, 0x0443, 0x0422, 0x0411].map(of), ["ru", "en", "pt", "pt", "es", "uz", "uk", "en"]);
     }
 }

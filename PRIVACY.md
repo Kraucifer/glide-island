@@ -1,4 +1,4 @@
-# Конфиденциальность
+# Glide Island: конфиденциальность
 
 **Коротко: я, автор мода, не получаю о вас никаких данных и они мне не нужны.**
 В моде нет телеметрии, аналитики и аккаунтов, у него нет своих серверов. Я делаю его просто потому, что мне так хочется.
@@ -49,7 +49,7 @@
 
 ---
 
-# Privacy (English)
+# Glide Island: privacy (English)
 
 **In short: I, the author of this mod, receive no data about you, and I do not want any.**
 The mod has no telemetry, no analytics and no accounts, and it has no servers of its own. I make it simply because I want to.

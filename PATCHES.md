@@ -1,6 +1,6 @@
-# Что изменено в моде
+# Glide Island: что изменено
 
-Это любительская модификация [Smooth](https://github.com/fursonek/smooth), автор которого [fursonek](https://github.com/fursonek).
+Glide Island — любительская модификация [Smooth](https://github.com/fursonek/smooth), автор которого [fursonek](https://github.com/fursonek).
 Мод основан на версии 0.5.0, коммит оригинала `54532c4`. Все изменения сделаны в декабре 2026 года (Kraucifer).
 Какие именно файлы изменены, видно в истории git: первый коммит мода лежит поверх истории оригинала.
 

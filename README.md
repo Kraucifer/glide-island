@@ -1,11 +1,11 @@
 > [!NOTE]
-> **Это любительская модификация Smooth.** Оригинальная программа называется [Smooth](https://github.com/fursonek/smooth),
+> **Glide Island — любительская модификация Smooth.** Оригинальная программа называется [Smooth](https://github.com/fursonek/smooth),
 > её автор [fursonek](https://github.com/fursonek). Огромное спасибо автору: вся основа программы сделана им.
 > Я делаю мод для себя, потому что мне это интересно. Он бесплатный, и я не собираю никаких данных.
 > Что изменено: [PATCHES.md](PATCHES.md). Конфиденциальность: [PRIVACY.md](PRIVACY.md). Лицензия та же, GNU GPL v3.
 > Ниже идёт README оригинала.
 >
-> **This is an amateur modification of Smooth** by [fursonek](https://github.com/fursonek) ([original repository](https://github.com/fursonek/smooth)).
+> **Glide Island is an amateur modification of Smooth** by [fursonek](https://github.com/fursonek) ([original repository](https://github.com/fursonek/smooth)).
 > The program is the author's work, and all thanks go to them. The mod is made out of personal interest. It is free and collects no data.
 > Changes: [PATCHES.md](PATCHES.md) (in Russian). Privacy: [PRIVACY.md](PRIVACY.md). Licence: GNU GPL v3, as the original.
 > The original README follows.

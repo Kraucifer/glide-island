@@ -1137,7 +1137,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         inputs: vec![dev("m", "Microphone", false), dev("v", "Voicemeeter Out B1", false)],
         mic_muted: false,
     };
-    st.layout = Some(os::keyboard::Layout { hkl: 0x0419_0419, code: "rus".into(), short: "ru".into(), country: "RU".into(), name: "Русский".into(), count: 2 });
+    let (hkl, code, short, country, name) = if smooth_core::i18n::russian() { (0x0419_0419, "rus", "ru", "RU", "Русский") } else { (0x0409_0409, "eng", "en", "US", "English") };
+    st.layout = Some(os::keyboard::Layout { hkl, code: code.into(), short: short.into(), country: country.into(), name: name.into(), count: 2 });
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
     st.net = os::net::Net {

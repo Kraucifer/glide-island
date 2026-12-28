@@ -22,3 +22,12 @@ for marks in "" 1 12 123 1234 12345 123456 1234568; do
     "$app" --check-snip "$to/snip$i.png" "$to/desk.png" "file-$marks,big" "$lang"
     i=$((i + 1))
 done
+# Then words are chosen in it: the line lights up, and one word after another is taken.
+if [ "$lang" = ru ]; then set -- Бесплатная отмена до пятницы; else set -- Free cancellation until Friday; fi
+first=$1
+"$app" --check-snip "$to/pick0.png" "$to/desk.png" "file-1234568,pick-over,words-$first,big" "$lang"
+i=1
+for w in "$@"; do
+    "$app" --check-snip "$to/pick$i.png" "$to/desk.png" "file-1234568,pick,words-$first-$w,big" "$lang"
+    i=$((i + 1))
+done

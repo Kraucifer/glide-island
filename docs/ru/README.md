@@ -7,7 +7,7 @@
 > **Glide Island — неофициальная модификация программы [Smooth](https://github.com/fursonek/smooth), автор которой [fursonek](https://github.com/fursonek).**
 > Стекло, анимации, работа с Windows и архитектура сделаны автором оригинала. Огромное спасибо!
 > Модификацию делает [Kraucifer](https://github.com/Kraucifer). Она бесплатная, ничего не собирает и сохраняет лицензию оригинала, GNU GPL v3.
-> Что изменено: [PATCHES.md](PATCHES.md). Конфиденциальность: [PRIVACY.md](PRIVACY.md).
+> Сравнение с оригиналом: [COMPARISON.md](COMPARISON.md). Все изменения: [PATCHES.md](PATCHES.md). Конфиденциальность: [PRIVACY.md](PRIVACY.md).
 
 Glide Island заменяет панель задач, меню «Пуск», Alt+Tab, быстрые настройки и «Ножницы». Это одна программа на Rust, которую рисует тот же
 композитор, что и саму Windows. Интерфейс работает без браузерного движка, фоновых служб и аккаунта.

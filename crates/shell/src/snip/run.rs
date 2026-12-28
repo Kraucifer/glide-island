@@ -791,7 +791,11 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                     // Text chosen with the mouse, without the button.
                     s.act(Do::Tool(Tool::Move));
                     let r = |i: usize| s.page().to_page(words[i].at).center_point();
-                    let (a, b, over) = (r(words.len() / 3), r(words.len() / 2), r(1));
+                    // `words-Paid-Sent`: from the one to the other, for the film.
+                    let find = |n: usize| how.split("words-").nth(1).and_then(|h| h.split(',').next()?.split('-').nth(n)).and_then(|t| words.iter().position(|w| w.text == t));
+                    let (a, b) = (find(0).unwrap_or(words.len() / 3), find(1).unwrap_or(words.len() / 2));
+                    let (a, b, over) = (r(a), r(b), r(find(0).unwrap_or(1)));
+                    println!("{a:?} {b:?}");
                     s.words = Some(words);
                     if how.contains("over") {
                         s.moved(0, over, false);

@@ -1,13 +1,13 @@
 <p align="center"><img src="docs/media/glide-island.webp" width="100%" alt="Glide Island: the bar, its island, the panels in four colours, the task manager, the magnifier, screenshots and cleaning"></p>
 <h1 align="center">Glide Island</h1>
 <p align="center">A living bar for Windows 11: glass islands, one that changes with what is going on, and the everyday tools behind them.</p>
-<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/media/tour-en.mp4">The whole tour, 70 seconds</a></p>
+<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/media/tour-en.mp4">The whole tour, 73 seconds</a></p>
 
 > [!NOTE]
 > **Glide Island is an unofficial modification of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek).**
 > The glass, the motion, the work with Windows and the architecture are the original author's, and all thanks go there.
 > The modification is made by [Kraucifer](https://github.com/Kraucifer). It is free, it collects nothing, and it keeps the licence of the original, GNU GPL v3.
-> What is different: [PATCHES.md](PATCHES.md). Privacy: [PRIVACY.md](PRIVACY.md).
+> Compared with the original: [COMPARISON.md](COMPARISON.md). Every change: [PATCHES.md](PATCHES.md). Privacy: [PRIVACY.md](PRIVACY.md).
 
 Glide Island takes the place of the taskbar, the Start menu, Alt+Tab, the quick settings and the snipping tool. It is one native program in
 Rust, drawn by the compositor Windows itself uses. No browser engine in the interface, no service in the background, no account.

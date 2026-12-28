@@ -292,10 +292,10 @@ const SCENES = [
         });
         words(t, .15, 2.2, say('Shake the mouse: a magnifier opens', 'Встряхните мышь: откроется лупа'), say('Or a large pointer, as on a Mac', 'Или большой указатель, как на Mac'));
     }],
-    ['snip', 10.2, t => {
+    ['snip', 13.2, t => {
         const inner = [DOC[0], DOC[1] + 34, DOC[2], DOC[3] - 34], sel = [inner[0] + 40, inner[1] + 14, inner[2] - 80, inner[3] - 30];
         const q = smooth((t - 1.7) / 1.1), step = [3.6, 4.3, 5.0, 5.7, 6.4, 7.1, 7.8].filter(s => t >= s).length, shot = spring(t - 3.0, .6, .08);
-        world(t, [[0, ...WIDE], [3.3, ...WIDE], [4.2, 800, 380, 1.35], [6.4, 800, 380, 1.35], [7.6, 800, 610, 1.5], [9.0, 800, 610, 1.5], [10.1, ...WIDE]], 'violet', c => {
+        world(t, [[0, ...WIDE], [3.3, ...WIDE], [4.2, 800, 380, 1.35], [6.4, 800, 380, 1.35], [7.6, 800, 610, 1.5], [8.5, 800, 610, 1.5], [9.3, 650, 640, 1.85], [12.0, 650, 640, 1.85], [13.1, ...WIDE]], 'violet', c => {
             bar(c, 'violet', t); if (t < 3.5) windowed(c, DOC, spring(t - .1, .5, .05), (c, a, b, w) => page(c, a, b, w));
             const r = [sel[0], sel[1], sel[2] * q, sel[3] * q];
             if (t > 1.3 && t < 3.0) {
@@ -303,15 +303,17 @@ const SCENES = [
                 if (q > 0) { c.strokeStyle = '#fff'; c.lineWidth = 2; round(c, r, 6); c.stroke(); } c.restore();
             }
             if (shot > .01) {
-                const im = pics.snip[step], h = 700, w = h * im.width / im.height, a = 1 - smooth((t - 9.6) / .35), z = mix(.86, 1, shot);
+                const chosen = [9.1, 9.6, 9.85, 10.1, 10.3].filter(s => t >= s).length, im = chosen ? pics.pick[chosen - 1] : pics.snip[step], h = 700, w = h * im.width / im.height, a = 1 - smooth((t - 12.6) / .35), z = mix(.86, 1, shot);
                 c.save(); c.globalAlpha = clamp(shot * 1.6) * a; c.translate(800, 445); c.scale(z, z); const k = c.getTransform().a;
                 c.save(); c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 60 * k; c.shadowOffsetY = 20 * k; c.fillStyle = '#15161a'; round(c, [-w / 2, -h / 2, w, h], 12); c.fill(); c.restore();
                 round(c, [-w / 2, -h / 2, w, h], 12); c.clip(); c.drawImage(im, -w / 2, -h / 2, w, h); c.restore();
             }
             const f = 1 - clamp((t - 3.0) / .35); if (t > 3.0 && f > 0) { c.fillStyle = `rgba(255,255,255,${.5 * f})`; c.fillRect(0, 0, W, H); }
             pointer(c, t, [[.9, 980, 700], [1.7, sel[0], sel[1], 1], [2.8, sel[0] + sel[2], sel[1] + sel[3], 1], [3.6, 940, 420]]);
+            // Words are chosen right in the picture, and copied.
+            pointer(c, t, [[8.4, 700, 660], [9.4, 414, 561, 1], [9.95, 500, 561], [10.5, 588, 562], [11.3, 801, 762, 1], [12.3, 830, 700]]);
         });
-        words(t, .15, 1.6, say('Screenshots with an editor', 'Скриншотер с редактором'), say('Arrows, numbers, blur, text recognition, search by picture', 'Стрелки, номера, размытие, распознавание текста, поиск по картинке'));
+        words(t, .15, 1.6, say('Screenshots with an editor', 'Скриншотер с редактором'), say('Arrows, numbers, blur, search by picture, and text you can select', 'Стрелки, номера, размытие, поиск по картинке и текст, который можно выделить'));
     }],
     ['clean', 6.0, t => {
         const [x, y] = [348, BAR - 14 - 680];
@@ -352,6 +354,7 @@ async function ready() {
     if (Q.has('page')) return;
     await Promise.all(['violet', 'coral', 'mint', 'light'].map(set));
     pics.snip = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(i => load(`layers/snip${i}.png`)));
+    pics.pick = await Promise.all([0, 1, 2, 3, 4].map(i => load(`layers/pick${i}.png`)));
 }
 const shot = async (t, type = 'image/jpeg', q = .93) => { draw(t); return cv.toDataURL(type, q).split(',')[1]; };
 /** The page as the desktop the screenshot is taken of. */

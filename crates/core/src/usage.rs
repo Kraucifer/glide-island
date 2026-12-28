@@ -174,10 +174,67 @@ pub fn claude_cache(json: &str) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+/// Claude Code was told that a limit is used up: when, until when, and how long that window is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub at: i64,
+    pub until: i64,
+    pub length: i64,
+}
+/// The last such message in a conversation of Claude Code (one JSON object per line). Its cache of the limits may be
+/// far behind by then.
+pub fn claude_stop(jsonl: &str) -> Option<Stop> {
+    jsonl.lines().rev().filter(|l| l.contains("\"quotaLimits\"")).find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let q = v.get("quotaLimits")?;
+        if q.get("status")?.as_str()? != "rejected" {
+            return None;
+        }
+        let length = match q.get("rateLimitType")?.as_str()? {
+            "five_hour" => 5 * 3600,
+            "seven_day" => 7 * DAY,
+            _ => return None,
+        };
+        Some(Stop { at: v.get("timestamp").and_then(moment)?, until: secs(num(q, &["resetsAt"])?), length })
+    })
+}
+/// Numbers read before that moment are out of date: nothing is left of that window.
+pub fn stopped(p: &mut Plan, s: Stop) {
+    if s.at < p.seen {
+        return;
+    }
+    if let Some(w) = p.windows.iter_mut().find(|w| w.length == s.length && w.label.is_empty() && w.resets_at <= s.until + 120) {
+        (w.used, w.resets_at, p.seen) = (100.0, s.until, s.at);
+    }
+}
+/// One account as several files tell of it. A conversation that was copied or stood still repeats old numbers, but
+/// within one window use only grows: of each the latest window counts, and the most that was seen of it.
+pub fn furthest(all: Vec<Plan>) -> Option<Plan> {
+    let mut out = all.iter().max_by_key(|p| p.seen)?.clone();
+    for w in &mut out.windows {
+        let (length, label) = (w.length, w.label.clone());
+        for o in all.iter().flat_map(|p| &p.windows).filter(|o| o.length == length && o.label == label) {
+            if o.resets_at > w.resets_at + 120 {
+                *w = o.clone();
+            } else if (o.resets_at - w.resets_at).abs() <= 120 {
+                w.used = w.used.max(o.used);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// The last limits recorded in a Codex session file (one JSON object per line).
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
-    jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
+    // The answer that was refused comes without numbers.
+    let mut out = false;
+    jsonl.lines().rev().filter(|l| l.contains("rate_limits") || l.contains("usage_limit_exceeded")).find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
+        if v.pointer("/payload/error/codex_error_info").or_else(|| v.pointer("/payload/codex_error_info")).and_then(Value::as_str) == Some("usage_limit_exceeded") {
+            out = true;
+            return None;
+        }
+        let seen = v.get("timestamp").and_then(moment).unwrap_or(seen);
         let limits = v.pointer("/payload/rate_limits").or_else(|| v.get("rate_limits"))?;
         let mut windows = vec![];
         for k in ["primary", "secondary"] {
@@ -185,6 +242,9 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t)))?;
             windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long });
+        }
+        if let Some(w) = windows.iter_mut().max_by(|a, b| a.used.total_cmp(&b.used)).filter(|_| out) {
+            w.used = 100.0;
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
     })
@@ -296,6 +356,37 @@ mod tests {
         let p = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join(".claude.json");
         let p = claude_cache(&std::fs::read_to_string(p).unwrap()).unwrap();
         println!("seen {} windows {:?}", p.seen, p.windows);
+    }
+    #[test]
+    fn a_limit_that_was_hit_shows_at_once() {
+        let line = |at: &str, used: f32| {
+            format!("{{\"timestamp\":\"1970-01-01T00:{at}Z\",\"payload\":{{\"rate_limits\":{{\"primary\":{{\"used_percent\":{used},\"window_minutes\":300,\"resets_at\":9000}}}}}}}}\n")
+        };
+        let none = r#"{"timestamp":"1970-01-01T00:20:01Z","payload":{"rate_limits":{"limit_id":"premium","primary":null,"secondary":null}}}"#;
+        let refused = r#"{"timestamp":"1970-01-01T00:20:01Z","payload":{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}}}"#;
+        let hit = codex(&format!("{}{none}\n{refused}\n", line("20:00", 99.0)), 0).unwrap();
+        assert_eq!((hit.windows[0].used, hit.seen), (100.0, 1200));
+        // An answer after that has numbers of its own again.
+        assert_eq!(codex(&format!("{refused}\n{}", line("30:00", 3.0)), 0).unwrap().windows[0].used, 3.0);
+        // A copy of an old conversation, written later.
+        let copy = codex(&line("40:00", 60.0), 0).unwrap();
+        assert_eq!(furthest(vec![hit.clone(), copy]).unwrap().windows[0].used, 100.0);
+        let mut next = hit.clone();
+        (next.windows[0].used, next.windows[0].resets_at) = (2.0, 27000);
+        assert_eq!(furthest(vec![next, hit]).unwrap().windows[0].used, 2.0, "a new window starts over");
+    }
+    #[test]
+    fn claude_says_when_it_is_over() {
+        let l = r#"{"type":"assistant","error":"rate_limit","quotaLimits":{"status":"rejected","resetsAt":20000,"rateLimitType":"five_hour"},"timestamp":"1970-01-01T01:00:00.500Z"}"#;
+        let s = claude_stop(&format!("{l}\n{{\"x\":1}}\nbroken \"quotaLimits\"")).unwrap();
+        assert_eq!(s, Stop { at: 3600, until: 20000, length: 18000 });
+        let was = Plan { windows: vec![win(60.0, 19990, 18000), win(20.0, 90000, 7 * DAY)], seen: 3000, ..Default::default() };
+        let mut p = was.clone();
+        stopped(&mut p, s);
+        assert_eq!((p.windows[0].used, p.windows[1].used, p.seen), (100.0, 20.0, 3600));
+        let mut p = Plan { seen: 4000, ..was };
+        stopped(&mut p, s);
+        assert_eq!(p.windows[0].used, 60.0, "newer numbers stay");
     }
     #[test]
     fn reads_the_last_codex_line() {

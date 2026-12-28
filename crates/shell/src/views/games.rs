@@ -331,7 +331,7 @@ fn plate(ui: &Ui, mut r: Rect, title: &str, part: &[Item], sizes: bool) {
     r.cut_top(2.0);
     r.cut_bottom(10.0);
     ui.p.fill(r, 9.0, c.card);
-    let mut r = r.inset(12.0, 0.0);
+    let mut r = r.inset(super::clear(12.0, 9.0, r.h), 0.0);
     let sum = part.iter().map(|i| i.size).sum::<u64>();
     let said = if sizes && sum > 0 { format!("{} · {}", part.len(), bytes(sum)) } else { part.len().to_string() };
     ui.right(&said, r.cut_right(ui.p.measure(&said, 12.0, 400).ceil() + 2.0), 12.0, 400, c.faint);
@@ -350,7 +350,7 @@ pub fn draw(ui: &mut Ui) {
         let list = st.cfg.library.view == GameView::List;
         let (glyph, label, to) = if list { (g::TILES, tr("Show as covers"), GameView::Covers) } else { (g::LIST, tr("Show as a list"), GameView::List) };
         for (glyph, label, act) in [
-            (g::SETTINGS, tr("Game settings"), Act::SettingsAt(Page::Bar, tr("Games"))),
+            (g::SETTINGS, tr("Game settings"), Act::Open(What::Settings(Page::Games))),
             (g::SLIDERS, tr("Sorting and layout"), Act::Open(What::Menu(Menu::Games))),
             (glyph, label, Act::Set(std::rc::Rc::new(move |c: &mut Config| c.library.view = to))),
             (g::ADD, tr("Add a game…"), Act::GameAdd),
@@ -405,7 +405,7 @@ fn apart(ui: &mut Ui, s: Rect) {
     grip.glow = None;
     grip.tip = Some(tr("Drag to the other side").into());
     ui.icon_button(button, glyph, label, Act::Set(std::rc::Rc::new(move |c: &mut Config| c.library.shelf_view = to))).tip = Some(label.into());
-    top.cut_left(IN);
+    top.cut_left(super::clear(IN, 14.0, s.h));
     ui.p.icon(g::GRIP, top.cut_left(14.0), 12.0, c.faint);
     top.cut_left(6.0);
     ui.text(tr("Pinned"), top, 13.0, 600, c.dim);
@@ -465,11 +465,15 @@ fn nothing(ui: &mut Ui, a: Rect, part: Part) {
             ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::GAMEPAD, tr("Nothing added yet"), tr("Games from other stores, or any program"));
             ui.button(rect(a.cx() - 85.0, a.cy() + 26.0, 170.0, 32.0), None, tr("Add a game…"), Kind::Normal, Act::GameAdd);
         }
-        _ if shelf(st) && shown(st, Part::Pinned).iter().any(|i| match part {
-            Part::Stores => i.from.is_some(),
-            Part::Of(l) => i.from == Some(l),
-            _ => true,
-        }) => ui.empty(a, g::PIN, tr("Everything here is pinned"), ""),
+        _ if shelf(st)
+            && shown(st, Part::Pinned).iter().any(|i| match part {
+                Part::Stores => i.from.is_some(),
+                Part::Of(l) => i.from == Some(l),
+                _ => true,
+            }) =>
+        {
+            ui.empty(a, g::PIN, tr("Everything here is pinned"), "")
+        }
         _ if st.games.is_none() => ui.empty(a, g::GAMEPAD, tr("Looking…"), ""),
         _ => ui.empty(a, g::GAMEPAD, tr("No games yet"), tr("Games installed through this launcher show up here")),
     }
@@ -517,7 +521,7 @@ pub fn draw_every(ui: &mut Ui) {
     let mut a = ui.p.area().inset(pad(), pad());
     let mut top = a.cut_top(32.0);
     a.cut_top(8.0);
-    for (glyph, label, act) in [(g::SETTINGS, tr("Game settings"), Act::SettingsAt(Page::Bar, tr("Games"))), (g::SEARCH, tr("Search games"), Act::Open(What::Widget(Island::Games)))] {
+    for (glyph, label, act) in [(g::SETTINGS, tr("Game settings"), Act::Open(What::Settings(Page::Games))), (g::SEARCH, tr("Search games"), Act::Open(What::Widget(Island::Games)))] {
         ui.icon_button(top.cut_right(34.0).center(32.0, 32.0), glyph, label, act).tip = Some(label.into());
     }
     ui.text(tr("All games"), top, 16.0, 600, c.text);
@@ -567,7 +571,11 @@ fn hours(minutes: u64) -> String {
 
 /// The size on disk; nothing when it is not known.
 fn weight(i: &Item) -> String {
-    if i.size > 0 { bytes(i.size) } else { String::new() }
+    if i.size > 0 {
+        bytes(i.size)
+    } else {
+        String::new()
+    }
 }
 
 /// Its place answers the pointer; says what cannot be seen from the picture alone.
@@ -609,12 +617,22 @@ fn whereabouts(place: &str) -> String {
 }
 /// The lines under the name: hours, size, and what is still to be downloaded. What is not known is left out.
 fn facts(i: &Item) -> Vec<(char, String)> {
-    let state = if !i.ready { tr("not downloaded yet") } else if i.update { tr("has an update") } else { "" };
+    let state = if !i.ready {
+        tr("not downloaded yet")
+    } else if i.update {
+        tr("has an update")
+    } else {
+        ""
+    };
     let all = [(g::CLOCK, hours(i.minutes)), (g::DISK, weight(i)), (g::DOWNLOAD, state.to_string())];
     all.into_iter().filter(|l| !l.1.is_empty()).collect()
 }
 fn path_height(sh: &smooth_compose::painter::Shared, i: &Item) -> f32 {
-    if i.place.is_empty() { 0.0 } else { sh.measure(&whereabouts(&i.place), 11.5, 400, Some(TIP_TEXT - TIP_SIGN)).1.ceil() + 4.0 }
+    if i.place.is_empty() {
+        0.0
+    } else {
+        sh.measure(&whereabouts(&i.place), 11.5, 400, Some(TIP_TEXT - TIP_SIGN)).1.ceil() + 4.0
+    }
 }
 pub fn tip_size(sh: &smooth_compose::painter::Shared, i: &Item) -> (f32, f32) {
     let text = 24.0 + facts(i).len() as f32 * TIP_LINE + path_height(sh, i);
@@ -642,6 +660,12 @@ pub fn draw_tip(ui: &mut Ui, i: &Item) {
     }
 }
 fn picture(ui: &Ui, i: &Item, q: Rect, radius: f32) {
+    use smooth_compose::painter::{round, with_round};
+    // As a pill a small cover would lose its corners, and with them what tells it from others.
+    let k = if q.w < 40.0 { round().min(1.4) } else { round() };
+    with_round(k, || pictured(ui, i, q, radius));
+}
+fn pictured(ui: &Ui, i: &Item, q: Rect, radius: f32) {
     let faint = if i.ready && !i.hidden { 1.0 } else { 0.35 };
     ui.p.fill(q, radius, ui.c.card);
     match i.cover.as_ref().and_then(|k| ui.st.icon(k)) {
@@ -681,23 +705,36 @@ fn cover(ui: &mut Ui, i: &Item, r: Rect, (left, wide): (f32, f32), sizes: bool) 
     // It grows into the gaps around it, down more than up: above the first row there is no room.
     // Those at the sides grow inwards, where they are not cut off.
     let (from, to) = (r.x - left, r.right() - left);
-    let near = rect(q.x - if from < 1.0 { 0.0 } else if to > wide - 1.0 { 8.0 * t } else { 4.0 * t }, q.y, q.w + 8.0 * t, q.h + 6.0 * t);
+    let near = rect(
+        q.x - if from < 1.0 {
+            0.0
+        } else if to > wide - 1.0 {
+            8.0 * t
+        } else {
+            4.0 * t
+        },
+        q.y,
+        q.w + 8.0 * t,
+        q.h + 6.0 * t,
+    );
     picture(ui, i, near, 10.0);
     if t > 0.0 {
         ui.p.fill(near, 10.0, smooth_core::color::rgb(0).alpha(0.38 * t));
         go_sign(ui, i, near, 46.0, t);
         ui.p.stroke(near, 10.0, 2.0, c.accent.alpha(t));
     }
+    // Clear of the bend of the cover.
+    let side = super::clear(6.0, 10.0, near.h);
     let badge = |x: f32, glyph: char| {
-        let b = rect(x, near.y + 6.0, 22.0, 22.0);
+        let b = rect(x, near.y + side, 22.0, 22.0);
         ui.p.fill(b, 11.0, c.accent);
         ui.p.icon(glyph, b, 11.0, c.on_accent);
     };
     if i.pinned {
-        badge(near.x + 6.0, g::PIN);
+        badge(near.x + side, g::PIN);
     }
     if i.update || !i.ready {
-        badge(near.right() - 28.0, g::DOWNLOAD);
+        badge(near.right() - side - 22.0, g::DOWNLOAD);
     }
     ui.center(&i.name, rect(r.x, q.bottom() + 5.0 + 4.0 * t, r.w, 18.0), 12.0, 400, if i.ready { c.text } else { c.faint });
     ui.center(&if sizes { weight(i) } else { hours(i.minutes) }, rect(r.x, q.bottom() + 22.0 + 4.0 * t, r.w, 16.0), 11.0, 400, c.faint);
@@ -752,7 +789,16 @@ mod tests {
     fn example() -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
         let mut st = State::new(Default::default(), look);
-        let game = |n: u8, played, minutes, size| Game { id: format!("steam://rungameid/{n}"), app: n.to_string(), name: format!("Game {}", (b'a' + n) as char), played, minutes, size, ready: true, ..Default::default() };
+        let game = |n: u8, played, minutes, size| Game {
+            id: format!("steam://rungameid/{n}"),
+            app: n.to_string(),
+            name: format!("Game {}", (b'a' + n) as char),
+            played,
+            minutes,
+            size,
+            ready: true,
+            ..Default::default()
+        };
         st.games = Some(vec![game(1, 0, 900, 5), game(2, 50, 10, 7), game(3, 70, 0, 6)]);
         st.cfg.library.own = vec![OwnGame { path: r"D:\own.exe".into(), exe: r"D:\own.exe".into(), name: "Game own".into(), cover: String::new() }];
         st.game_times.insert(r"D:\own.exe".into(), smooth_core::store::Played { secs: 36_000, last: 60 });
@@ -806,7 +852,7 @@ mod tests {
     #[test]
     fn pinned_games_stand_apart() {
         let mut st = example();
-        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false };
         // Without any there is no panel.
         let plain = size(&st, ctx);
         assert!(sides(&st, plain).0.is_none() && rolls(&st, plain).is_empty());
@@ -877,7 +923,7 @@ mod tests {
         assert!(rolls(&st, (680.0, 620.0)).is_empty());
         for split in [GameSplit::Side, GameSplit::Stacked] {
             st.cfg.library.split = split;
-            let all = size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 });
+            let all = size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false });
             let (a, own) = parts(&st, all);
             let own = own.unwrap();
             assert!(a.right() < own.x || a.bottom() < own.y, "{split:?}");

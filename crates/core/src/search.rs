@@ -89,7 +89,6 @@ pub fn shortcut(query: &str) -> Option<(&'static str, String)> {
         "yt" => ("YouTube", "https://www.youtube.com/results?search_query="),
         "gh" => ("GitHub", "https://github.com/search?q="),
         "wiki" | "w" => ("Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
-        "maps" => ("Google Maps", "https://www.google.com/maps/search/"),
         "so" => ("Stack Overflow", "https://stackoverflow.com/search?q="),
         "crates" => ("crates.io", "https://crates.io/search?q="),
         _ => return None,

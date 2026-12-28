@@ -149,6 +149,8 @@ pub struct Palette {
     pub on_accent: Color,
     /// Glass tint, top and bottom.
     pub tint: (Color, Color),
+    /// How bright the glass lets white behind it be; 1: as it is.
+    pub bright: f32,
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
@@ -179,6 +181,7 @@ impl Palette {
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
+                bright: 1.0,
                 solid: Color::from_hsl(h, 0.10, 0.09),
                 rim: Color::WHITE.alpha(0.16),
                 good: rgb(0x4ade80),
@@ -207,6 +210,7 @@ impl Palette {
                 accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
+                bright: 1.0,
                 solid: Color::from_hsl(h, 0.16, 0.95),
                 rim: Color::WHITE.alpha(0.7),
                 good: rgb(0x16a34a),
@@ -214,6 +218,23 @@ impl Palette {
                 bad: rgb(0xdc2626),
             }
         }
+    }
+    /// The same palette with dark glass that holds back what is bright behind it, as far as the dim text on a card
+    /// needs to be read (4.5:1). The thinner the tint, the more; glass with enough body stays as it is.
+    pub fn sheltered(self) -> Self {
+        if !self.dark {
+            return self;
+        }
+        let over = |c: Color, on: Color| on.mix(c.alpha(1.0), c.a);
+        let reads = |v: f32| {
+            let grey = Color { r: v, g: v, b: v, a: 1.0 };
+            [self.tint.0, self.tint.1].into_iter().all(|t| {
+                let card = over(self.card, over(t, grey));
+                over(self.dim, card).contrast(card) >= 4.5
+            })
+        };
+        let bright = (20..=100).rev().map(|v| v as f32 / 100.0).find(|v| reads(*v)).unwrap_or(0.2);
+        Self { bright, ..self }
     }
     /// The same palette with its glass coloured `c` by `amount` (0–1), as Windows paints its taskbar in the accent:
     /// dark enough under white text, light enough under black. A grey colour paints grey.
@@ -301,6 +322,14 @@ mod tests {
         }
         let grey = Palette::new(true, vivid(rgb(0x7aa2f7)), 0.62).painted(rgb(0x808080), 1.0);
         assert!(grey.tint.0.hsl().1 < 0.05);
+    }
+    #[test]
+    fn thin_glass_holds_back_white_and_thick_glass_need_not() {
+        let at = |s: f32| Palette::new(true, rgb(0xa78bfa), s).sheltered().bright;
+        assert!(at(0.3) < at(0.5) && at(0.5) < at(0.7), "{} {} {}", at(0.3), at(0.5), at(0.7));
+        assert!((0.25..0.5).contains(&at(0.3)));
+        assert_eq!(at(0.95), 1.0);
+        assert_eq!(Palette::new(false, rgb(0xa78bfa), 0.3).sheltered().bright, 1.0);
     }
     #[test]
     fn text_is_readable_on_every_accent() {

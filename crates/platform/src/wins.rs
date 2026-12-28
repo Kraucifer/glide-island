@@ -340,7 +340,10 @@ pub fn elevated(pid: u32) -> bool {
 }
 
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT) -> bool {
-    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame") {
+    if matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame" | "SmoothSnip"
+    ) {
         return false;
     }
     // Programs that draw their own title bar clear `WS_CAPTION`, or resize to `rcWork` without
@@ -353,6 +356,27 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
         return false;
     }
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+}
+
+/// The windows one can see, front to back, each as it looks, without the invisible edges.
+pub fn frames() -> Vec<Rect> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !cloaked(h) && !overlay_style(ex) && !matches!(class(h).as_str(), "Progman" | "WorkerW") {
+                let mut r = RECT::default();
+                if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() && r.right - r.left > 40 && r.bottom - r.top > 24 {
+                    (*(l.0 as *mut Vec<Rect>)).push(from(r));
+                }
+            }
+        }
+        true.into()
+    }
+    let mut v: Vec<Rect> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
 }
 
 /// The monitor a window covers completely, taskbar area included.

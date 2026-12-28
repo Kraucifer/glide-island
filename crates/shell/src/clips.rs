@@ -116,7 +116,7 @@ impl App {
         if self.st.shot.is_some_and(|s| self.st.stash.get(s.id).is_none()) {
             self.drop_shot();
         }
-        if self.panel() == Some(&What::Clips) {
+        if self.seen(&What::Clips) {
             self.list_clips();
         }
         self.unsaved.stash = true;
@@ -126,7 +126,7 @@ impl App {
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
+        let open = self.open_ones().any(|w| matches!(w, What::Clips | What::Shot));
         let mut icons = self.st.icons.borrow_mut();
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
         if !open && n > 0 || n > LARGE {
@@ -165,7 +165,7 @@ impl App {
     }
     /// The pointer has moved: what it is on is selected.
     pub fn point_clip(&mut self) {
-        if self.panel() != Some(&What::Clips) || self.shown.menu.is_some() {
+        if !self.seen(&What::Clips) || self.shown.menu.is_some() {
             return;
         }
         let Some((h, slot, Some(place @ Place::Body(_)))) = self.hover else { return };
@@ -177,7 +177,7 @@ impl App {
     }
     /// The keyboard in the list; `false` when the key means nothing there.
     pub fn clips_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
-        if self.panel() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
+        if self.at_hand() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
             return false;
         }
         let (n, at) = (self.st.clips.len(), self.st.selected);
@@ -255,7 +255,9 @@ impl App {
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
     pub fn paste(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
-        let to = self.before();
+        // Chosen in a window that stands beside the program, without taking the keyboard from it.
+        let front = wins::foreground();
+        let to = if self.screens.iter().any(|s| s.input == front) { self.before() } else { front };
         // Windows does not pass keys on to a program that may do more than we may.
         let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
         if blocked || self.run.hands_off {
@@ -376,8 +378,22 @@ impl App {
         self.expect();
         self.close(false);
         self.drop_shot();
+        let own = self.st.cfg.general.snip.then_some(self.st.pal.accent);
         util::thread("edit", move || {
-            apps::draw_on(&path);
+            if !own.is_some_and(|accent| crate::snip::start(accent, Some(&path))) {
+                apps::draw_on(&path);
+            }
+        });
+    }
+    /// Take a screenshot, after a moment in which our own panel leaves the picture.
+    pub fn snip(&mut self, after: Duration) {
+        self.expect();
+        let own = self.st.cfg.general.snip.then_some(self.st.pal.accent);
+        util::thread("snip", move || {
+            std::thread::sleep(after);
+            if !own.is_some_and(|accent| crate::snip::start(accent, None)) {
+                util::open("ms-screenclip:");
+            }
         });
     }
 
@@ -409,7 +425,7 @@ impl App {
                     p.stroke(a, 12.0, 1.0, st.pal.line);
                 }
                 None => {
-                    let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h });
+                    let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h, loose: false });
                     let c = ui.c;
                     ui.p.fill(a, 13.0, if c.dark { smooth_core::color::rgb(0x26262b) } else { smooth_core::color::rgb(0xf6f6f8) });
                     let mut r = a.inset(7.0, 7.0);

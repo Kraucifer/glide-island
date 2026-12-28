@@ -98,15 +98,33 @@ pub struct Dev {
     h: HANDLE,
     input: usize,
     output: usize,
+    feature: usize,
 }
 
 impl Dev {
     pub fn open(c: &Coll) -> Option<Dev> {
         let wide = HSTRING::from(c.path.as_str());
-        let h = unsafe {
-            CreateFileW(&wide, (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()?
-        };
-        Some(Dev { h, input: c.input as usize, output: c.output as usize })
+        let h = unsafe { CreateFileW(&wide, (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()? };
+        Some(Dev { h, input: c.input as usize, output: c.output as usize, feature: c.feature as usize })
+    }
+    /// A mouse or a keyboard Windows reads itself: nobody else may, but feature reports still go through.
+    pub fn beside(c: &Coll) -> Option<Dev> {
+        let wide = HSTRING::from(c.path.as_str());
+        let h = unsafe { CreateFileW(&wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()? };
+        Some(Dev { h, input: 0, output: 0, feature: c.feature as usize })
+    }
+    /// One feature report, its number first, padded to its length.
+    pub fn set_feature(&self, data: &[u8]) -> bool {
+        let mut buf = vec![0u8; self.feature];
+        let n = data.len().min(buf.len());
+        buf[..n].copy_from_slice(&data[..n]);
+        n > 0 && unsafe { HidD_SetFeature(self.h, buf.as_ptr() as _, buf.len() as u32) }
+    }
+    /// The feature report of this number as it stands now.
+    pub fn feature(&self, number: u8) -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; self.feature];
+        *buf.first_mut()? = number;
+        unsafe { HidD_GetFeature(self.h, buf.as_mut_ptr() as _, buf.len() as u32) }.then_some(buf)
     }
     /// Forgets the reports that came in before.
     pub fn flush(&self) {

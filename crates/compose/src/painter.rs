@@ -43,10 +43,14 @@ pub fn corner_at(k: f32, radius: f32, w: f32, h: f32) -> f32 {
     if radius <= 0.0 || radius >= half - 0.5 {
         return radius;
     }
-    (radius * k).min(half).min(MOST.max(radius))
+    // A row or a button may be a pill.
+    let most = if half <= PILL { half } else { MOST.max(radius) };
+    (radius * k).min(most)
 }
-/// The roundest corner of something drawn inside a panel.
-pub const MOST: f32 = 32.0;
+/// The roundest corner of a box inside a panel: less than that of the panel, which lies around it.
+pub const MOST: f32 = 24.0;
+/// Half the height of the highest row that still looks right as a pill.
+const PILL: f32 = 30.0;
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -370,6 +374,64 @@ impl<'a> Painter<'a> {
                 unsafe { self.dc.DrawGeometry(&g, &b, w, &self.gfx.shared.round) }
             }
         }
+    }
+    /// A line drawn by hand through `points`, its corners rounded off; one point is a dot.
+    pub fn scribble(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            self.trace(points, width, &b);
+        }
+    }
+    /// The same line, but it uncovers the image that is stretched over `cover`.
+    pub fn scribble_image(&self, points: &[(f32, f32)], width: f32, b: &Bitmap, cover: Rect) {
+        let Some(img) = self.upload(b) else { return };
+        let m = Matrix3x2 { M11: cover.w / b.w as f32, M12: 0.0, M21: 0.0, M22: cover.h / b.h as f32, M31: cover.x, M32: cover.y };
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+        if let Ok(b) = unsafe { self.dc.CreateBitmapBrush(&img, Some(&props), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: m })) } {
+            self.trace(points, width, &b);
+        }
+    }
+    fn trace(&self, points: &[(f32, f32)], width: f32, b: &ID2D1Brush) {
+        let Some(&first) = points.first() else { return };
+        let last = points[points.len() - 1];
+        if points.iter().all(|p| *p == first) {
+            let dot = D2D1_ELLIPSE { point: v2(first.0, first.1), radiusX: width / 2.0, radiusY: width / 2.0 };
+            return unsafe { self.dc.FillEllipse(&dot, b) };
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for w in points.windows(2).skip(1) {
+                // From the middle of one step to the middle of the next, bent towards the point between them.
+                let (a, b) = (w[0], w[1]);
+                s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(a.0, a.1), point2: v2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) });
+            }
+            s.AddLine(v2(last.0, last.1));
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let Some(g) = g {
+            unsafe { self.dc.DrawGeometry(&g, b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// An oval that fills `a`; with a width only its line, half of it outside.
+    pub fn oval(&self, a: Rect, width: Option<f32>, col: Color) {
+        let e = D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: a.w / 2.0, radiusY: a.h / 2.0 };
+        if let Some(b) = self.brush(col) {
+            unsafe {
+                match width {
+                    Some(w) => self.dc.DrawEllipse(&e, &b, w, None),
+                    None => self.dc.FillEllipse(&e, &b),
+                }
+            }
+        }
+    }
+    /// Draw in other units: 0, 0 lies at `origin`, and a step there is `k` here.
+    pub fn zoomed(&mut self, origin: (f32, f32), k: f32, draw: impl FnOnce(&mut Painter)) {
+        let b = self.base;
+        let base = Matrix3x2 { M11: b.M11 * k, M12: b.M12 * k, M21: b.M21 * k, M22: b.M22 * k, M31: origin.0 * b.M11 + origin.1 * b.M21 + b.M31, M32: origin.0 * b.M12 + origin.1 * b.M22 + b.M32 };
+        let mut p = Painter::new(self.dc, self.gfx, base, self.scale * k, (self.size.0 / k, self.size.1 / k));
+        p.seen = self.seen.offset(-origin.0, -origin.1).scale(1.0 / k);
+        draw(&mut p);
+        drop(p);
+        unsafe { self.dc.SetTransform(&self.base) }
     }
     /// Draw turned by `deg` degrees clockwise and stretched by `scale` around `about`, then carry on as before.
     pub fn turned(&mut self, about: (f32, f32), deg: f32, scale: (f32, f32), draw: impl FnOnce(&mut Painter)) {

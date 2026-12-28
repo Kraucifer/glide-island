@@ -216,7 +216,10 @@ fn expand(s: &str) -> String {
 /// One pointer of the user's scheme at `size` pixels.
 fn load(kind: usize, size: i32) -> Option<HCURSOR> {
     let (id, name, file) = KINDS[kind];
-    let path = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Cursors", name).map(|s| expand(s.trim_end_matches('\0'))).filter(|s| !s.is_empty()).or_else(|| (!file.is_empty()).then(|| expand(&format!(r"%SystemRoot%\Cursors\{file}"))));
+    let path = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Cursors", name)
+        .map(|s| expand(s.trim_end_matches('\0')))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!file.is_empty()).then(|| expand(&format!(r"%SystemRoot%\Cursors\{file}"))));
     unsafe {
         let h = match path {
             Some(p) => LoadImageW(None, &HSTRING::from(p), IMAGE_CURSOR, size, size, LR_LOADFROMFILE),
@@ -420,11 +423,13 @@ mod tests {
 
     /// Points every 15 ms along `f`.
     fn feed(s: &mut Shaker, from: u64, ms: u64, f: impl Fn(f32) -> (f32, f32)) -> Vec<bool> {
-        (0..ms / 15).map(|i| {
-            let t = from + i * 15;
-            let (x, y) = f(t as f32 / 1000.0);
-            s.push(t, x as i32, y as i32, 1.0)
-        }).collect()
+        (0..ms / 15)
+            .map(|i| {
+                let t = from + i * 15;
+                let (x, y) = f(t as f32 / 1000.0);
+                s.push(t, x as i32, y as i32, 1.0)
+            })
+            .collect()
     }
 
     #[test]

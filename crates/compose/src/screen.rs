@@ -170,6 +170,7 @@ fn grab(item: GraphicsCaptureItem) -> Result<(u32, u32, Vec<u8>)> {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetIsCursorCaptureEnabled(false);
         session.StartCapture()?;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let frame = loop {

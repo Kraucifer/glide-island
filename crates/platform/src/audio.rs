@@ -406,6 +406,16 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// The alarm sound of Windows over and over, or silence again.
+pub fn ring(on: bool) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_LOOP, SND_NODEFAULT};
+    let dir = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+    let sound = windows::core::HSTRING::from(format!(r"{dir}\Media\Alarm01.wav"));
+    unsafe {
+        let _ = if on { PlaySoundW(&sound, None, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT) } else { PlaySoundW(None, None, SND_ASYNC) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

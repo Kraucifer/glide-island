@@ -2,15 +2,15 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::i18n::tr;
 use smooth_core::config::{Agents, AppsOn, Config, Island, Nook};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
-use smooth_core::store::{OwnEvent, ScreenTime, Todo};
+use smooth_core::store::{Alarm, OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
@@ -54,6 +54,8 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// A notification in a window of its own.
+    Note,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,7 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Games,
     Home,
     Start,
     Search,
@@ -146,7 +149,24 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Start, Page::Search, Page::Devices, Page::Layout, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Clean, Page::Privacy, Page::About];
+    pub const ALL: [Page; 16] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Games,
+        Page::Home,
+        Page::Start,
+        Page::Search,
+        Page::Devices,
+        Page::Layout,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Clean,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,6 +211,10 @@ pub enum Field {
     Games,
     /// The new name of a game added by hand.
     GameName,
+    /// The time of the alarm.
+    Alarm,
+    /// The search in the settings.
+    Settings,
 }
 impl Field {
     /// Shown as dots, never copied out nor read aloud.
@@ -199,8 +223,10 @@ impl Field {
     }
 }
 
-/// How long the search among the programs takes to grow out of its button, or back into it.
-pub const FIND_GROW: Duration = Duration::from_millis(180);
+/// When the search among the programs has grown out of its button far enough for its text.
+pub const FIND_ROOM: Duration = Duration::from_millis(210);
+/// How long a cover in the games takes to come forward.
+pub const COVER_GROW: Duration = Duration::from_millis(160);
 /// The most programs held on top of the small task manager at once.
 pub const HELD_MOST: usize = 3;
 
@@ -246,12 +272,20 @@ pub enum Act {
     ResizeStart(u8),
     /// Pressed on the top of the settings: a drag moves them, a double click makes them fill the screen.
     MoveSettings,
+    /// The privacy policy, in the browser.
+    Policy,
+    /// A panel that can be pulled away from the bar, held by an empty part of it.
+    MovePanel,
     /// Pressed on the top of the panel of pinned games: a drag takes it to the other side of the window.
     MoveShelf,
     /// Pressed on the edge of that panel: a drag makes it wider.
     ResizeShelf,
-    /// The settings, at a section of a page, by its name.
-    SettingsAt(Page, &'static str),
+    /// The settings, at a row found by the search: its page, the group it is folded into and its name.
+    SettingsRow(Page, Option<u8>, String),
+    /// Unfold a group of islands in the settings, or fold it.
+    Group(u8),
+    /// The maps in a window, with what to look for there.
+    Maps(String),
     /// Put the settings away to their icon among the apps.
     Minimize,
     /// The settings fill the screen above the bar, or go back to their size.
@@ -263,6 +297,8 @@ pub enum Act {
     FoldSettings,
     /// Empty the search among the programs and fold it back into its button.
     CloseFind,
+    /// Take a screenshot.
+    Snip,
     /// Hold a program on top of the small task manager, or let it go.
     Hold(String),
     /// Take the next keys pressed as the shortcut for this, or stop.
@@ -288,6 +324,7 @@ pub enum Act {
     OutOfFolder(String),
     Uninstall(String),
     HideApp(String),
+    ShowApp(String),
     ChooseIcon(String),
     ResetIcon(String),
     CloseApp(String),
@@ -304,6 +341,15 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    /// An alarm at so many minutes after midnight, the next time it is that late.
+    Alarm(i64),
+    /// Not to ring, or to be quiet.
+    AlarmStop,
+    /// One of the wheels a time is set with: hours, minutes or seconds.
+    Dial(usize),
+    DialClose,
+    /// The program the music comes from.
+    Player,
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -329,6 +375,7 @@ pub enum Act {
     Result(usize),
     Session(Session),
     Wifi(bool),
+    RefreshWifi,
     Bluetooth(bool),
     Connect(String, bool),
     Disconnect,
@@ -378,8 +425,12 @@ pub enum Act {
     GamesHidden,
     /// A key from the website of IQAir: in a window of its own, or in the browser.
     AirKey(bool),
+    /// Forget the key for IQAir.
+    AirOut,
     /// The map of the air on the website of IQAir, in a window of its own.
     AirMap,
+    /// The map of rain and snow on the website of Windy, the same way.
+    RainMap,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -433,6 +484,66 @@ pub struct Timer {
 impl Timer {
     pub fn left(&self) -> Duration {
         self.paused.unwrap_or_else(|| self.ends.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// The wheels a time is set with, as on a phone: how far each has turned, and where it is going to stop.
+/// They go round without end, so neither is held to the numbers there are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dial {
+    pub alarm: bool,
+    pub at: [f32; 3],
+    pub to: [f32; 3],
+}
+impl Dial {
+    /// Numbers on each wheel.
+    pub const ROUND: [i64; 3] = [24, 60, 60];
+    /// `secs`: how long, or since midnight.
+    pub fn new(alarm: bool, secs: i64) -> Self {
+        let at = Self::split(secs).map(|v| v as f32);
+        Self { alarm, at, to: at }
+    }
+    fn split(secs: i64) -> [i64; 3] {
+        [secs / 3600 % 24, secs / 60 % 60, secs % 60]
+    }
+    /// An alarm is set to the minute.
+    pub fn wheels(&self) -> usize {
+        if self.alarm {
+            2
+        } else {
+            3
+        }
+    }
+    pub fn value(&self, i: usize) -> i64 {
+        (self.to[i].round() as i64).rem_euclid(Self::ROUND[i])
+    }
+    pub fn secs(&self) -> i64 {
+        self.value(0) * 3600 + self.value(1) * 60 + if self.alarm { 0 } else { self.value(2) }
+    }
+    pub fn turn(&mut self, i: usize, by: i64) {
+        self.to[i] = self.to[i].round() + by as f32;
+    }
+    /// Turn to a time that was typed, each wheel the shorter way round.
+    pub fn show(&mut self, secs: i64) {
+        for (i, v) in Self::split(secs).into_iter().enumerate() {
+            let n = Self::ROUND[i];
+            let by = (v - self.value(i)).rem_euclid(n);
+            self.turn(i, if by > n / 2 { by - n } else { by });
+        }
+    }
+    /// One frame closer to where they stop; `false` when they are there.
+    pub fn step(&mut self) -> bool {
+        let mut going = false;
+        for (at, to) in self.at.iter_mut().zip(self.to) {
+            let d = to - *at;
+            if d.abs() < 0.01 {
+                *at = to;
+            } else {
+                *at += d * 0.24;
+                going = true;
+            }
+        }
+        going
     }
 }
 
@@ -561,6 +672,9 @@ pub struct State {
     /// What is pinned in the Start menu of Windows, and those pins as Windows keeps them.
     pub start_menu_pins: Vec<String>,
     pub start_shortcuts: Vec<smooth_core::tasks::Shortcut>,
+    pub logo: crate::logo::Logo,
+    /// The glass Start button, drawn ahead of time.
+    pub start_glass: crate::mark::Glass,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
 
@@ -614,7 +728,6 @@ pub struct State {
     pub find_since: Option<Instant>,
     /// The programs held on top of the small task manager, the one held last first; and when it was.
     pub held: Vec<String>,
-    pub held_since: Option<Instant>,
     /// The shortcut whose keys are being recorded.
     pub recording: Option<smooth_core::shortcut::Action>,
     /// What the user's own shortcuts do, in the order the key hook counts them.
@@ -625,6 +738,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// The screen notifications have a window on.
+    pub note_on: isize,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -650,6 +765,8 @@ pub struct State {
     pub games_hidden: bool,
     /// How far down the part with those added by hand is.
     pub games_down: f32,
+    /// How far the things kept in the main panel are scrolled down, and where they are going to stop.
+    pub stash_down: (f32, f32),
     /// The same for the panel of pinned games.
     pub shelf_down: f32,
     /// The game under the pointer, the one it has just left, and since when.
@@ -674,6 +791,11 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub alarm: Option<Alarm>,
+    /// The wheels under the field of the timer or of the alarm.
+    pub dial: Option<Dial>,
+    /// The alarm rings until then, unless it is told to stop.
+    pub ringing: Option<Instant>,
 
     // The interface itself.
     pub tab: Tab,
@@ -708,8 +830,16 @@ pub struct State {
     pub settings_section: Option<usize>,
     /// The sections of the open page are hidden in the list on the left.
     pub settings_folded: bool,
+    /// The group of islands that is unfolded in the settings.
+    pub settings_group: Option<u8>,
+    /// The row the search in the settings led to, lit until something else is opened.
+    pub settings_found: Option<String>,
+    /// The panel pulled away from the bar is being moved or stretched right now.
+    pub loose_held: Option<u8>,
     /// Where the settings are while they are being dragged, in units of the interface of their screen.
     pub settings_moving: Option<(f32, f32)>,
+    /// The panels pulled away from the bar, the front one last.
+    pub loose: Vec<crate::loose::Loose>,
     /// Where the wheel had got to among the apps before the row went on to the icon of the settings.
     pub apps_were: Option<HashMap<isize, usize>>,
     /// Liquid glass is looking at the screen to bend what is really behind it.
@@ -741,6 +871,8 @@ impl State {
             shortcuts: vec![],
             start_menu_pins: vec![],
             start_shortcuts: vec![],
+            logo: Default::default(),
+            start_glass: Default::default(),
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
@@ -750,6 +882,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            dial: None,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -779,12 +912,12 @@ impl State {
             find_open: false,
             find_since: None,
             held: vec![],
-            held_since: None,
             recording: None,
             binds: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
+            note_on: 0,
             code: None,
             shot: None,
             volume_until: None,
@@ -800,6 +933,7 @@ impl State {
             games_tab: crate::views::games::Part::All,
             games_hidden: false,
             games_down: 0.0,
+            stash_down: (0.0, 0.0),
             shelf_down: 0.0,
             game_over: None,
             start_over: None,
@@ -821,6 +955,8 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            alarm: None,
+            ringing: None,
             tab: Tab::Stash,
             day: Date::of(now),
             drafts: Default::default(),
@@ -843,16 +979,27 @@ impl State {
             settings_scroll: 0.0,
             settings_section: None,
             settings_folded: false,
+            settings_group: None,
+            settings_found: None,
+            loose_held: None,
             settings_moving: None,
+            loose: vec![],
             apps_were: None,
             honest: false,
         }
     }
     /// The colours of the glass of `what`: painted, when the windows are, and the islands too if they are asked to be.
     pub fn glass_pal(&self, what: &What) -> Palette {
-        match self.paint {
-            Some(c) if self.cfg.look.paint_islands || !matches!(what, What::Island(_)) => self.pal.painted(c, self.cfg.look.paint_amount),
+        let island = matches!(what, What::Island(_));
+        let pal = match self.paint {
+            Some(c) if self.cfg.look.paint_islands || !island => self.pal.painted(c, self.cfg.look.paint_amount),
             _ => self.pal,
+        };
+        // Panels are full of small text, and can be over a white window.
+        if island {
+            pal
+        } else {
+            pal.sheltered()
         }
     }
     /// The colour `look.paint` names: the accent, the accent of Windows (`windows`, 0xrrggbb) or its own.
@@ -912,7 +1059,7 @@ impl State {
     }
     pub fn app_name(&self, id: &str) -> String {
         if id == SETTINGS {
-            return tr("Smooth settings").into();
+            return tr("Glide Island settings").into();
         }
         if let Some(a) = self.app(id) {
             return a.name.clone();
@@ -925,9 +1072,25 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
-    /// Whether a screen is to have a bar.
-    pub fn has_bar(&self, d: &os::power::Display) -> bool {
+    /// Whether a screen is to have the whole bar: the main one, and those it is doubled on.
+    pub fn whole_bar(&self, d: &os::power::Display) -> bool {
         d.primary || self.cfg.bar.all_screens && !self.cfg.bar.screens_off.contains(&d.key)
+    }
+    /// Whether a screen is to have a bar, be it for a single island that lives there.
+    pub fn has_bar(&self, d: &os::power::Display) -> bool {
+        let b = &self.cfg.bar;
+        self.whole_bar(d) || b.order.iter().any(|i| b.settles(*i) && b.home(*i) == Some(d.key.as_str()))
+    }
+    /// Whether an island can be sent to another screen.
+    pub fn can_move(&self, i: Island) -> bool {
+        self.displays.len() > 1 && self.cfg.bar.settles(i)
+    }
+    /// Have an island on that screen alone. While the bar is not doubled, the main screen is where all of them are
+    /// unless told otherwise.
+    pub fn send_to(&self, i: Island, key: &str) -> impl Fn(&mut Config) + 'static {
+        let key = key.to_string();
+        let plain = !self.cfg.bar.all_screens && self.displays.iter().any(|d| d.primary && d.key == key);
+        move |c| c.bar.house(i, (!plain).then_some(key.as_str()))
     }
     /// What the settings know a screen by; empty for one that is not known.
     pub fn screen_key(&self, monitor: isize) -> &str {
@@ -939,7 +1102,9 @@ impl State {
     }
     /// The islands of one screen, in order.
     pub fn order_on(&self, monitor: isize) -> Vec<Island> {
-        self.cfg.bar.order_on(self.screen_key(monitor), &self.bar_keys())
+        let all: Vec<_> = self.displays.iter().map(|d| d.key.clone()).collect();
+        let whole = self.displays.iter().find(|d| d.monitor == monitor).is_none_or(|d| self.whole_bar(d));
+        self.cfg.bar.order_on(self.screen_key(monitor), &all, whole)
     }
     /// The parts of its edges that are put away.
     pub fn tucked_on(&self, monitor: isize) -> Vec<Nook> {
@@ -949,21 +1114,24 @@ impl State {
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
         // What is on a screen without a bar has to be somewhere: on the main one.
-        let rest = || monitor == self.main && self.displays.iter().any(|d| !self.has_bar(d));
+        let rest = || monitor == self.main && self.displays.iter().any(|d| !self.whole_bar(d));
         b.all_screens && (b.apps_on == AppsOn::Own && !rest() || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        let mut v = if !self.own_only(monitor) {
-            self.tasks.clone()
-        } else {
-            smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
-        };
+        let mut v =
+            if !self.own_only(monitor) { self.tasks.clone() } else { smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor)) };
         // Our own settings come last, as a program just started would.
         if self.settings_at.is_some() {
             v.push(Task { id: SETTINGS.into(), windows: vec![-1], pinned: false });
         }
         v
+    }
+    /// The apps the user moved behind the three dots, open or not: nothing put away is ever lost.
+    pub fn put_away(&self) -> Vec<Task> {
+        let pins = self.pins();
+        let task = |id: &String| Task { id: id.clone(), windows: self.wins.iter().filter(|w| self.owner.get(&w.hwnd) == Some(id)).map(|w| w.hwnd).collect(), pinned: pins.contains(id) };
+        self.cfg.bar.hidden_apps.iter().map(task).collect()
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -975,9 +1143,29 @@ impl State {
             own
         }
     }
+    /// Whether the timer or the alarm runs.
+    pub fn counting(&self, i: Island) -> bool {
+        match i {
+            Island::Timer => self.timer.is_some(),
+            Island::Alarm => self.alarm.is_some(),
+            _ => false,
+        }
+    }
+    /// What counts down inside the pill: all that runs and was not pulled out of it.
+    pub fn counts(&self) -> Vec<Island> {
+        Island::COUNTS.into_iter().filter(|i| self.counting(*i) && !self.cfg.bar.order.contains(i)).collect()
+    }
+    /// Notifications have a window of their own.
+    pub fn apart(&self) -> bool {
+        self.cfg.alerts.in_pill && self.cfg.alerts.apart
+    }
+    /// The one in that window now, on this screen.
+    pub fn note_apart(&self, monitor: isize) -> Option<&Toast> {
+        self.toast.as_ref().filter(|t| self.apart() && self.note_on == monitor && t.until > Instant::now())
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let toast = self.toast.as_ref().filter(|_| !self.apart()).map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
@@ -988,12 +1176,13 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.timer.is_some() {
-            Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
+            // What counts down stands beside these two, see `counts`.
             Pill::Media
         } else if let Some(i) = self.next_event() {
             Pill::Next(i)
+        } else if !self.counts().is_empty() {
+            Pill::Timer
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
         } else if self.track.is_some() {
@@ -1049,6 +1238,27 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn wheels_go_round_and_stop_on_a_number() {
+        let mut d = Dial::new(false, 5 * 60);
+        d.turn(1, -6);
+        assert_eq!((d.value(1), d.secs()), (59, 59 * 60));
+        d.turn(0, -1);
+        assert_eq!(d.secs(), 23 * 3600 + 59 * 60);
+        // The shorter way: from 59 to 1 are two steps on.
+        d.show(3600 + 61);
+        assert_eq!(d.secs(), 3661);
+        assert_eq!(d.to, [1.0, 1.0, 1.0]);
+        for _ in 0..200 {
+            d.step();
+        }
+        assert!(!d.step() && d.at == d.to);
+        let mut a = Dial::new(true, 7 * 3600 + 30 * 60 + 12);
+        assert_eq!((a.wheels(), a.secs()), (2, 7 * 3600 + 30 * 60));
+        a.turn(1, 30);
+        assert_eq!(a.secs(), 7 * 3600);
+    }
+
+    #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
         st.main = 1;
@@ -1072,9 +1282,28 @@ mod tests {
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
     }
     #[test]
+    fn what_counts_down_stays_in_the_pill_until_pulled_out() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
+        assert_eq!((st.pill(), st.counts()), (Pill::Idle, vec![]));
+        st.alarm = Some(Alarm { at: 100, set: 0 });
+        assert_eq!((st.pill(), st.counts()), (Pill::Timer, vec![Island::Alarm]));
+        st.timer = Some(Timer { total: 60, ends: Instant::now() + Duration::from_secs(60), paused: None, focus: false });
+        assert_eq!(st.counts(), [Island::Timer, Island::Alarm]);
+        st.cfg.bar.pull_out(Island::Alarm);
+        assert_eq!(st.counts(), [Island::Timer]);
+        st.cfg.bar.pull_out(Island::Timer);
+        assert_eq!((st.pill(), st.counts()), (Pill::Idle, vec![]));
+        let at = |i| st.cfg.bar.order.iter().position(|o| *o == i).unwrap();
+        assert_eq!((at(Island::Timer), at(Island::Alarm)), (at(Island::Pill) + 1, at(Island::Pill) + 2));
+    }
+    #[test]
     fn settings_stand_among_the_apps_until_closed() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None });
         st.tasks = vec![Task { id: "pin".into(), windows: vec![], pinned: true }];
+        // Put away, an app is still found, whether or not it is open.
+        st.cfg.bar.hidden_apps = vec!["gone".into()];
+        assert_eq!(st.put_away().iter().map(|t| (t.id.as_str(), t.windows.len())).collect::<Vec<_>>(), [("gone", 0)]);
+        st.cfg.bar.hidden_apps.clear();
         let shown = |st: &State| st.tasks_on(1).iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&st), ["pin"]);
         st.settings_at = Some(Page::Look);

@@ -622,7 +622,15 @@ mod start_tests {
     use super::*;
     #[test]
     fn a_game_says_whether_it_is_all_there() {
-        let read = |flags: u32| Game::read(&format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"500\"\n\t\"name\"\t\t\"Left 4 Dead\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"installdir\"\t\t\"left 4 dead\"\n\t\"LastPlayed\"\t\t\"17\"\n}}"), std::path::Path::new(r"D:\Lib")).unwrap();
+        let read = |flags: u32| {
+            Game::read(
+                &format!(
+                    "\"AppState\"\n{{\n\t\"appid\"\t\t\"500\"\n\t\"name\"\t\t\"Left 4 Dead\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"installdir\"\t\t\"left 4 dead\"\n\t\"LastPlayed\"\t\t\"17\"\n}}"
+                ),
+                std::path::Path::new(r"D:\Lib"),
+            )
+            .unwrap()
+        };
         let g = read(4);
         assert_eq!((g.id.as_str(), g.place.as_str(), g.played), ("steam://rungameid/500", r"D:\Lib\steamapps\common\left 4 dead", 17));
         assert_eq!([4, 6, 1026, 516].map(|f| (read(f).ready, read(f).update)), [(true, false), (true, true), (false, true), (true, false)]);

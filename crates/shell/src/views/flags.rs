@@ -20,6 +20,12 @@ thread_local! {
     static MADE: RefCell<HashMap<String, Option<Rc<Bitmap>>>> = RefCell::new(HashMap::new());
 }
 
+/// Before the program ends. Each picture holds on to the painting device it is on, and that cannot be taken apart any
+/// more once Windows is closing the process: it would end in a crash, and the guard would start it again.
+pub fn forget() {
+    MADE.take();
+}
+
 /// Whether there is a flag for this country (two capital letters).
 #[cfg(test)]
 fn known(country: &str) -> bool {
@@ -152,7 +158,11 @@ fn colour(cc: &str, u: f32, v: f32) -> Option<u32> {
         "AT" => h(v, &[0xED2939, WHITE, 0xED2939]),
         "CH" => {
             let (dx, dy) = ((x - a / 2.0).abs(), (y - 0.5).abs());
-            if dx < 0.1 && dy < 0.32 || dy < 0.1 && dx < 0.32 { WHITE } else { 0xDA291C }
+            if dx < 0.1 && dy < 0.32 || dy < 0.1 && dx < 0.32 {
+                WHITE
+            } else {
+                0xDA291C
+            }
         }
         "FR" => h(u, &[0x0055A4, WHITE, 0xEF4135]),
         "BE" => h(u, &[0x000000, 0xFAE042, 0xED2939]),
@@ -224,7 +234,11 @@ fn belarus(x: f32, y: f32) -> u32 {
         let d = (x - strip / 2.0).abs() / (strip * 0.45) + dy.abs() / (p * 0.45);
         return if d < 1.0 && d > 0.5 || d < 0.2 { 0xC8313E } else { WHITE };
     }
-    if y < 2.0 / 3.0 { 0xC8313E } else { 0x4AA657 }
+    if y < 2.0 / 3.0 {
+        0xC8313E
+    } else {
+        0x4AA657
+    }
 }
 fn kazakhstan(x: f32, y: f32) -> u32 {
     const GOLD: u32 = 0xFEC50C;
@@ -234,7 +248,11 @@ fn kazakhstan(x: f32, y: f32) -> u32 {
     // The eagle under the sun, as wings.
     let wings = (y - 0.7).abs() < 0.028 + 0.03 * (1.0 - ((x - cx).abs() / 0.24)).max(0.0) && (x - cx).abs() < 0.24;
     let ornament = (0.06..0.11).contains(&x) && (y * 14.0).fract() < 0.6;
-    if sun || wings || ornament { GOLD } else { 0x00AFCA }
+    if sun || wings || ornament {
+        GOLD
+    } else {
+        0x00AFCA
+    }
 }
 fn uzbekistan(x: f32, y: f32) -> u32 {
     if y < 10.0 / 32.0 {
@@ -327,7 +345,11 @@ fn states(u: f32, v: f32) -> u32 {
         }
         return 0x3C3B6E;
     }
-    if (v * 13.0) as u32 % 2 == 0 { 0xB22234 } else { WHITE }
+    if (v * 13.0) as u32 % 2 == 0 {
+        0xB22234
+    } else {
+        WHITE
+    }
 }
 /// The Union Flag in a box `w` heights wide and one high.
 fn union(x: f32, y: f32, w: f32) -> u32 {
@@ -370,11 +392,37 @@ fn canada(x: f32, y: f32, u: f32) -> u32 {
         return 0xD80621;
     }
     const LEAF: [(f32, f32); 25] = [
-        (0.0, -0.95), (0.15, -0.65), (0.35, -0.75), (0.28, -0.3), (0.6, -0.5), (0.55, -0.35), (0.85, -0.3), (0.7, -0.05), (0.8, 0.05),
-        (0.35, 0.35), (0.4, 0.5), (0.05, 0.45), (0.05, 0.85), (-0.05, 0.85), (-0.05, 0.45), (-0.4, 0.5), (-0.35, 0.35), (-0.8, 0.05),
-        (-0.7, -0.05), (-0.85, -0.3), (-0.55, -0.35), (-0.6, -0.5), (-0.28, -0.3), (-0.35, -0.75), (-0.15, -0.65),
+        (0.0, -0.95),
+        (0.15, -0.65),
+        (0.35, -0.75),
+        (0.28, -0.3),
+        (0.6, -0.5),
+        (0.55, -0.35),
+        (0.85, -0.3),
+        (0.7, -0.05),
+        (0.8, 0.05),
+        (0.35, 0.35),
+        (0.4, 0.5),
+        (0.05, 0.45),
+        (0.05, 0.85),
+        (-0.05, 0.85),
+        (-0.05, 0.45),
+        (-0.4, 0.5),
+        (-0.35, 0.35),
+        (-0.8, 0.05),
+        (-0.7, -0.05),
+        (-0.85, -0.3),
+        (-0.55, -0.35),
+        (-0.6, -0.5),
+        (-0.28, -0.3),
+        (-0.35, -0.75),
+        (-0.15, -0.65),
     ];
-    if poly((x - RATIO / 2.0) / 0.3, (y - 0.5) / 0.3, &LEAF) { 0xD80621 } else { WHITE }
+    if poly((x - RATIO / 2.0) / 0.3, (y - 0.5) / 0.3, &LEAF) {
+        0xD80621
+    } else {
+        WHITE
+    }
 }
 fn portugal(x: f32, y: f32, u: f32) -> u32 {
     let (cx, cy) = (0.4 * RATIO, 0.5);
@@ -385,7 +433,11 @@ fn portugal(x: f32, y: f32, u: f32) -> u32 {
     if ring(x, y, cx, cy, 0.19, 0.24) {
         return 0xFFE900;
     }
-    if u < 0.4 { 0x006600 } else { 0xFF0000 }
+    if u < 0.4 {
+        0x006600
+    } else {
+        0xFF0000
+    }
 }
 fn slovakia(x: f32, y: f32) -> u32 {
     let (cx, top) = (0.32 * RATIO, 0.24);
@@ -431,7 +483,11 @@ fn greece(x: f32, y: f32) -> u32 {
     if x < 5.0 / 9.0 && y < 5.0 / 9.0 {
         return if (x - 5.0 / 18.0).abs() < 1.0 / 18.0 || (y - 5.0 / 18.0).abs() < 1.0 / 18.0 { WHITE } else { BLUE };
     }
-    if (y * 9.0) as u32 % 2 == 0 { BLUE } else { WHITE }
+    if (y * 9.0) as u32 % 2 == 0 {
+        BLUE
+    } else {
+        WHITE
+    }
 }
 fn turkey(x: f32, y: f32) -> u32 {
     if crescent(x, y, (0.5, 0.5), 0.25, (0.5625, 0.5), 0.2) || star(x, y, 0.8, 0.5, 0.125, -PI / 2.0) {
@@ -516,7 +572,11 @@ fn pakistan(x: f32, y: f32, u: f32) -> u32 {
 fn saudi(u: f32, v: f32) -> u32 {
     let script = (0.3..0.45).contains(&v) && (0.22..0.78).contains(&u) && (u * 30.0).fract() < 0.6;
     let sword = (0.6..0.64).contains(&v) && (0.25..0.78).contains(&u) || (0.22..0.26).contains(&u) && (0.57..0.67).contains(&v);
-    if script || sword { WHITE } else { 0x006C35 }
+    if script || sword {
+        WHITE
+    } else {
+        0x006C35
+    }
 }
 fn brazil(x: f32, y: f32) -> u32 {
     let (cx, cy) = (RATIO / 2.0, 0.5);
@@ -524,15 +584,17 @@ fn brazil(x: f32, y: f32) -> u32 {
     if disk(x, y, cx, cy, 0.25) {
         return if ring(x, y, cx - 0.2, 1.3, 0.86, 0.9) { WHITE } else { 0x002776 };
     }
-    if dx / (cx - 0.085) + dy / (0.5 - 0.085) < 1.0 { 0xFFDF00 } else { 0x009C3B }
+    if dx / (cx - 0.085) + dy / (0.5 - 0.085) < 1.0 {
+        0xFFDF00
+    } else {
+        0x009C3B
+    }
 }
 fn mongolia(x: f32, y: f32, u: f32) -> u32 {
     let cx = RATIO / 6.0;
     let dx = (x - cx).abs();
-    let soyombo = disk(x, y, cx, 0.3, 0.05)
-        || disk(x, y, cx, 0.6, 0.045)
-        || dx < 0.07 && ((0.44..0.47).contains(&y) || (0.74..0.77).contains(&y))
-        || (dx - 0.09).abs() < 0.012 && (0.44..0.77).contains(&y);
+    let soyombo =
+        disk(x, y, cx, 0.3, 0.05) || disk(x, y, cx, 0.6, 0.045) || dx < 0.07 && ((0.44..0.47).contains(&y) || (0.74..0.77).contains(&y)) || (dx - 0.09).abs() < 0.012 && (0.44..0.77).contains(&y);
     if u < 1.0 / 3.0 && soyombo {
         return 0xF9CF02;
     }

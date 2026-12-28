@@ -37,6 +37,9 @@ pub fn draw_caps(ui: &Ui, r: Rect, keys: &str) -> f32 {
     r.right() - x + 10.0
 }
 
+fn keyed_pad() -> f32 {
+    super::clear(12.0, 9.0, 60.0).min(18.0)
+}
 pub fn keyed_size(sh: &Shared, t: &str) -> (f32, f32) {
     let mut lines = t.lines();
     let title = lines.next().unwrap_or("");
@@ -47,12 +50,12 @@ pub fn keyed_size(sh: &Shared, t: &str) -> (f32, f32) {
         w = w.max(sh.measure(what, 12.0, 400, None).0 + 16.0 + caps_width(sh, keys));
         n += 1.0;
     }
-    ((w.min(420.0) + 24.0).ceil(), 12.0 + 20.0 + n * LINE + 8.0)
+    ((w.min(420.0) + 2.0 * keyed_pad()).ceil(), 12.0 + 20.0 + n * LINE + 8.0)
 }
 
 pub fn draw_keyed(ui: &mut Ui, t: &str) {
     let c = ui.c;
-    let mut a = ui.p.area().inset(12.0, 0.0);
+    let mut a = ui.p.area().inset(keyed_pad(), 0.0);
     a.cut_top(8.0);
     let mut lines = t.lines();
     ui.text(lines.next().unwrap_or(""), a.cut_top(20.0), 12.5, 600, c.text);
@@ -143,11 +146,13 @@ fn layout_row(ui: &mut Ui, l: &smooth_platform::keyboard::Layout, r: Rect, lit: 
 /// The flag and the letters of a layout; the room left beside them.
 fn layout_chip(ui: &mut Ui, l: &smooth_platform::keyboard::Layout, mut r: Rect, lit: bool) -> Rect {
     let (st, c) = (ui.st, ui.c);
-    r.cut_left(8.0);
     if st.cfg.bar.layout_flag {
+        r.cut_left(super::clear(8.0, 12.0, 40.0));
         let fl = r.cut_left(24.0).center(24.0, (24.0 / super::flags::RATIO).round());
         super::flags::draw(ui.p, &c, &l.country, fl);
         r.cut_left(10.0);
+    } else {
+        r.cut_left(8.0);
     }
     let chip = r.cut_left(46.0).center(46.0, 24.0);
     ui.p.fill(chip, 7.0, if lit { c.accent } else { c.track });
@@ -213,7 +218,7 @@ pub fn picker(ui: &mut Ui) {
             let mut row = r;
             // The digit picks it at once.
             if i < 9 {
-                ui.center(&(i + 1).to_string(), row.cut_right(26.0), 11.5, 600, c.faint);
+                ui.center(&(i + 1).to_string(), row.cut_right(super::clear(26.0, 12.0, r.h) + 2.0), 11.5, 600, c.faint);
             }
             layout_row(ui, &l, row, lit, Some(l.hkl) == now);
         }

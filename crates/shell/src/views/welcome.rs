@@ -19,9 +19,9 @@ pub fn draw(ui: &mut Ui, step: u8) {
     let next = foot.cut_right(140.0);
     match step {
         0 => {
-            mark(ui, rect(a.x, a.y, 44.0, 44.0));
+            crate::logo::reveal(ui, rect(a.x - 7.0, a.y - 7.0, 60.0, 60.0));
             a.cut_top(62.0);
-            ui.text(&format!("{} {}", tr("This is"), smooth_core::APP), a.cut_top(36.0), 26.0, 600, c.text);
+            ui.text(&format!("{} {}", tr("This is"), crate::logo::NAME), a.cut_top(36.0), 26.0, 600, c.text);
             a.cut_top(8.0);
             let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
@@ -69,7 +69,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             for (t, s, on, act) in rows {
                 let r = a.cut_top(60.0).inset(0.0, 4.0);
                 ui.card(r);
-                let pad = 16.0;
+                let pad = super::clear(16.0, 16.0, r.h);
                 let q = r.inset(pad, 0.0);
                 ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
                 ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
@@ -84,12 +84,4 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(title, a.cut_top(36.0), 24.0, 600, ui.c.text);
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(16.0);
-}
-/// The mark of the app: four drops around a point.
-pub fn mark(ui: &Ui, r: Rect) {
-    let c = ui.c;
-    let (s, gap) = (r.w * 0.46, r.w * 0.08);
-    for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
-    }
 }

@@ -40,3 +40,17 @@ Royalty Free Music by https://www.free-stock-music.com/kv-pool.html
 Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
 
 Shortened: bars 7–15, 30–33 and 70 to the end. The credit has to go wherever the film goes.
+
+## The tour of Glide Island
+
+`tour` is the film of the modification: the same idea, drawn on a canvas by Edge without the graphics card. It needs Git Bash, node, ffmpeg and Edge.
+
+```sh
+cargo build --release
+sh film/tour/layers.sh en                                   # the program paints its views
+node film/tour/make.mjs film film/out/tour-en.mp4 en        # all of it, or: … en 12.5 16
+node film/tour/make.mjs still film/out/a.jpg en 12.5,40     # single frames
+sh film/tour/cut.sh en                                      # the pictures of the README
+```
+
+`en` can be `ru`. The scenes and their times are in `tour/tour.js`. All names, messages and devices in it are made up.

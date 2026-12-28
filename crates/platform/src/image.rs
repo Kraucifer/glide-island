@@ -45,6 +45,13 @@ impl Pixels {
         }
         Pixels { w, h, bgra: out }
     }
+    /// A part of it; what lies outside is left out.
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Pixels {
+        let (x, y) = (x.min(self.w), y.min(self.h));
+        let (w, h) = (w.min(self.w - x), h.min(self.h - y));
+        let row = |y: u32| ((y * self.w + x) * 4) as usize;
+        Pixels { w, h, bgra: (y..y + h).flat_map(|y| &self.bgra[row(y)..row(y) + w as usize * 4]).copied().collect() }
+    }
     /// Three box passes: close to a Gaussian and fast.
     pub fn blur(&mut self, radius: usize) {
         let (w, h) = (self.w as usize, self.h as usize);
@@ -128,13 +135,33 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     unsafe {
         let f = wic()?;
+        let s = f.CreateStream()?;
+        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        write_png(&f, &s.cast()?, p)
+    }
+}
+/// The bytes of a PNG file.
+pub fn png(p: &Pixels) -> Result<Vec<u8>> {
+    unsafe {
+        let s = windows::Win32::UI::Shell::SHCreateMemStream(None).ok_or(Error::from(E_FAIL))?;
+        write_png(&wic()?, &s, p)?;
+        let mut n = 0;
+        s.Seek(0, STREAM_SEEK_END, Some(&mut n))?;
+        s.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut out = vec![0u8; n as usize];
+        let mut read = 0;
+        s.Read(out.as_mut_ptr() as _, n as u32, Some(&mut read)).ok()?;
+        out.truncate(read as usize);
+        Ok(out)
+    }
+}
+fn write_png(f: &IWICImagingFactory, s: &IStream, p: &Pixels) -> Result<()> {
+    unsafe {
         let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let s = f.CreateStream()?;
-        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
         let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        e.Initialize(s, WICBitmapEncoderNoCache)?;
         let mut fr = None;
         e.CreateNewFrame(&mut fr, std::ptr::null_mut())?;
         let fr = fr.ok_or(Error::from(E_FAIL))?;
@@ -145,6 +172,26 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
         fr.WriteSource(&c, std::ptr::null())?;
         fr.Commit()?;
         e.Commit()
+    }
+}
+
+/// A part of the desktop the old way, for when Windows will not have the screen captured.
+pub fn screen(x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
+    unsafe {
+        let from = GetDC(None);
+        let to = CreateCompatibleDC(Some(from));
+        let b = CreateCompatibleBitmap(from, w, h);
+        let old = SelectObject(to, b.into());
+        let ok = BitBlt(to, 0, 0, w, h, Some(from), x, y, SRCCOPY | CAPTUREBLT).is_ok();
+        SelectObject(to, old);
+        let p = ok.then(|| from_hbitmap(b)).flatten();
+        let _ = DeleteObject(b.into());
+        let _ = DeleteDC(to);
+        ReleaseDC(None, from);
+        p.map(|mut p| {
+            p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|q| q[3] = 255);
+            p
+        })
     }
 }
 
@@ -307,6 +354,15 @@ mod tests {
         // A solid plate to the edges is the icon itself.
         let plate = Pixels { w: 64, h: 64, bgra: vec![255; 64 * 64 * 4] };
         assert_eq!(trim(plate.clone()), plate);
+    }
+    #[test]
+    fn a_part_and_a_file_of_it() {
+        let p = Pixels { w: 5, h: 4, bgra: (0..20).flat_map(|i| [i, i, i, 255]).collect() };
+        let c = p.crop(3, 1, 9, 2);
+        assert_eq!((c.w, c.h, c.bgra.iter().step_by(4).copied().collect::<Vec<_>>()), (2, 2, vec![8, 9, 13, 14]));
+        assert_eq!(p.crop(9, 9, 1, 1).bgra.len(), 0);
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        assert!(decode(&png(&c).unwrap(), 0).unwrap() == c);
     }
     #[test]
     fn blur_keeps_brightness() {

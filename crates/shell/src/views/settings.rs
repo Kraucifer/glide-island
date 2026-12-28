@@ -1,22 +1,24 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
-use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::shortcut::{Action, Clash};
-use smooth_core::feeds::AirTrouble;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
+use smooth_core::feeds::AirTrouble;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
+use smooth_core::shortcut::{Action, Clash};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const W: f32 = 880.0;
-pub const H: f32 = 620.0;
-const NAV: f32 = 216.0;
-const ROW_PAD: f32 = 16.0;
+pub const W: f32 = 904.0;
+pub const H: f32 = 680.0;
+const NAV: f32 = 240.0;
+/// The room beside what a row says; all rows the same, high or low, so that their words begin on one line.
+fn row_pad() -> f32 {
+    super::clear(16.0, ROW_RADIUS, 60.0)
+}
 const ROW_RADIUS: f32 = 14.0;
 /// The top of the window, by which it is dragged.
 pub const TITLE: f32 = 58.0;
@@ -28,6 +30,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Games => (g::GAMEPAD, tr("Games")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Start => (g::TILES, tr("Start")),
         Page::Search => (g::SEARCH, tr("Search")),
@@ -43,36 +46,120 @@ fn page(p: Page) -> (char, &'static str) {
     }
 }
 
+/// What is looked for in the settings, in small letters.
+pub fn query(st: &State) -> String {
+    plain(st.draft(Field::Settings).trim())
+}
+fn plain(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
+
 pub fn draw(ui: &mut Ui, p: Page) {
     let c = ui.c;
     let mut a = ui.p.area();
     // First, so that everything on it lies above.
     ui.spot(rect(a.x, a.y, a.w, TITLE), tr("Move"), 0.0, Act::MoveSettings).glow = None;
+    window_buttons(ui, a);
     let side = a.cut_left(NAV);
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
     let mut a = a.inset(super::room(24.0), super::air(16.0));
     let mut head = a.cut_top(42.0);
-    let big = ui.st.cfg.general.settings_big;
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    head.cut_right(2.0);
-    let (glyph, name) = if big { (g::RESTORE, tr("Restore")) } else { (g::MAXIMIZE, tr("Maximize")) };
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), glyph, name, Act::Maximize);
-    head.cut_right(2.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimize"), Act::Minimize);
     if a.w > COLUMN {
         a = rect(a.x + ((a.w - COLUMN) / 2.0).floor(), a.y, COLUMN, a.h);
-        head = rect(a.x, head.y, head.right() - a.x, head.h);
+        head = rect(a.x, head.y, a.w, head.h);
     }
-    ui.text(page(p).1, head, 20.0, 600, c.text);
+    head.cut_right(3.0 * BUTTON.0);
+    let found = (!query(ui.st).is_empty()).then(|| search(ui, a.w));
+    ui.text(if found.is_some() { tr("Search") } else { page(p).1 }, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting; its sections become the branches of its item on the left.
-    let (h, marks) = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, marks: vec![] };
-        rows(&mut l, p);
-        (1e5 - l.a.h, l.marks)
+    let (h, marks, hits) = {
+        let mut l = List::new(ui, rect(0.0, 0.0, a.w, 1e5), true, p);
+        match &found {
+            Some(f) => results(&mut l, f),
+            None => rows(&mut l, p),
+        }
+        (1e5 - l.a.h, l.marks, l.hits)
     };
+    ui.out.rows = hits.into_iter().map(|h| (h.title, h.y)).collect();
     nav(ui, side, p, &marks, (h + 12.0 - a.h).max(0.0), a.h);
     ui.out.body = Some((a, h + 12.0));
+}
+
+/// A button of the window: as wide and as high as this.
+const BUTTON: (f32, f32) = (40.0, 32.0);
+/// Minimize, maximize and close, in the corner where windows have them, with signs of one size and one weight.
+fn window_buttons(ui: &mut Ui, a: Rect) {
+    let big = ui.st.cfg.general.settings_big;
+    let (glyph, name) = if big { (g::RESTORE, tr("Restore")) } else { (g::MAXIMIZE, tr("Maximize")) };
+    let three = [(g::MINIMIZE, tr("Minimize"), Act::Minimize), (glyph, name, Act::Maximize), (g::SHUT, tr("Close"), Act::Close)];
+    let mut row = rect(a.right() - 12.0 - 3.0 * BUTTON.0, a.y + 12.0, 3.0 * BUTTON.0, BUTTON.1);
+    for (glyph, name, act) in three {
+        let r = row.cut_left(BUTTON.0);
+        ui.p.icon(glyph, r, 10.0, ui.c.text);
+        ui.spot(r, name, 10.0, act);
+    }
+}
+
+/// A row of the settings, as the search knows it.
+#[derive(Clone)]
+struct Hit {
+    page: Page,
+    /// The group it is folded into.
+    group: Option<u8>,
+    section: String,
+    title: String,
+    sub: String,
+    y: f32,
+}
+/// The most rows the search shows.
+const FOUND: usize = 40;
+/// The rows of all pages that have every word looked for; those with the words in their name come first.
+fn search(ui: &mut Ui, w: f32) -> Vec<Hit> {
+    let q = query(ui.st);
+    // Without its ending a word is found in its other forms too.
+    let stem = |w: &str| {
+        let n = w.chars().count();
+        w.chars().take(n - if n > 6 { 2 } else { (n > 3) as usize }).collect::<String>()
+    };
+    let words: Vec<String> = q.split_whitespace().map(stem).collect();
+    let mut v: Vec<(u8, Hit)> = vec![];
+    for p in Page::ALL {
+        let mut l = List::new(ui, rect(0.0, 0.0, w, 1e5), true, p);
+        l.every = true;
+        rows(&mut l, p);
+        for h in l.hits {
+            let title = plain(&h.title);
+            let all = plain(&format!("{} {} {} {}", h.title, h.sub, h.section, page(p).1));
+            if !words.iter().all(|w| all.contains(w.as_str())) || v.iter().any(|(_, o)| o.page == p && o.title == h.title) {
+                continue;
+            }
+            let rank = match () {
+                _ if title.starts_with(&q) => 0,
+                _ if words.iter().all(|w| title.contains(w.as_str())) => 1,
+                _ => 2,
+            };
+            v.push((rank, h));
+        }
+    }
+    v.sort_by_key(|h| h.0);
+    v.into_iter().take(FOUND).map(|h| h.1).collect()
+}
+/// What was found: each row says where it is, and a click goes there.
+fn results(l: &mut List, found: &[Hit]) {
+    if found.is_empty() {
+        return l.note(tr("Nothing found"));
+    }
+    for h in found {
+        let mut path = page(h.page).1.to_string();
+        if !h.section.is_empty() && h.section != path {
+            path = format!("{path} › {}", h.section);
+        }
+        if let Some(r) = l.card(&h.title, &path, 20.0) {
+            l.ui.p.icon(g::RIGHT, rect(r.right() - row_pad() - 12.0, r.y, 12.0, r.h), 10.0, l.ui.c.faint);
+            l.ui.spot(r, &h.title, ROW_RADIUS, Act::SettingsRow(h.page, h.group, h.title.clone())).detail = path;
+        }
+    }
 }
 
 /// The most sections a page has: the list on the left keeps room for them under any page.
@@ -85,13 +172,15 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
     let mut nav = side.inset(12.0, 12.0);
     let mut top = nav.cut_top(46.0);
     top.cut_left(8.0);
-    mark(ui, top.cut_left(22.0).center(20.0, 20.0));
+    crate::logo::reveal(ui, top.cut_left(28.0).center(32.0, 32.0));
     top.cut_left(8.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
-    nav.cut_top(8.0);
+    ui.text(crate::logo::NAME, top, 15.0, 600, c.text);
+    ui.field(nav.cut_top(34.0), Field::Settings, tr("Find a setting"), Some(g::SEARCH), 13.0);
+    nav.cut_top(10.0);
+    let looking = !query(st).is_empty();
     // Every page, and the sections of the one with the most, have to fit in the height of the panel.
     let pages = Page::ALL.len() as f32;
-    let step = ((nav.h - MOST_SECTIONS * 24.0) / pages).floor().clamp(26.0, 40.0);
+    let step = ((nav.h - MOST_SECTIONS * 24.0) / pages).floor().clamp(23.0, 40.0);
     let sub = ((nav.h - step * pages) / MOST_SECTIONS).floor().clamp(24.0, 32.0);
     // One section alone is the page itself.
     let has = marks.len() >= 2;
@@ -107,15 +196,15 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
         }
     });
     for x in Page::ALL {
-        let r = nav.cut_top(step).inset(0.0, 2.0);
-        let on = x == p;
+        let r = nav.cut_top(step).inset(0.0, 1.0);
+        let on = x == p && !looking;
         let (gl, name) = page(x);
         if on {
-            ui.out.ring = Some((r, 12.0));
+            ui.p.fill(r, 10.0, c.accent.alpha(0.24));
         }
         let act = if on && has { Act::FoldSettings } else { Act::Open(What::Settings(x)) };
         ui.spot(r, name, 12.0, act).role = Role::Radio(on);
-        let mut q = r.inset(12.0, 0.0);
+        let mut q = r.inset(super::clear(12.0, 10.0, r.h), 0.0);
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(12.0);
         if on && has {
@@ -137,7 +226,8 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
             let mut q = rect(r.x + 40.0, r.y, r.w - 44.0, r.h);
             ui.p.icon(*glyph, q.cut_left(16.0), 13.0, if here { c.accent } else { c.faint });
             q.cut_left(10.0);
-            ui.text(label, q, 12.5, if here { 600 } else { 400 }, if here { c.text } else { c.dim });
+            let size = ui.fitted(label, q.w, 12.5, if here { 600 } else { 400 }, 0.86);
+            ui.text(label, q, size, if here { 600 } else { 400 }, if here { c.text } else { c.dim });
         }
         // A thin line down from the page to its sections, as from a folder to what is in it.
         ui.p.fill(rect(r.x + 20.5, from + 2.0, 1.0, nav.y - from - 6.0), 0.5, c.line);
@@ -146,7 +236,12 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false, marks: vec![] }, p);
+    let found = (!query(ui.st).is_empty()).then(|| search(ui, a.w));
+    let mut l = List::new(ui, a, false, p);
+    match found {
+        Some(f) => results(&mut l, &f),
+        None => rows(&mut l, p),
+    }
 }
 
 struct List<'u, 'a, 'p> {
@@ -155,11 +250,91 @@ struct List<'u, 'a, 'p> {
     dry: bool,
     /// The sections met while measuring: their icon, name and how far down the page they begin.
     marks: Vec<(char, String, f32)>,
+    /// For the search: every group is unfolded.
+    every: bool,
+    page: Page,
+    /// The group of islands the rows are in now.
+    group: Option<u8>,
+    /// The rows met while measuring.
+    hits: Vec<Hit>,
 }
+
+/// How far the rows of a group stand in.
+const INDENT: f32 = 18.0;
+/// The groups of islands: all of them but the games, which have a page of their own.
+const GROUPS: [&[Island]; 6] = [
+    &[Island::System, Island::Cpu, Island::Memory, Island::Disk, Island::Network],
+    &[Island::Weather, Island::Air],
+    &[Island::Timer, Island::Alarm],
+    &[Island::Clip, Island::Snip, Island::Calculator, Island::Clean, Island::Wallpaper],
+    &[Island::Ai, Island::Github, Island::ScreenTime],
+    &[Island::Charge, Island::Layout],
+];
 
 type Pick<'x> = (&'x str, bool, Change);
 
+impl<'u, 'a, 'p> List<'u, 'a, 'p> {
+    fn new(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool, page: Page) -> Self {
+        List { ui, a, dry, marks: vec![], every: false, page, group: None, hits: vec![] }
+    }
+}
 impl List<'_, '_, '_> {
+    /// A row begins here: the search finds it by its name and by what is said under it.
+    fn met(&mut self, title: &str, sub: &str) {
+        if self.dry {
+            let section = self.marks.last().map_or(String::new(), |m| m.1.clone());
+            self.hits.push(Hit { page: self.page, group: self.group, section, title: title.into(), sub: sub.into(), y: self.a.y });
+        }
+    }
+    /// The card of a row. The one the search led to is lit.
+    fn back(&self, r: Rect, title: &str) {
+        self.ui.p.fill(r, ROW_RADIUS, self.ui.c.card);
+        if self.ui.st.settings_found.as_deref() == Some(title) {
+            self.ui.p.fill(r, ROW_RADIUS, self.ui.c.accent.alpha(0.2));
+        }
+    }
+    /// Islands of one kind behind one row: what of them is on the bar, and a click unfolds them.
+    fn unfold(&mut self, n: u8, glyph: char, title: &str, on: Vec<&str>) -> bool {
+        let open = self.every || self.ui.st.settings_group == Some(n);
+        let sub = if on.is_empty() { tr("Not on the bar").to_string() } else { on.join(", ") };
+        // Found by the search, it is unfolded.
+        self.group = Some(n);
+        self.met(title, &sub);
+        self.group = None;
+        let gap = super::room(8.0);
+        let r = self.a.cut_top(super::room(56.0) + gap).inset(0.0, gap / 2.0);
+        if !self.dry {
+            let c = self.ui.c;
+            self.back(r, title);
+            let mut q = r.inset(row_pad(), 0.0);
+            self.ui.p.icon(glyph, q.cut_left(20.0), 16.0, if on.is_empty() { c.dim } else { c.accent });
+            q.cut_left(14.0);
+            self.ui.p.icon(if open { g::DOWN } else { g::RIGHT }, q.cut_right(14.0), 10.0, c.dim);
+            q.cut_right(8.0);
+            let y = q.cy() - 19.0;
+            self.ui.text(title, rect(q.x, y, q.w, 20.0), 13.5, 400, c.text);
+            self.ui.text(&sub, rect(q.x, y + 20.0, q.w, 18.0), 12.0, 400, c.faint);
+            let s = self.ui.spot(r, title, ROW_RADIUS, Act::Group(n));
+            s.role = Role::Toggle(open);
+            s.detail = sub;
+        }
+        if open {
+            self.group = Some(n);
+            self.a.cut_left(INDENT);
+        }
+        open
+    }
+    fn folded(&mut self) {
+        self.group = None;
+        self.a = rect(self.a.x - INDENT, self.a.y, self.a.w + INDENT, self.a.h);
+    }
+    /// Switches for some islands.
+    fn islands(&mut self, list: &[(Island, &str)]) {
+        for &(i, sub) in list {
+            let on = self.ui.st.cfg.bar.order.contains(&i);
+            self.island(island_name(i), sub, i, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+        }
+    }
     fn section(&mut self, glyph: char, s: &str) {
         if self.dry {
             self.marks.push((glyph, s.to_string(), self.a.y));
@@ -179,24 +354,44 @@ impl List<'_, '_, '_> {
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
+        self.card(title, sub, ctl).map(|r| r.inset(row_pad(), 0.0))
+    }
+    /// How much more than one line takes what is said under a name, where it is as wide as `w`.
+    fn longer(&self, sub: &str, w: f32) -> f32 {
+        if sub.is_empty() || w <= 0.0 || self.ui.fitted(sub, w, 12.0, 400, 0.93) < 12.0 || self.ui.p.measure(sub, 12.0, 400) <= w {
+            return 0.0;
+        }
+        let line = self.ui.p.shared().measure("A", 12.0, 400, Some(w)).1;
+        // Three lines are the most: more would be a page of its own.
+        (self.ui.p.shared().measure(sub, 12.0, 400, Some(w)).1 - line).clamp(0.0, 2.0 * line).ceil()
+    }
+    /// What is said under a name, on as many lines as `longer` made room for.
+    fn under(&self, sub: &str, r: Rect, more: f32) {
+        let c = self.ui.c.faint;
+        if more > 0.0 {
+            self.ui.para(sub, rect(r.x, r.y + 1.0, r.w, r.h + more), 12.0, c);
+        } else {
+            self.ui.text(sub, r, 12.0, 400, c);
+        }
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
+        self.met(title, sub);
         let (gap, drawn) = (super::room(8.0), if sub.is_empty() { 44.0 } else { 56.0 });
-        let r = self.a.cut_top(super::room(drawn) + gap).inset(0.0, gap / 2.0);
+        let more = self.longer(sub, self.a.w - 2.0 * row_pad() - ctl - 14.0);
+        let r = self.a.cut_top(super::room(drawn) + more + gap).inset(0.0, gap / 2.0);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
-        let q = r.inset(ROW_PAD, 0.0);
+        self.back(r, title);
+        let q = r.inset(row_pad(), 0.0);
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
-            let y = q.cy() - 19.0;
+            let y = q.cy() - 19.0 - more / 2.0;
             self.ui.text(title, rect(q.x, y, w, 20.0), 13.5, 400, c.text);
-            self.ui.text(sub, rect(q.x, y + 20.0, w, 18.0), 12.0, 400, c.faint);
+            self.under(sub, rect(q.x, y + 20.0, w, 18.0), more);
         }
         Some(r)
     }
@@ -205,7 +400,7 @@ impl List<'_, '_, '_> {
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 44.0) {
-            self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
+            self.ui.toggle(r, row_pad(), ROW_RADIUS, on, title, act);
         }
     }
     /// An island: whether it is on the bar, and as its icon alone or with text.
@@ -219,7 +414,7 @@ impl List<'_, '_, '_> {
         let short = i == Island::Clip && self.ui.st.cfg.bar.clip_name;
         let w = if worded.is_some() { names.iter().map(|n| self.ui.p.measure(n.0, 12.5, 600)).fold(0.0, f32::max) * names.len() as f32 + 26.0 * names.len() as f32 } else { 0.0 };
         let Some(r) = self.card(title, sub, 44.0 + if w > 0.0 { w + 14.0 } else { 0.0 }) else { return };
-        self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
+        self.ui.toggle(r, row_pad(), ROW_RADIUS, on, title, act);
         if let Some(now) = worded {
             let v = names.into_iter().map(|(l, text, name)| {
                 let act = Act::Set(Rc::new(move |c: &mut Config| {
@@ -232,13 +427,13 @@ impl List<'_, '_, '_> {
             });
             let v: Vec<_> = v.collect();
             let from = self.ui.out.spots.len();
-            self.ui.segments(rect(r.right() - ROW_PAD - 56.0 - w, r.cy() - 16.0, w, 32.0), &v);
+            self.ui.segments(rect(r.right() - row_pad() - 56.0 - w, r.cy() - 16.0, w, 32.0), &v);
             self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
-        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
+        let w = (w * items.len() as f32).min((self.a.w - 32.0) * 0.62);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
@@ -249,17 +444,19 @@ impl List<'_, '_, '_> {
     }
     /// A choice with too many answers for the side of a row: they go under the title, across the whole card.
     fn choices(&mut self, title: &str, sub: &str, items: &[Pick]) {
+        self.met(title, sub);
         let (gap, drawn) = (super::room(8.0), if sub.is_empty() { 88.0 } else { 100.0 });
-        let r = self.a.cut_top(super::room(drawn) + gap).inset(0.0, gap / 2.0);
+        let more = self.longer(sub, self.a.w - 2.0 * row_pad());
+        let r = self.a.cut_top(super::room(drawn) + more + gap).inset(0.0, gap / 2.0);
         if self.dry {
             return;
         }
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
-        let q = r.inset(ROW_PAD, 0.0);
+        self.back(r, title);
+        let q = r.inset(row_pad(), 0.0);
         self.ui.text(title, rect(q.x, q.y + 10.0, q.w, 20.0), 13.5, 400, c.text);
         if !sub.is_empty() {
-            self.ui.text(sub, rect(q.x, q.y + 30.0, q.w, 18.0), 12.0, 400, c.faint);
+            self.under(sub, rect(q.x, q.y + 30.0, q.w, 18.0), more);
         }
         let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
         let from = self.ui.out.spots.len();
@@ -287,7 +484,7 @@ impl List<'_, '_, '_> {
         self.ui.p.icon(g::DOWN, rect(r.right() - 32.0, r.y, 20.0, r.h), 10.0, c.dim);
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
-        let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
+        let w = (self.a.w - 2.0 * row_pad()) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
             self.ui.field(rect(q.right() - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
             if let Some(s) = self.ui.out.spots.last_mut() {
@@ -322,10 +519,14 @@ fn liquid(l: &mut List) {
     let mut mine: Vec<Pick> = names.iter().enumerate().map(|(i, n)| -> Pick { (n.as_str(), lq.slot == Some(i), Rc::new(move |c: &mut Config| c.look.liquid.take(i))) }).collect();
     let fresh = !lq.saved.iter().any(|v| *v == lq.values());
     if lq.saved.len() < LiquidPreset::SLOTS && fresh {
-        mine.push((tr("+ Save current"), false, Rc::new(|c: &mut Config| {
-            c.look.liquid.slot = None;
-            c.look.liquid.keep();
-        })));
+        mine.push((
+            tr("+ Save current"),
+            false,
+            Rc::new(|c: &mut Config| {
+                c.look.liquid.slot = None;
+                c.look.liquid.keep();
+            }),
+        ));
     }
     let sub = if lq.saved.is_empty() { tr("Set the sliders, then keep the look") } else { "" };
     if !mine.is_empty() {
@@ -357,7 +558,11 @@ fn liquid(l: &mut List) {
     if st.cfg.look.glass == Glass::Live {
         l.toggle(tr("Bend what is really behind"), tr("Sharp, from the screen; uses the graphics card"), lq.honest, |c| c.look.liquid.honest ^= true);
         if lq.honest && !lq.off() {
-            l.note(if st.honest { tr("Smooth is now left out of screenshots and streams, so that the glass does not see itself.") } else { tr("The screen could not be looked at, so the glass only imitates it.") });
+            l.note(if st.honest {
+                tr("Glide Island is now left out of screenshots and streams, so that the glass does not see itself.")
+            } else {
+                tr("The screen could not be looked at, so the glass only imitates it.")
+            });
         }
     }
 }
@@ -381,7 +586,11 @@ fn look_name(lq: &Liquid, i: usize) -> String {
     lq.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tr("Mine {}").replace("{}", &(i + 1).to_string()))
 }
 fn profile_name(p: &Profile, i: usize) -> String {
-    if p.name.is_empty() { tr("Profile {}").replace("{}", &(i + 1).to_string()) } else { p.name.clone() }
+    if p.name.is_empty() {
+        tr("Profile {}").replace("{}", &(i + 1).to_string())
+    } else {
+        p.name.clone()
+    }
 }
 fn part_name(p: Part) -> (&'static str, &'static str) {
     match p {
@@ -402,19 +611,28 @@ fn profiles(l: &mut List) {
     if pr.saved.len() < Profiles::MOST {
         tabs.push((tr("+ New"), false, Rc::new(|c: &mut Config| Profiles::add(c))));
     }
-    l.pick(tr("My profiles"), if pr.saved.is_empty() { tr("All of how Smooth looks, put on with one click") } else { "" }, &tabs);
+    l.pick(tr("My profiles"), if pr.saved.is_empty() { tr("All of how Glide Island looks, put on with one click") } else { "" }, &tabs);
     let Some(i) = pr.on.filter(|i| *i < pr.saved.len()) else { return };
     let p = &pr.saved[i];
     l.field(tr("Name"), "", Field::ProfileName, &tr("Profile {}").replace("{}", &(i + 1).to_string()));
     for part in Part::ALL {
         let (title, sub) = part_name(part);
         let has = p.has(part);
-        l.switch(title, sub, has, Act::Set(Rc::new(move |c: &mut Config| {
-            let now = c.clone();
-            if let Some(p) = c.profiles.saved.get_mut(i) {
-                if has { p.drop_part(part) } else { p.keep(part, &now) }
-            }
-        })));
+        l.switch(
+            title,
+            sub,
+            has,
+            Act::Set(Rc::new(move |c: &mut Config| {
+                let now = c.clone();
+                if let Some(p) = c.profiles.saved.get_mut(i) {
+                    if has {
+                        p.drop_part(part)
+                    } else {
+                        p.keep(part, &now)
+                    }
+                }
+            })),
+        );
     }
     if !p.worn(&st.cfg) {
         let keep = Act::Set(Rc::new(move |c: &mut Config| {
@@ -463,6 +681,8 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Snip => tr("Screenshot"),
         Island::Clip => tr("Last copied text"),
         Island::Air => tr("Air quality"),
+        Island::Timer => tr("Timer and focus"),
+        Island::Alarm => tr("Alarm"),
     }
 }
 
@@ -475,7 +695,7 @@ fn air_steps(l: &mut List) {
     }
     let (c, ui) = (l.ui.c, &*l.ui);
     ui.p.fill(r, ROW_RADIUS, c.card);
-    let q = r.inset(ROW_PAD, 0.0);
+    let q = r.inset(row_pad(), 0.0);
     let (between, h) = (28.0, 70.0);
     let w = (q.w - 2.0 * between) / 3.0;
     for (i, label) in [tr("Sign in"), tr("Create a Community key"), tr("Press Copy")].into_iter().enumerate() {
@@ -540,7 +760,7 @@ fn action_name(a: Action) -> &'static str {
         Action::EdgeTop => tr("Hide the top edge"),
         Action::EdgeLeft => tr("Hide the left edge"),
         Action::EdgeRight => tr("Hide the right edge"),
-        Action::Settings => tr("Smooth settings"),
+        Action::Settings => tr("Glide Island settings"),
     }
 }
 
@@ -569,8 +789,8 @@ fn shortcut(l: &mut List, a: Action) {
     let changed = keys != a.default_keys();
     let (title, shown) = (action_name(a), keys.map(|k| k.shown()));
     let sub = match keys.and_then(|k| k.clash()) {
-        Some(Clash::Windows) => tr("Windows uses these keys too; Smooth goes first"),
-        Some(Clash::Programs) => tr("Programs may use these keys; Smooth goes first"),
+        Some(Clash::Windows) => tr("Windows uses these keys too; Glide Island goes first"),
+        Some(Clash::Programs) => tr("Programs may use these keys; Glide Island goes first"),
         Some(Clash::AltGr) => tr("On some layouts these keys type a letter"),
         None => "",
     };
@@ -584,7 +804,19 @@ fn shortcut(l: &mut List, a: Action) {
     if recording {
         l.ui.p.stroke(r, 9.0, 1.5, c.accent);
     }
-    l.ui.center(label, r, 12.5, 600, if recording { c.accent } else if keys.is_some() { c.text } else { c.faint });
+    l.ui.center(
+        label,
+        r,
+        12.5,
+        600,
+        if recording {
+            c.accent
+        } else if keys.is_some() {
+            c.text
+        } else {
+            c.faint
+        },
+    );
     if changed && !recording {
         q.cut_right(w + 6.0);
         let name = tr("Back to default");
@@ -626,7 +858,6 @@ fn rows(l: &mut List, p: Page) {
             l.section(g::SCREEN, "Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
-            l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
             l.section(g::UNDO, tr("Defaults"));
             let title = tr("Reset all settings");
             let back = if st.reset_kept { tr("Puts everything back as it was before the reset") } else { tr("Works after a reset: puts everything back as it was") };
@@ -718,13 +949,18 @@ fn rows(l: &mut List, p: Page) {
                     let key = d.key.clone();
                     let title = if d.name.is_empty() { format!("{} {}", tr("Screen"), n + 2) } else { d.name.clone() };
                     let sub = display(&smooth_platform::power::Display { name: String::new(), ..d.clone() }, n + 2, Some(first));
-                    l.switch(&title, &sub, st.has_bar(d), Act::Set(Rc::new(move |c| {
-                        let off = &mut c.bar.screens_off;
-                        match off.iter().position(|k| *k == key) {
-                            Some(at) => drop(off.remove(at)),
-                            None => off.push(key.clone()),
-                        }
-                    })));
+                    l.switch(
+                        &title,
+                        &sub,
+                        st.whole_bar(d),
+                        Act::Set(Rc::new(move |c| {
+                            let off = &mut c.bar.screens_off;
+                            match off.iter().position(|k| *k == key) {
+                                Some(at) => drop(off.remove(at)),
+                                None => off.push(key.clone()),
+                            }
+                        })),
+                    );
                 }
             }
             if cfg.bar.all_screens {
@@ -773,59 +1009,69 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.pill, bar.pill; tr("Short") => PillSize::Short, tr("Medium") => PillSize::Medium, tr("Long") => PillSize::Long),
             );
             if !cfg.bar.docks.is_empty() || !cfg.bar.homes.is_empty() {
-                l.button(tr("Islands apart from the bar"), tr("And those on one screen only"), tr("Bring back"), Act::Set(Rc::new(|c| {
-                    c.bar.docks.clear();
-                    c.bar.homes.clear();
-                })));
+                l.button(
+                    tr("Islands apart from the bar"),
+                    tr("And those on one screen only"),
+                    tr("Bring back"),
+                    Act::Set(Rc::new(|c| {
+                        c.bar.docks.clear();
+                        c.bar.homes.clear();
+                    })),
+                );
             }
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            let gauge = |i: &Island| Gauges::PARTS.contains(i) || *i == Island::System;
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray && !gauge(i)) {
-                let on = cfg.bar.order.contains(&i);
-                l.island(island_name(i), "", i, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-                if on && i == Island::Clip {
-                    l.toggle(tr("Hide passwords"), tr("What looks like a password or a key gets stars on the island"), cfg.bar.clip_mask, |c| c.bar.clip_mask ^= true);
-                }
-            }
+            let shown = |n: usize| -> Vec<&'static str> { GROUPS[n].iter().filter(|i| cfg.bar.order.contains(i)).map(|i| island_name(*i)).collect() };
             // Processor, memory, disks and network: four islands, or one with a small task manager.
             let merged = cfg.bar.merged();
-            l.island(
-                tr("Resources as one island"),
-                tr("A click shows what loads the computer"),
-                Island::System,
-                merged,
-                Act::Set(Rc::new(move |c| if merged { c.bar.split_gauges() } else { c.bar.merge_gauges() })),
-            );
-            for i in Gauges::PARTS {
-                if merged {
-                    l.switch(island_name(i), tr("On the resources island"), cfg.bar.gauges.has(i), Act::Set(Rc::new(move |c| c.bar.gauges.flip(i))));
-                } else {
-                    let on = cfg.bar.order.contains(&i);
-                    l.island(island_name(i), "", i, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-                }
-            }
-            if cfg.bar.order.contains(&Island::Disk) || merged && cfg.bar.gauges.disk {
-                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
-            }
-            if cfg.bar.order.contains(&Island::Charge) {
-                l.button(tr("Devices battery"), "", tr("Set up"), Act::Open(What::Settings(Page::Devices)));
-            }
-            l.button(tr("Keyboard layout"), "", tr("Set up"), Act::Open(What::Settings(Page::Layout)));
-            l.section(g::GAMEPAD, tr("Games"));
-            l.toggle(tr("Pinned games apart"), tr("In a panel of their own: drag its top to the other side, its edge to widen it"), cfg.library.shelf, |c| c.library.shelf ^= true);
-            if cfg.library.shelf {
-                l.pick(tr("Side of the pinned games"), "", picks!(cfg.library.shelf_left, library.shelf_left; tr("Left") => true, tr("Right") => false));
-            }
-            l.note(tr("Whose games the Games island shows. Only what the launchers keep on this computer is read."));
-            for x in smooth_core::config::Launcher::ALL {
-                let on = cfg.library.launchers.contains(&x);
-                let there = st.games.is_none() || st.launchers.contains(&x);
-                l.switch(
-                    x.name(),
-                    if there { "" } else { tr("Not found on this computer") },
-                    on,
-                    Act::Set(Rc::new(move |c| if on { c.library.launchers.retain(|l| *l != x) } else { c.library.launchers.push(x) })),
+            let parts = if merged { Gauges::PARTS.into_iter().filter(|i| cfg.bar.gauges.has(*i)).map(island_name).collect() } else { shown(0) };
+            let parts = if merged && parts.is_empty() { vec![tr("As one island")] } else { parts };
+            if l.unfold(0, g::SPEED, tr("Resources"), parts) {
+                l.island(
+                    tr("Resources as one island"),
+                    tr("A click shows what loads the computer"),
+                    Island::System,
+                    merged,
+                    Act::Set(Rc::new(move |c| if merged { c.bar.split_gauges() } else { c.bar.merge_gauges() })),
                 );
+                for i in Gauges::PARTS {
+                    if merged {
+                        l.switch(island_name(i), tr("On the resources island"), cfg.bar.gauges.has(i), Act::Set(Rc::new(move |c| c.bar.gauges.flip(i))));
+                    } else {
+                        l.islands(&[(i, "")]);
+                    }
+                }
+                if cfg.bar.order.contains(&Island::Disk) || merged && cfg.bar.gauges.disk {
+                    l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+                }
+                l.folded();
+            }
+            if l.unfold(1, g::SUN, tr("Weather and air"), shown(1)) {
+                l.islands(&[(Island::Weather, ""), (Island::Air, "")]);
+                l.button(tr("Weather and accounts"), "", tr("Set up"), Act::Open(What::Settings(Page::Feeds)));
+                l.folded();
+            }
+            if l.unfold(2, g::TIMER, tr("Timer, focus and alarm"), shown(2)) {
+                l.islands(&[(Island::Timer, tr("Always on the bar; one click starts the focus")), (Island::Alarm, tr("Always on the bar; a click opens the home panel"))]);
+                l.folded();
+            }
+            if l.unfold(3, g::TILES, tr("Tools"), shown(3)) {
+                l.islands(&[(Island::Clip, "")]);
+                if cfg.bar.order.contains(&Island::Clip) {
+                    l.toggle(tr("Hide passwords"), tr("What looks like a password or a key gets stars on the island"), cfg.bar.clip_mask, |c| c.bar.clip_mask ^= true);
+                }
+                l.islands(&[(Island::Snip, ""), (Island::Calculator, ""), (Island::Clean, ""), (Island::Wallpaper, "")]);
+                l.folded();
+            }
+            if l.unfold(4, g::REPORT, tr("Information"), shown(4)) {
+                l.islands(&[(Island::Ai, ""), (Island::Github, ""), (Island::ScreenTime, "")]);
+                l.folded();
+            }
+            if l.unfold(5, g::MOUSE, tr("Devices and layout"), shown(5)) {
+                l.islands(&[(Island::Charge, "")]);
+                l.button(tr("Devices battery"), "", tr("Set up"), Act::Open(What::Settings(Page::Devices)));
+                l.islands(&[(Island::Layout, "")]);
+                l.button(tr("Keyboard layout"), "", tr("Set up"), Act::Open(What::Settings(Page::Layout)));
+                l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+                l.folded();
             }
             l.section(g::APPS, tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
@@ -837,39 +1083,69 @@ fn rows(l: &mut List, p: Page) {
                 let color = l.ui.c.text;
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
-            l.pick(
-                tr("Icons at once"),
-                tr("The wheel brings the others"),
-                picks!(cfg.bar.apps_most, bar.apps_most; tr("All that fit") => 0, "4" => 4, "6" => 6, "8" => 8, "10" => 10, "12" => 12),
-            );
+            l.pick(tr("Icons at once"), tr("The wheel brings the others"), picks!(cfg.bar.apps_most, bar.apps_most; tr("All that fit") => 0, "4" => 4, "6" => 6, "8" => 8, "10" => 10, "12" => 12));
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
                 l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
             }
         }
+        Page::Games => {
+            l.section(g::GAMEPAD, tr("Games"));
+            l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.islands(&[(Island::Games, tr("Opens the library of games"))]);
+            games_icon(l);
+            l.section(g::PIN, tr("Pinned games"));
+            l.islands(&[(Island::Shelf, tr("Pinned games right on the bar"))]);
+            l.toggle(tr("Pinned games apart"), tr("In a panel of their own: drag its top to the other side, its edge to widen it"), cfg.library.shelf, |c| c.library.shelf ^= true);
+            if cfg.library.shelf {
+                l.pick(tr("Side of the pinned games"), "", picks!(cfg.library.shelf_left, library.shelf_left; tr("Left") => true, tr("Right") => false));
+            }
+            l.section(g::APPS, tr("Launchers"));
+            l.note(tr("Whose games the Games island shows. Only what the launchers keep on this computer is read."));
+            for x in smooth_core::config::Launcher::ALL {
+                let on = cfg.library.launchers.contains(&x);
+                let there = st.games.is_none() || st.launchers.contains(&x);
+                l.switch(
+                    x.name(),
+                    if there { "" } else { tr("Not found on this computer") },
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.library.launchers.retain(|l| *l != x) } else { c.library.launchers.push(x) })),
+                );
+            }
+        }
         Page::Home => {
+            l.section(g::HOME, tr("Dynamic island"));
+            l.toggle(tr("Panels grow out of the islands"), tr("The home panel, Start and quick settings open out of their island. Off: in a window over it"), cfg.bar.dynamic, |c| {
+                c.bar.dynamic ^= true
+            });
             l.section(g::HOME, tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
+            l.toggle(tr("Timer, focus and alarm"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.note(tr("The calendar and tasks are by the clock: point at the date, click it to write something down."));
             l.section(g::FOCUS, tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
+            l.toggle(tr("Icon beside the countdown"), tr("On the timer, the focus and the alarm"), cfg.bar.count_icon, |c| c.bar.count_icon ^= true);
         }
         Page::Search => {
             l.section(g::SEARCH, tr("Search"));
-            l.pick(
+            l.choices(
                 tr("Search the web with"),
                 "",
-                picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
+                picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, tr("Yandex") => Engine::Yandex, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.section(g::GLOBE, tr("Maps"));
+            l.pick(tr("Open maps with"), tr("In a window of Glide Island, around your town"), picks!(cfg.search.maps, search.maps; tr("Yandex") => Maps::Yandex, "Google" => Maps::Google));
+            l.button(tr("Maps"), tr("Also in Start: “maps” and a place"), tr("Open"), Act::Maps(String::new()));
             l.section(g::INFO, tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
         Page::Start => {
+            l.section(g::BRUSH, tr("Start button"));
+            start_icons(l);
             l.section(g::TILES, tr("Start"));
             l.pick(tr("Icons in Start"), "", picks!(cfg.bar.start_size, bar.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
             l.pick(
@@ -891,7 +1167,11 @@ fn rows(l: &mut List, p: Page) {
         Page::Layout => {
             let on = cfg.bar.order.contains(&Island::Layout);
             l.section(g::TASKBAR, tr("Bar"));
-            l.switch(tr("Layout island on the bar"), tr("Otherwise it sits beside the clock"), on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Layout) } else { c.bar.order.push(Island::Layout) })));
+            l.pick(
+                tr("Where to show"),
+                "",
+                &[(tr("Own island"), on, Rc::new(|c: &mut Config| c.bar.layout_apart(true)) as Change), (tr("By the clock"), !on, Rc::new(|c: &mut Config| c.bar.layout_apart(false)))],
+            );
             l.pick(tr("Letters"), "", picks!(cfg.bar.layout_letters, bar.layout_letters; tr("Three") => LayoutLetters::Three, tr("Two") => LayoutLetters::Two));
             l.toggle(tr("Country flag"), tr("Beside the letters"), cfg.bar.layout_flag, |c| c.bar.layout_flag ^= true);
             l.toggle(tr("Always in Latin letters"), tr("RUS instead of РУС"), cfg.bar.layout_latin, |c| c.bar.layout_latin ^= true);
@@ -934,13 +1214,19 @@ fn rows(l: &mut List, p: Page) {
         Page::Devices => {
             let on = cfg.bar.order.contains(&Island::Charge);
             l.section(g::TASKBAR, tr("Bar"));
-            l.switch(tr("Battery island on the bar"), tr("Headsets, mice and keyboards on Bluetooth or their own dongle"), on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Charge) } else { c.bar.order.push(Island::Charge) })));
+            l.switch(
+                tr("Battery island on the bar"),
+                tr("Headsets, mice and keyboards on Bluetooth or their own dongle"),
+                on,
+                Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Charge) } else { c.bar.order.push(Island::Charge) })),
+            );
             l.pick(tr("Look"), "", picks!(cfg.bar.charge_style, bar.charge_style; tr("Battery") => ChargeStyle::Battery, tr("Half ring") => ChargeStyle::Arc));
             l.toggle(tr("Device names"), tr("On the battery island"), cfg.bar.charge_name, |c| c.bar.charge_name ^= true);
             l.toggle(tr("Device icons"), tr("On the battery island"), cfg.bar.charge_icon, |c| c.bar.charge_icon ^= true);
             if cfg.bar.charge_style == ChargeStyle::Battery {
                 l.toggle(tr("Percent inside the battery"), "", cfg.bar.charge_percent, |c| c.bar.charge_percent ^= true);
             }
+            l.toggle(tr("Colour by charge"), tr("Red below 33%, yellow below 66%, green above"), cfg.bar.charge_color, |c| c.bar.charge_color ^= true);
             l.section(g::MOUSE, tr("Found now"));
             if st.charged.is_empty() {
                 l.note(tr("No devices that report their battery"));
@@ -954,11 +1240,26 @@ fn rows(l: &mut List, p: Page) {
                 l.row(&d.name, &sub, 0.0);
             }
             l.note(tr("A device that falls asleep keeps its last level, drawn faint, until it answers again."));
+            l.section(g::INFO, tr("Supported devices"));
+            for (maker, products) in smooth_platform::brands::SUPPORTED {
+                // Names are the same in every language; what they are is told after them.
+                let sub = if products == "2.4G" { tr("Mice and keyboards on a 2.4 GHz receiver").to_string() } else { products.to_string() };
+                l.row(maker, &sub, 0.0);
+            }
+            l.row("Xbox", tr("Gamepads on a wireless adapter, in steps of about a third"), 0.0);
+            l.row("Bluetooth", tr("Any device whose charge Windows shows"), 0.0);
+            l.note(tr("Other devices appear by themselves if they report their charge over Bluetooth. Wired devices have no battery, so they are not listed."));
         }
         Page::Alerts => {
             l.section(g::BELL, tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            let (on, apart) = (cfg.alerts.in_pill, cfg.alerts.apart);
+            let place = |on: bool, apart: bool| -> Change { Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.apart) = (on, apart)) };
+            l.choices(
+                tr("Where to show"),
+                tr("Hidden ones stay in the list of the home panel"),
+                &[(tr("On the island"), on && !apart, place(true, false)), (tr("In a separate window"), on && apart, place(true, true)), (tr("Do not show"), !on, place(false, false))],
+            );
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
@@ -995,12 +1296,17 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+Shift+S, Print Screen", tr("Glide Island’s own screenshot tool instead of the Snipping Tool"), cfg.general.snip, |c| c.general.snip ^= true);
+            if cfg.general.snip {
+                l.toggle(tr("Open screenshots in a window"), tr("Choose a part and it opens in the editor. Off: draw right on the screen"), cfg.general.snip_window, |c| c.general.snip_window ^= true);
+            }
             l.section(g::KEYBOARD, tr("Built in"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("New window of that app")),
                 ("Win + A", tr("Quick settings")),
+                ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Alt + Tab", tr("Switch windows")),
@@ -1101,6 +1407,8 @@ fn rows(l: &mut List, p: Page) {
                 air_steps(l);
                 l.button(tr("Get a key"), tr("Sign in, copy the key, and it is filled in by itself"), tr("Connect IQAir"), Act::AirKey(true));
                 l.button(tr("With Google, or already signed in"), tr("Copy the key there within 15 minutes"), tr("Open in the browser"), Act::AirKey(false));
+            } else {
+                l.button(tr("IQAir account"), tr("Removes the key from this computer and turns air quality off"), tr("Log out"), Act::AirOut);
             }
             l.button(tr("Map of the air"), tr("Stations and pollution around your town"), tr("Open"), Act::AirMap);
             let own = cfg.bar.order.contains(&Island::Air);
@@ -1166,17 +1474,31 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(g::GLOBE, tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), air quality (IQAir), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("The author of this modification has no servers and receives nothing. A request goes straight to the service, and only while its function is switched on."));
+            for (what, goes) in [
+                (tr("New versions"), tr("GitHub sees your address and the name of the program")),
+                (tr("Weather"), tr("Open-Meteo: the town you look for, then its coordinates")),
+                (tr("Air quality"), tr("IQAir: your key and the coordinates of the town")),
+                (tr("Maps"), tr("Windy, IQAir, Yandex or Google: the coordinates of the town and what you look for there")),
+                (tr("Search by picture"), tr("Yandex or Google: the part of the screenshot you chose, when you press the button")),
+                ("GitHub", tr("The user name you entered")),
+                (tr("Calendars"), tr("Only the addresses you added")),
+                (tr("AI limits"), tr("Only the addresses you added")),
+                (tr("Search"), tr("The engine you chose, in your browser")),
+            ] {
+                l.row(what, goes, 0.0);
+            }
+            l.button(tr("Privacy policy"), tr("The whole text, in the browser"), tr("Read"), Act::Policy);
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(g::INFO, smooth_core::APP);
+            l.section(g::INFO, crate::logo::NAME);
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Glide Island {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
@@ -1185,12 +1507,40 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+            l.section(g::PERSON, tr("Authors"));
+            l.button("Kraucifer", tr("Author of this modification"), "GitHub", Act::Url("https://github.com/Kraucifer".into()));
+            l.button("fursonek", tr("Author of Smooth, the program this one is made from"), "GitHub", Act::Url("https://github.com/fursonek/smooth".into()));
         }
     }
 }
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// What the island of games wears: a gamepad, Steam, or a picture from the disk.
+fn games_icon(l: &mut List) {
+    const KEY: &str = super::bar::GAMES;
+    let st = l.ui.st;
+    let own = st.cfg.bar.icons.contains_key(KEY);
+    let steam = st.cfg.library.steam_icon;
+    let to = |steam: bool| {
+        Act::Set(Rc::new(move |c: &mut Config| {
+            c.library.steam_icon = steam;
+            c.bar.icons.remove(KEY);
+        }))
+    };
+    let mut v = vec![(tr("Gamepad").to_string(), !own && !steam, to(false))];
+    if st.steam.is_some() {
+        v.push(("Steam".into(), !own && steam, to(true)));
+    }
+    v.push((tr("Own…").into(), own, Act::ChooseIcon(KEY.into())));
+    let title = tr("Icon of the games island");
+    let w = (v.iter().map(|i| l.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0) * v.len() as f32;
+    let Some(q) = l.row(title, tr("A picture, an icon or a program of your own"), w) else { return };
+    let from = l.ui.out.spots.len();
+    l.ui.segments(rect(q.right() - w, q.cy() - 17.0, w, 34.0), &v);
+    l.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;
@@ -1258,7 +1608,11 @@ fn paint(l: &mut List) {
                 _ => "",
             };
             if let Some(col) = col.filter(|_| !letter.is_empty()) {
-                let ink = if col.contrast(smooth_core::color::rgb(0x101014)) >= col.contrast(smooth_core::color::Color::WHITE) { smooth_core::color::rgb(0x101014) } else { smooth_core::color::Color::WHITE };
+                let ink = if col.contrast(smooth_core::color::rgb(0x101014)) >= col.contrast(smooth_core::color::Color::WHITE) {
+                    smooth_core::color::rgb(0x101014)
+                } else {
+                    smooth_core::color::Color::WHITE
+                };
                 l.ui.center(letter, r, 11.0, 600, ink);
             }
             if *hex == cur {
@@ -1321,6 +1675,7 @@ fn roundness(l: &mut List) {
     const LABEL: f32 = 38.0;
     const HEAD: f32 = 60.0;
     const SLIDE: f32 = 44.0;
+    l.met(tr("Roundness"), tr("Corners of panels, islands, buttons and cards"));
     let card = l.a.cut_top(HEAD + TILE + 14.0 + 8.0 + SLIDE).inset(0.0, 4.0);
     if l.dry {
         return;
@@ -1328,7 +1683,7 @@ fn roundness(l: &mut List) {
     let ui = &mut *l.ui;
     let (st, c) = (ui.st, ui.c);
     ui.p.fill(card, ROW_RADIUS, c.card);
-    let q = card.inset(ROW_PAD, 0.0);
+    let q = card.inset(row_pad(), 0.0);
     let title = tr("Roundness");
     ui.text(title, rect(q.x, q.y + 9.0, q.w, 20.0), 13.5, 400, c.text);
     ui.text(tr("Corners of panels, islands, buttons and cards"), rect(q.x, q.y + 29.0, q.w, 18.0), 12.0, 400, c.faint);
@@ -1342,6 +1697,9 @@ fn roundness(l: &mut List) {
             Some(px) => p.panel() == Some(px),
             None => st.cfg.look.roundness == p,
         };
+        if on {
+            ui.p.fill(r.inset(-4.0, -4.0), 13.0, c.accent.alpha(0.3));
+        }
         let pic = rect(r.x, r.y, r.w, r.h - LABEL);
         match &bg {
             Some(b) => ui.p.image(b, pic, 10.0, 1.0),
@@ -1380,14 +1738,11 @@ fn roundness(l: &mut List) {
         let (name, size) = roundness_name(p);
         ui.center(name, rect(r.x + 2.0, pic.bottom() + 5.0, r.w - 4.0, 18.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         ui.center(size, rect(r.x + 2.0, pic.bottom() + 22.0, r.w - 4.0, 14.0), 10.5, 400, c.faint);
-        if on {
-            ui.p.stroke(pic.inset(-1.5, -1.5), 11.5, 2.0, c.accent);
-        }
         let s = ui.spot(r, name, 10.0, Act::Set(Rc::new(move |c: &mut Config| (c.look.roundness, c.look.radius) = (p, None))));
         s.role = Role::Radio(on);
         s.detail = title.into();
     }
-    // Any radius from 4 to 44, in steps of 2 pixels; capsules sit at its far end. Over 32 only panels grow rounder:
+    // Any radius from 4 to 36, in steps of 2 pixels; capsules sit at its far end. Over 32 only panels grow rounder:
     // what is inside them stops at `painter::MOST`.
     let mut row = rect(q.x, card.y + HEAD + TILE + 8.0, q.w, 36.0);
     let px = st.cfg.look.panel_radius();
@@ -1423,6 +1778,7 @@ fn hovers(l: &mut List) {
     const SLOT: f32 = 28.0;
     const ICON: f32 = 17.0;
     let rows = Hover::ALL.len().div_ceil(COLS) as f32;
+    l.met(tr("Icons under the pointer"), "");
     let card = l.a.cut_top(HEAD + rows * TILE + (rows - 1.0) * GAP + 14.0 + 8.0).inset(0.0, 4.0);
     if l.dry {
         return;
@@ -1430,7 +1786,7 @@ fn hovers(l: &mut List) {
     let ui = &mut *l.ui;
     let (st, c) = (ui.st, ui.c);
     ui.p.fill(card, ROW_RADIUS, c.card);
-    let q = card.inset(ROW_PAD, 0.0);
+    let q = card.inset(row_pad(), 0.0);
     let title = tr("Icons under the pointer");
     ui.text(title, rect(q.x, q.y + 9.0, q.w, 20.0), 13.5, 400, c.text);
     ui.text(tr("Apps on the bar. The chosen one shows itself there at once."), rect(q.x, q.y + 29.0, q.w, 18.0), 12.0, 400, c.faint);
@@ -1446,6 +1802,9 @@ fn hovers(l: &mut List) {
         let short = (COLS - (Hover::ALL.len() - (n / COLS) * COLS).min(COLS)) as f32;
         let r = rect(q.x + (col + short / 2.0) * (w + GAP), card.y + HEAD + row * (TILE + GAP), w, TILE);
         let on = st.cfg.look.hover == h;
+        if on {
+            ui.p.fill(r.inset(-4.0, -4.0), 13.0, c.accent.alpha(0.3));
+        }
         let pic = rect(r.x, r.y, r.w, r.h - LABEL);
         match &bg {
             Some(b) => ui.p.image(b, pic, 10.0, 1.0),
@@ -1503,10 +1862,52 @@ fn hovers(l: &mut List) {
         let (name, from) = hover_name(h);
         ui.center(name, rect(r.x + 2.0, pic.bottom() + 5.0, r.w - 4.0, 18.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         ui.center(from, rect(r.x + 2.0, pic.bottom() + 22.0, r.w - 4.0, 14.0), 10.5, 400, c.faint);
-        if on {
-            ui.p.stroke(pic.inset(-1.5, -1.5), 11.5, 2.0, c.accent);
-        }
         let s = ui.spot(r, name, 10.0, Act::Set(Rc::new(move |c: &mut Config| c.look.hover = h)));
+        s.role = Role::Radio(on);
+        s.detail = title.into();
+    }
+}
+
+/// What the Start button shows, each on a piece of the bar beside two apps, as it would be there.
+fn start_icons(l: &mut List) {
+    const TILE: f32 = 100.0;
+    const LABEL: f32 = 28.0;
+    let gap = super::room(8.0);
+    let title = tr("Start button");
+    l.met(title, "");
+    let block = l.a.cut_top(TILE + gap);
+    if l.dry {
+        return;
+    }
+    let ui = &mut *l.ui;
+    let (st, c) = (ui.st, ui.c);
+    let n = StartIcon::ALL.len() as f32;
+    let w = (block.w - gap * (n - 1.0)) / n;
+    let g = st.glass_pal(&What::Island(Island::Apps));
+    for (i, icon) in StartIcon::ALL.into_iter().enumerate() {
+        let r = rect(block.x + i as f32 * (w + gap), block.y + gap / 2.0, w, TILE);
+        let on = st.cfg.bar.start_icon == icon;
+        ui.p.fill(r, ROW_RADIUS, if on { c.accent.alpha(0.3) } else { c.card });
+        let pic = rect(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - LABEL + 8.0);
+        let size = st.cfg.bar.icon_size.clamp(20.0, 30.0);
+        // The same room at both ends: the button, two apps and the gaps between them.
+        let isle = pic.center(pic.w.min(2.0 * 13.0 + size + 10.0 + 22.0 + 8.0 + 22.0), 44.0);
+        ui.p.fill_gradient(isle, 22.0, &[(0.0, g.tint.0), (1.0, g.tint.1)], false);
+        ui.p.stroke(isle.inset(0.5, 0.5), 21.5, 1.0, c.rim);
+        let button = rect(isle.x + 13.0, isle.cy() - size / 2.0, size, size);
+        crate::mark::draw(st, icon, ui.p, button);
+        ui.p.clip(isle);
+        for k in 0..2 {
+            ui.p.fill(rect(button.right() + 10.0 + k as f32 * 30.0, isle.cy() - 11.0, 22.0, 22.0), 6.0, c.text.alpha(0.16));
+        }
+        ui.p.unclip();
+        let label = match icon {
+            StartIcon::Glass => tr("Glass"),
+            StartIcon::Theme => tr("Theme colour"),
+            StartIcon::Neutral => tr("Neutral"),
+        };
+        ui.center(label, rect(r.x + 4.0, pic.bottom() + 2.0, r.w - 8.0, r.bottom() - pic.bottom() - 4.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        let s = ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c: &mut Config| c.bar.start_icon = icon)));
         s.role = Role::Radio(on);
         s.detail = title.into();
     }
@@ -1519,6 +1920,7 @@ fn shadows(l: &mut List) {
     const LABEL: f32 = 28.0;
     let gap = super::room(8.0);
     let rows = Shadow::ALL.len().div_ceil(COLS) as f32;
+    l.met(tr("Shadow"), "");
     let block = l.a.cut_top(rows * TILE + (rows - 1.0) * gap + gap);
     if l.dry {
         return;
@@ -1531,7 +1933,7 @@ fn shadows(l: &mut List) {
         let (col, row) = ((n % COLS) as f32, (n / COLS) as f32);
         let r = rect(block.x + col * (w + gap), block.y + gap / 2.0 + row * (TILE + gap), w, TILE);
         let on = st.cfg.look.shadow == p;
-        ui.p.fill(r, ROW_RADIUS, c.card);
+        ui.p.fill(r, ROW_RADIUS, if on { c.accent.alpha(0.3) } else { c.card });
         let pic = rect(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - LABEL + 8.0);
         match &bg {
             Some(b) => ui.p.image(b, pic, 10.0, 1.0),
@@ -1561,11 +1963,22 @@ fn shadows(l: &mut List) {
         ui.p.unclip();
         let label = shadow_name(p);
         ui.center(label, rect(r.x + 4.0, pic.bottom() + 2.0, r.w - 8.0, r.bottom() - pic.bottom() - 4.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        if on {
-            ui.p.stroke(r.inset(0.75, 0.75), ROW_RADIUS - 0.75, 1.5, c.accent);
-        }
         let s = ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c: &mut Config| c.look.shadow = p)));
         s.role = Role::Radio(on);
         s.detail = tr("Shadow").into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_island_is_in_one_group() {
+        for i in Island::ALL.iter().filter(|i| !i.fixed()) {
+            let n = GROUPS.iter().filter(|g| g.contains(i)).count();
+            // The games have a page, the tray a list of its own.
+            assert_eq!(n, !matches!(i, Island::Games | Island::Shelf | Island::Tray) as usize, "{i:?}");
+        }
     }
 }

@@ -252,13 +252,24 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 
 /// The edges and corners that make Start bigger or smaller, and a handle on the far edge that says so.
 fn grips(ui: &mut Ui) {
+    // Away from the bar the window has its own.
+    if ui.ctx.loose {
+        return;
+    }
     let middle = ui.st.cfg.bar.start_place == smooth_core::config::StartPlace::Middle;
     edges(ui, tr("Size of Start"), middle, stands(ui.st));
+}
+/// The short line that says a panel can be held there.
+pub fn handle(ui: &mut Ui, y: f32) {
+    let r = rect(ui.p.area().cx() - 18.0, y, 36.0, 4.0);
+    ui.p.fill(r, 2.0, ui.c.text.alpha(0.18));
 }
 /// The edge Start grows away from.
 pub fn stands(st: &State) -> Edge {
     if st.cfg.bar.start_place == smooth_core::config::StartPlace::Button {
         st.cfg.bar.ground(smooth_core::config::Island::Apps)
+    } else if crate::overlay::grows_from(st, &What::Start).is_some() {
+        st.cfg.bar.ground(smooth_core::config::Island::Pill)
     } else {
         st.cfg.bar.edge
     }
@@ -266,12 +277,10 @@ pub fn stands(st: &State) -> Edge {
 /// The edges and corners that make a panel bigger or smaller: the sides and the edge away from the bar, and with
 /// `near` the one by the bar too; a handle on the far edge says so.
 pub fn edges(ui: &mut Ui, size: &str, near: bool, edge: Edge) {
-    let c = ui.c;
     let a = ui.p.area();
     let bottom = edge == Edge::Bottom;
     let far = if bottom { rect(a.x, a.y, a.w, GRIP) } else { rect(a.x, a.bottom() - GRIP, a.w, GRIP) };
-    let handle = rect(a.cx() - 18.0, if bottom { a.y + 6.0 } else { a.bottom() - 10.0 }, 36.0, 4.0);
-    ui.p.fill(handle, 2.0, c.text.alpha(0.18));
+    handle(ui, if bottom { a.y + 6.0 } else { a.bottom() - 10.0 });
     let grip = |ui: &mut Ui, r: Rect, edge: u8| ui.spot(r, size, 0.0, Act::ResizeStart(edge)).glow = None;
     grip(ui, rect(a.x, a.y, GRIP, a.h), LEFT);
     grip(ui, rect(a.right() - GRIP, a.y, GRIP, a.h), RIGHT);
@@ -326,8 +335,8 @@ pub fn draw(ui: &mut Ui) {
         (Some(g::POWER), tr("Power"), Act::Open(What::Menu(Menu::Power))),
         (Some(g::LOCK), tr("Lock"), Act::Session(Session::Lock)),
         (Some(g::SETTINGS), tr("Windows settings"), Act::Url("ms-settings:".into())),
-        // Smooth's own: its four squares, drawn like the other icons.
-        (None, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
+        // The shell's settings use the same mark as the bar.
+        (None, tr("Glide Island settings"), Act::Open(What::Settings(Page::General))),
         // Smooth steps aside; an icon by the Windows clock brings it back.
         (Some(g::TASKBAR), tr("Switch to the Windows taskbar"), Act::ToWindows),
     ];
@@ -336,12 +345,10 @@ pub fn draw(ui: &mut Ui) {
         match gl {
             Some(gl) => ui.icon_button(b, gl, l, act).tip = Some(l.into()),
             None => {
-                let (s, gap) = (6.0, 2.0);
-                let (x, y) = (b.cx() - s - gap / 2.0, b.cy() - s - gap / 2.0);
-                for i in 0..4 {
-                    ui.p.fill(rect(x + (i % 2) as f32 * (s + gap), y + (i / 2) as f32 * (s + gap), s, s), 1.8, c.dim);
-                }
-                ui.spot(b, l, 18.0, act).tip = Some(l.into());
+                st.logo.draw(ui.p, b.center(22.0, 22.0));
+                let label = l.to_string();
+                let spot = ui.spot(b, &label, 18.0, act);
+                spot.tip = Some(label);
             }
         }
     }
@@ -687,7 +694,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
             (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
             _ => Act::None,
         };
-        let mut r = q.inset(8.0, 0.0);
+        let mut r = q.inset(4.0 + super::clear(4.0, 13.0, q.h), 0.0);
         ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
         let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
@@ -769,10 +776,7 @@ mod tests {
         assert_eq!(letter("Ёлка"), 'Е');
         assert_eq!(letter("Яндекс Музыка"), 'Я');
         assert_eq!(letter("Édition"), 'E');
-        let apps: Vec<App> = ["7-Zip", "Blender", "Яндекс", "adobe", "Edge", "Ёлка", "Елка"]
-            .iter()
-            .map(|n| App { id: n.to_string(), name: n.to_string(), ..Default::default() })
-            .collect();
+        let apps: Vec<App> = ["7-Zip", "Blender", "Яндекс", "adobe", "Edge", "Ёлка", "Елка"].iter().map(|n| App { id: n.to_string(), name: n.to_string(), ..Default::default() }).collect();
         let g = groups(&apps);
         let keys: Vec<char> = g.iter().map(|g| g.0).collect();
         assert_eq!(keys, ['#', 'A', 'B', 'E', 'Е', 'Я']);

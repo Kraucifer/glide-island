@@ -51,6 +51,7 @@ struct Node {
 
 #[derive(Default)]
 struct Snap {
+    origin: (i32, i32),
     nodes: Vec<Node>,
     focus: usize,
 }
@@ -74,12 +75,16 @@ fn snap(win: isize) -> Rc<Snap> {
 
 // Numbers for places: the surface, whether it is the scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
+/// Windows pulled away from the bar count from here, well past the islands.
+const LOOSE: usize = 100;
 fn surface_no(s: Slot) -> usize {
     match s {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Note => 90,
+        Slot::Loose(i) => LOOSE + i as usize,
+        Slot::Bar(i) => 5 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
@@ -94,7 +99,9 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
-        n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
+        90 => Slot::Note,
+        n @ LOOSE.. => Slot::Loose(u8::try_from(n - LOOSE).ok()?),
+        n => Slot::Bar(*Island::ALL.get(n.checked_sub(5)?)?),
     };
     let n = id & 0x3ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
@@ -103,8 +110,8 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
 /// Copy what is shown now.
 pub fn publish(a: &App) {
     let all = a.screens.iter().map(|s| {
-        let mut out = Snap::default();
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+        let mut out = Snap { origin: (s.m.x, s.m.y), ..Default::default() };
+        let slots = [Slot::Menu, Slot::Note, Slot::Sheet, Slot::Pop].into_iter().chain(s.loose_slots()).chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
@@ -143,7 +150,7 @@ pub fn publish(a: &App) {
     let all: HashMap<_, _> = all.collect();
     SNAPS.set(all);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
-    let chosen = match a.panel() {
+    let chosen = match a.at_hand() {
         Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
@@ -207,11 +214,8 @@ fn nothing<T>() -> Result<T> {
     Err(Error::empty())
 }
 fn on_screen(win: isize, r: Rect) -> UiaRect {
-    let mut w = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(hwnd(win), &mut w);
-    }
-    UiaRect { left: (w.left as f32 + r.x) as f64, top: (w.top as f32 + r.y) as f64, width: r.w as f64, height: r.h as f64 }
+    let (ox, oy) = snap(win).origin;
+    UiaRect { left: (ox as f32 + r.x) as f64, top: (oy as f32 + r.y) as f64, width: r.w as f64, height: r.h as f64 }
 }
 fn ask(win: isize, id: usize, a: Ask) {
     win::push(Ev::Ask(win, id, a));
@@ -462,7 +466,7 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Note, Slot::Sheet, Slot::Pop, Slot::Loose(0), Slot::Loose(255)].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

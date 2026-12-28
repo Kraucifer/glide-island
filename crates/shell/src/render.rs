@@ -79,6 +79,24 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+    // Grown out of its island, on the whole screen; with the islands apart from the row or in it.
+    if let Some((name, apart)) = name.strip_suffix("-grown").map(|n| (n, false)).or(name.strip_suffix("-grown-apart").map(|n| (n, true))) {
+        let list = pick(st, name)?;
+        st.cfg.bar.dynamic = true;
+        st.cfg.bar.docks.clear();
+        if apart {
+            for (i, at) in [(Island::Status, 0.78), (Island::Pill, 0.87), (Island::Memory, 0.28), (Island::Cpu, 0.1)] {
+                st.cfg.bar.put(i, smooth_core::config::Rim::Bottom, at);
+            }
+        }
+        return Some(list);
+    }
+    // Any panel as it is away from the bar.
+    if let Some(name) = name.strip_suffix("-loose") {
+        let list = pick(st, name)?;
+        st.loose = list.iter().map(|w| crate::loose::Loose { id: 0, what: w.clone(), monitor: 1, at: (60.0, 40.0), stuck: (0, 0) }).collect();
+        return Some(list);
+    }
     // Samples of the shape settings: SMOOTH_AIR=compact|airy, SMOOTH_ROUND=less|more.
     match std::env::var("SMOOTH_AIR").as_deref() {
         Ok("compact") => st.cfg.look.air = smooth_core::config::Air::Compact,
@@ -103,6 +121,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     if let Some(down) = std::env::var("SMOOTH_SCROLL").ok().and_then(|s| s.parse::<f32>().ok()) {
         st.settings_scroll = down;
     }
+    // SMOOTH_FIND looks for something in the settings, SMOOTH_GROUP=2 unfolds that group of islands.
+    if let Ok(t) = std::env::var("SMOOTH_FIND") {
+        st.drafts.insert(Field::Settings, TextBox::new(&t));
+    }
+    st.settings_group = std::env::var("SMOOTH_GROUP").ok().and_then(|n| n.parse().ok());
     if std::env::var("SMOOTH_FOLD").is_ok() {
         st.settings_folded = true;
     }
@@ -117,6 +140,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         st.cfg.look.paint_islands = false;
     }
     st.paint = State::paint_of(&st.cfg.look.paint, st.pal.accent, None);
+    // The Start button: SMOOTH_START_ICON=glass|theme|neutral.
+    if let Some(i) = std::env::var("SMOOTH_START_ICON").ok().and_then(|s| smooth_core::config::StartIcon::ALL.into_iter().find(|i| format!("{i:?}").eq_ignore_ascii_case(&s))) {
+        st.cfg.bar.start_icon = i;
+    }
     // A radius set by hand: SMOOTH_RADIUS=20.
     if let Some(r) = std::env::var("SMOOTH_RADIUS").ok().and_then(|s| s.parse::<f32>().ok()) {
         st.cfg.look.radius = Some(r);
@@ -151,7 +178,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 b.put(Island::Apps, Rim::Right, 0.5);
                 b.put(Island::Pill, Rim::Top, 0.5);
             } else {
-                for (i, rim, at) in [(Island::Weather, Rim::Bottom, 0.0), (Island::Games, Rim::Bottom, 1.0), (Island::Clean, Rim::Bottom, 1.0), (Island::Charge, Rim::Left, 0.5), (Island::Network, Rim::Left, 0.2), (Island::Github, Rim::Left, 0.9), (Island::Cpu, Rim::Right, 0.1), (Island::Memory, Rim::Right, 0.3), (Island::Disk, Rim::Right, 0.4), (Island::Ai, Rim::Right, 0.6), (Island::ScreenTime, Rim::Right, 0.8), (Island::Wallpaper, Rim::Right, 1.0), (Island::Layout, Rim::Top, 1.0)] {
+                for (i, rim, at) in [
+                    (Island::Weather, Rim::Bottom, 0.0),
+                    (Island::Games, Rim::Bottom, 1.0),
+                    (Island::Clean, Rim::Bottom, 1.0),
+                    (Island::Charge, Rim::Left, 0.5),
+                    (Island::Network, Rim::Left, 0.2),
+                    (Island::Github, Rim::Left, 0.9),
+                    (Island::Cpu, Rim::Right, 0.1),
+                    (Island::Memory, Rim::Right, 0.3),
+                    (Island::Disk, Rim::Right, 0.4),
+                    (Island::Ai, Rim::Right, 0.6),
+                    (Island::ScreenTime, Rim::Right, 0.8),
+                    (Island::Wallpaper, Rim::Right, 1.0),
+                    (Island::Layout, Rim::Top, 1.0),
+                ] {
                     b.put(i, rim, at);
                 }
             }
@@ -162,7 +203,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         // The games of this PC, with the covers Steam has for them. SMOOTH_HIDE_GAMES=10,20 leaves some of them out.
-        "games" | "games-list" | "games-size" | "games-size-list" | "games-size-shelf" | "games-shelf" | "games-shelf-list" | "games-shelf-wide" | "games-over" | "games-gog" | "games-side" | "games-stacked" | "games-hidden" | "menu-game" | "menu-games" | "menu-own-game" | "tip-game" | "bar-shelf" | "bar-shelf-none" | "widget-shelf" => {
+        "games" | "games-list" | "games-size" | "games-size-list" | "games-size-shelf" | "games-shelf" | "games-shelf-list" | "games-shelf-wide" | "games-over" | "games-gog" | "games-side"
+        | "games-stacked" | "games-hidden" | "menu-game" | "menu-games" | "menu-own-game" | "tip-game" | "bar-shelf" | "bar-shelf-none" | "widget-shelf" => {
             use smooth_core::config::{GameSplit, GameView, OwnGame};
             let leave = std::env::var("SMOOTH_HIDE_GAMES").unwrap_or_default();
             st.games = Some(os::apps::games_played().into_iter().chain(os::launchers::games()).filter(|g| g.app.is_empty() || !leave.split(',').any(|n| n == g.app)).collect());
@@ -268,6 +310,38 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "home" => What::Home,
+        // Notifications in a window of their own: short, long, without words.
+        "note" | "note-long" | "note-bare" => {
+            st.cfg.alerts.apart = true;
+            st.note_on = 1;
+            let mut n = st.notes.first()?.clone();
+            match name {
+                "note-long" => n.body = "Shall we meet at the station at half past nine? The train leaves at ten, and I would like to get a coffee and the tickets before that. Write me when you are on your way, please, so that I do not wait outside.".into(),
+                "note-bare" => n.body.clear(),
+                _ => {}
+            }
+            st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+            What::Note
+        }
+        "home-dial" | "home-dial-alarm" => {
+            let alarm = name == "home-dial-alarm";
+            st.dial = Some(Dial::new(alarm, if alarm { 27_000 } else { 5400 }));
+            What::Home
+        }
+        "home-counts" | "menu-count" | "counts-apart" => {
+            st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true });
+            let now = os::util::local_now();
+            st.alarm = Some(smooth_core::store::Alarm { at: now + 25_953, set: now - 3000 });
+            match name {
+                "menu-count" => What::Menu(Menu::Isle(Island::Timer)),
+                "counts-apart" => {
+                    st.cfg.bar.pull_out(Island::Alarm);
+                    st.cfg.bar.pull_out(Island::Timer);
+                    return Some(vec![What::Island(Island::Pill), What::Island(Island::Timer), What::Island(Island::Alarm)]);
+                }
+                _ => What::Home,
+            }
+        }
         "calendar" | "calendar-pinned" => {
             if name == "calendar-pinned" {
                 st.field = Some(Field::Plan);
@@ -318,7 +392,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Layouts,
             }
         }
-        "charge" | "widget-charge" | "charge-names" | "menu-charge" | "charge-arc" | "settings-devices-sample" => {
+        "charge" | "widget-charge" | "charge-names" | "menu-charge" | "charge-arc" | "charge-color" | "widget-charge-color" | "settings-devices-sample" => {
             use os::charge::{Charged, Kind};
             st.charged = vec![
                 Charged { name: "Razer BlackShark V3".into(), kind: Kind::Headset, level: 65, charging: false, asleep: false },
@@ -327,12 +401,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             ];
             st.cfg.bar.order = vec![Island::Apps, Island::Status, Island::Charge, Island::Pill];
             st.cfg.bar.charge_name = name == "charge-names";
+            st.cfg.bar.charge_color = name.ends_with("-color");
             if name == "charge-arc" {
                 st.cfg.bar.charge_style = smooth_core::config::ChargeStyle::Arc;
             }
             match name {
                 "settings-devices-sample" => What::Settings(Page::Devices),
-                "widget-charge" => What::Widget(Island::Charge),
+                "widget-charge" | "widget-charge-color" => What::Widget(Island::Charge),
                 "menu-charge" => What::Menu(Menu::Charge),
                 _ => return Some(vec![]),
             }
@@ -462,6 +537,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.cfg.bar.weather_w, st.cfg.bar.weather_h) = (1.0, 1.0);
             What::Weather
         }
+        "weather-tall" => {
+            (st.cfg.bar.weather_w, st.cfg.bar.weather_h) = (400.0, 860.0);
+            What::Weather
+        }
+        "weather-wide" => {
+            (st.cfg.bar.weather_w, st.cfg.bar.weather_h) = (1180.0, 760.0);
+            What::Weather
+        }
         "air" => What::Widget(Island::Air),
         "air-big" => {
             (st.cfg.bar.air_w, st.cfg.bar.air_h) = (620.0, 900.0);
@@ -471,7 +554,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.cfg.bar.air_w, st.cfg.bar.air_h) = (1.0, 1.0);
             What::Widget(Island::Air)
         }
-        "settings-screens" | "menu-isle" | "menu-isle-pill" | "menu-screens" | "menu-clip-screens" => {
+        "settings-screens" | "menu-isle" | "menu-isle-pill" | "menu-status" | "menu-layout" | "menu-screens" | "menu-clip-screens" => {
             let one = |n: isize, name: &str, x, size| os::power::Display { monitor: n, key: n.to_string(), name: name.into(), at: (x, 0), size, primary: n == 1 };
             st.displays = vec![one(1, "DELL U2723QE", 0, (3840, 2160)), one(2, "LG ULTRAGEAR", 3840, (2560, 1440)), one(3, "", -1920, (1920, 1080))];
             st.cfg.bar.screens_off = vec!["3".into()];
@@ -483,6 +566,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.tuck("1", &keys, nook, true);
             match name {
                 "menu-isle" => What::Menu(Menu::Isle(Island::Github)),
+                "menu-layout" => What::Menu(Menu::Isle(Island::Layout)),
+                "menu-status" => What::Menu(Menu::Isle(Island::Status)),
                 "menu-isle-pill" => What::Menu(Menu::Isle(Island::Pill)),
                 "menu-screens" => What::Menu(Menu::Part(MenuPart::Screens(Island::Github))),
                 "menu-clip-screens" => What::Menu(Menu::Clip),
@@ -602,7 +687,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Quick(Quick::Tray),
             }
         }
-        "wifi" => What::Quick(Quick::Wifi),
+        "wifi" | "wifi-refreshing" => {
+            st.net.scanning = name == "wifi-refreshing";
+            What::Quick(Quick::Wifi)
+        }
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "mixer" | "mixer-empty" => {
             st.mixer = true;
@@ -615,6 +703,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "widget-apps" | "menu-away" | "bar-away" => {
+            st.cfg.bar.hidden_apps = vec!["Notes".into(), "MSEdge".into(), "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()];
+            st.tasks.retain(|t| !st.cfg.bar.hidden_apps.contains(&t.id));
+            match name {
+                "widget-apps" => What::Widget(Island::Apps),
+                "menu-away" => What::Menu(Menu::App("Notes".into())),
+                _ => return Some(vec![]),
+            }
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -638,6 +735,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "music-timer" | "timer-alarm" | "music-both" | "music-bare" => {
+                        st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true });
+                        let now = os::util::local_now();
+                        st.alarm = (mode != "music-timer").then_some(smooth_core::store::Alarm { at: now + 25_953, set: now - 3000 });
+                        st.cfg.bar.count_icon = mode != "music-bare";
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -726,7 +829,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             _ => {}
         }
         views::set_shape(&st.cfg);
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -765,7 +868,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st, &s.draw, p.area()))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -792,7 +895,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
+        item("Glide Island updates itself: the pill tells when there is a new version, one click brings it."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -829,14 +932,15 @@ fn glass(p: &mut Painter, st: &State, what: &What, r: Rect, radius: f32) {
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
-        let mut ui = Ui::new(p, st, ctx);
-        views::draw(&mut ui, w);
-        out = ui.out;
+        out = views::page(p, st, ctx, w);
+        if let Some((r, c)) = out.pill {
+            p.fill(r, r.h / 2.0, c);
+        }
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+            draw_sprite(p, st, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -859,7 +963,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             let down = down.clamp(0.0, (h - r.h).max(0.0));
             p.clip(r);
             p.inner(rect(r.x, r.y - down, r.w, h), |p| {
-                let mut ui = Ui::new(p, st, ctx);
+                let mut ui = Ui::new(p, st, views::inside(st, ctx, w));
                 views::body(&mut ui, w);
                 let o = ui.out;
                 if let Some((r, q)) = o.ring {
@@ -877,8 +981,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     views::set_shape(&st.cfg);
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
-    let (w, h) = match list.first() {
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: !st.loose.is_empty() };
+    let grown = list.first().and_then(|w| Some((crate::overlay::grows_from(st, w)?, w)));
+    let (w, h) = match list.first().filter(|_| grown.is_none()) {
+        None if grown.is_some() => (ctx.w, ctx.h),
         None if !st.cfg.bar.docks.is_empty() => (ctx.w, ctx.h),
         None => (1920.0, 130.0),
         Some(x) => {
@@ -892,17 +998,20 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
         }
-        match list.first() {
+        match list.first().filter(|_| grown.is_none()) {
             None => {
-                let all = layout::islands(st, sh, &mut ctx, None);
+                let grows = grown.map(|(i, w)| (i, views::size(st, sh, ctx, w)));
+                let mut all = layout::islands(st, sh, &mut ctx, grows);
+                // The panel lies above the others.
+                all.sort_by_key(|p| grown.is_some_and(|g| g.0 == p.0));
                 if let Some(r) = layout::plate(st, ctx, &all) {
                     let (r, q) = layout::plate_glass(st, r);
                     glass(p, st, &What::Island(Island::Apps), r.offset(0.0, h - ctx.h), q);
                 }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
-                    let what = What::Island(i);
-                    if !layout::on_plate(st, i) {
+                    let what = grown.filter(|g| g.0 == i).map_or(What::Island(i), |g| g.1.clone());
+                    if !layout::on_plate(st, i) || !matches!(what, What::Island(_)) {
                         glass(p, st, &what, r, views::radius(&what, r.h.min(r.w)));
                     }
                     view(p, st, ctx, &what, r);
@@ -1037,6 +1146,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         wireless: true,
         bars: 3,
         wifi: Some(true),
+        scanning: false,
         bluetooth: Some(true),
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
@@ -1099,6 +1209,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         day: true,
         hours: (0..24).map(|i| (((16 + i) % 24) as u8, 17.0 - i as f32 * 0.4, if i % 5 == 3 { Sky::Rain } else { Sky::Partly }, i as f32 * 7.0 % 60.0)).collect(),
         days: (0..7).map(|i| (day.add(i), 6.0 + i as f32, 15.0 + (i % 3) as f32 * 2.0, [Sky::Partly, Sky::Rain, Sky::Clear][i as usize % 3])).collect(),
+        rain: (0..7).map(|i| [(40.0, 2.4), (85.0, 11.0), (0.0, 0.0)][i % 3]).collect(),
+        more: Some(smooth_core::feeds::More { gusts: 31.0, from: 290.0, pressure: 991.0, sea: 1017.0, clouds: 70.0, dew: 9.4, sight: 23260.0, uv: 4.2, sunrise: 478, sunset: 964 }),
     });
     let win = |label: &str, used, left, length| Window { label: label.into(), used, resets_at: utc + left, length };
     let plan = |id: &str, name: &str, maker: &str, windows, ago| Plan { id: id.into(), name: name.into(), maker: maker.into(), windows, seen: utc - ago, spare: 0 };
@@ -1214,7 +1326,22 @@ fn look_at_glass(gfx: &Rc<Gfx>, out: &str) -> Result<()> {
     let st = demo(true, None, None);
     let c = &gfx.compositor;
     let (ww, wh) = (1180, 560);
-    let window = unsafe { CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP | WS_VISIBLE, m.x, m.y, ww, wh, None, None, Some(GetModuleHandleW(None)?.into()), None)? };
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            m.x,
+            m.y,
+            ww,
+            wh,
+            None,
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?
+    };
     let shown = (|| -> Result<()> {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)? };
         let root = c.CreateContainerVisual()?;
@@ -1279,7 +1406,22 @@ fn look_at_lens(gfx: &Rc<Gfx>, out: &str) -> Result<()> {
     let m = os::util::monitors().into_iter().next().ok_or_else(windows::core::Error::empty)?;
     let c = &gfx.compositor;
     let (ww, wh) = (760, 4 * 90 + 40);
-    let window = unsafe { CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP | WS_VISIBLE, m.x, m.y, ww, wh, None, None, Some(GetModuleHandleW(None)?.into()), None)? };
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            m.x,
+            m.y,
+            ww,
+            wh,
+            None,
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?
+    };
     let shown = (|| -> Result<()> {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)? };
         let root = c.CreateSpriteVisual()?;

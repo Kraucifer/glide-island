@@ -33,6 +33,12 @@ pub const PLUS: u32 = 9;
 pub const ONLY_RED: [f32; 20] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
 pub const NOT_RED: [f32; 20] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
+/// What a channel is multiplied by after being raised to a power, and that power.
+fn hold_back_curve(most: f32) -> (f32, f32) {
+    let most = most.clamp(0.2, 1.0);
+    (most, 1.0 - 0.64 * (1.0 - most))
+}
+
 impl Effect {
     fn of(id: GUID, values: Vec<Value>, sources: Vec<IGraphicsEffectSource>) -> Effect {
         Effect { id, name: HSTRING::new(), values, sources, named: vec![] }
@@ -43,6 +49,14 @@ impl Effect {
     pub fn blur(source: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffect {
         // Deviation, optimisation (balanced), border (hard: no transparent edge creeping in).
         Effect::of(CLSID_D2D1GaussianBlur, vec![Value::F32(sigma), Value::U32(1), Value::U32(1)], vec![source]).into()
+    }
+    /// White comes out as bright as `most`, and what is dark stays about as it is.
+    pub fn hold_back(source: IGraphicsEffectSource, most: f32) -> IGraphicsEffect {
+        let (a, x) = hold_back_curve(most);
+        let one = || [Value::F32(a), Value::F32(x), Value::F32(0.0), Value::Bool(false)];
+        let alpha = [Value::F32(1.0), Value::F32(1.0), Value::F32(0.0), Value::Bool(true)];
+        let values = one().into_iter().chain(one()).chain(one()).chain(alpha).chain([Value::Bool(true)]).collect();
+        Effect::of(CLSID_D2D1GammaTransfer, values, vec![source]).into()
     }
     /// An affine transform, animatable as `<name>.TransformMatrix`. Linear sampling and a hard border, so that the
     /// edge of the picture does not fade in.
@@ -131,6 +145,18 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_bright_is_held_back() {
+        for most in [0.25, 0.4, 0.7, 1.0] {
+            let (a, x) = hold_back_curve(most);
+            let f = |v: f32| a * v.powf(x);
+            assert!((f(1.0) - most).abs() < 1e-6);
+            assert!((1..100).all(|i| f(i as f32 / 100.0) > f((i - 1) as f32 / 100.0)));
+            for v in [0.0, 0.03, 0.06, 0.1] {
+                assert!((f(v) - v).abs() < 0.035, "{most} {v} {}", f(v));
+            }
+        }
+    }
+    #[test]
     fn the_halves_add_up_to_the_picture() {
         let p = [0.3, 0.5, 0.2, 0.6];
         let (a, b) = (apply(&ONLY_RED, p), apply(&NOT_RED, p));
@@ -140,4 +166,3 @@ mod tests {
         }
     }
 }
-

@@ -35,13 +35,22 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
-/// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\Glide Island`, or `SMOOTH_HOME` for tests and portable use. Whoever had the program under its
+/// earlier name keeps the folder of that time: nothing in it is moved, so nothing can be lost.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(smooth_core::APP)
+    folder_in(&base)
+}
+fn folder_in(base: &std::path::Path) -> PathBuf {
+    let (now, before) = (base.join(smooth_core::APP), base.join(smooth_core::ORIGIN));
+    if !now.is_dir() && before.is_dir() {
+        before
+    } else {
+        now
+    }
 }
 
 pub fn now() -> i64 {
@@ -176,6 +185,12 @@ pub struct Monitor {
     pub scale: f32,
     pub primary: bool,
 }
+impl Monitor {
+    /// Whether a point of the desktop is on it.
+    pub fn holds(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         unsafe {
@@ -232,6 +247,17 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
+}
+/// Open a page kept in a file in the browser that opens links, which may be another program than the one for such files.
+pub fn browse(page: &std::path::Path) -> bool {
+    let (mut b, mut n) = ([0u16; 1024], 1024u32);
+    let found = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, w!("https"), w!("open"), Some(PWSTR(b.as_mut_ptr())), &mut n) }.is_ok();
+    let url = format!("file:///{}", page.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23"));
+    found && run(&text(&b), &format!("\"{url}\""), false) || open(&page.to_string_lossy())
+}
+/// Where Windows keeps screenshots.
+pub fn screenshots() -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_CREATE, None) }.ok().map(|p| take(p).into())
 }
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
@@ -361,6 +387,16 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_folder_of_the_earlier_name_is_kept() {
+        let base = std::env::temp_dir().join(format!("glide-folders-{}", std::process::id()));
+        assert!(super::folder_in(&base).ends_with("Glide Island"), "a new computer");
+        std::fs::create_dir_all(base.join("Smooth")).unwrap();
+        assert!(super::folder_in(&base).ends_with("Smooth"), "settings from before the change");
+        std::fs::create_dir_all(base.join("Glide Island")).unwrap();
+        assert!(super::folder_in(&base).ends_with("Glide Island"), "both");
+        std::fs::remove_dir_all(base).unwrap();
+    }
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

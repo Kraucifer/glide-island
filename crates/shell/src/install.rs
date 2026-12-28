@@ -3,7 +3,7 @@
 use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
-use smooth_core::APP;
+use smooth_core::{APP, ORIGIN};
 use smooth_platform::{apps, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -22,7 +22,7 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glide Island";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -34,6 +34,30 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+}
+/// The entry this program had under its earlier name becomes one under the new name. One that belongs to
+/// a program in another folder is somebody else's, the original for example, and stays as it is.
+pub fn adopt_autostart() {
+    let Some(line) = util::reg_text(HKEY_CURRENT_USER, RUN, ORIGIN) else { return };
+    if !beside(&line, &exe()) {
+        return;
+    }
+    // Switched off in Task Manager stays switched off.
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, ORIGIN).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    if !off && set_autostart(true).is_err() {
+        return;
+    }
+    util::reg_delete(HKEY_CURRENT_USER, RUN, ORIGIN);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, ORIGIN);
+}
+/// Whether a command starts a program from the folder that `exe` is in.
+fn beside(line: &str, exe: &Path) -> bool {
+    let file = match line.trim().strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => line.trim(),
+    };
+    let dir = |p: &Path| p.parent().map(|d| d.to_string_lossy().to_lowercase()).filter(|d| !d.is_empty());
+    dir(Path::new(file)).is_some_and(|d| Some(d) == dir(exe))
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
@@ -49,10 +73,10 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+    folder("LOCALAPPDATA", r"Programs\Glide Island")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Glide Island.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -64,14 +88,14 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Smooth is still running")))
+    Err(wrong(tr("Glide Island is still running")))
 }
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
+    let (from, to) = (exe(), home().join("glide-island.exe"));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -83,7 +107,7 @@ pub fn install() -> Done {
     for (k, v) in [
         ("DisplayName", APP),
         ("DisplayVersion", env!("CARGO_PKG_VERSION")),
-        ("Publisher", env!("CARGO_PKG_AUTHORS")),
+        ("Publisher", "Kraucifer"),
         ("DisplayIcon", &path),
         ("InstallLocation", &home().to_string_lossy()),
         ("UninstallString", &format!("\"{path}\" --uninstall")),
@@ -105,7 +129,7 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = home().join("glide-island.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -117,10 +141,10 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Glide Island from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
+    let to = home().join("glide-island.exe");
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
@@ -136,7 +160,7 @@ pub fn uninstall() -> Done {
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Glide Island has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -154,7 +178,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Glide Island"), MB_OK | MB_ICONERROR);
     }
 }
 
@@ -275,4 +299,17 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+    use std::path::Path;
+
+    #[test]
+    fn only_an_entry_of_this_folder_is_ours() {
+        let exe = Path::new(r"C:\Tools\Smooth\glide-island.exe");
+        assert!(beside(r#""C:\Tools\Smooth\smooth.exe""#, exe) && beside(r"c:\tools\smooth\smooth.exe", exe) && beside(r#""C:\Tools\Smooth\smooth.exe" --try"#, exe));
+        assert!(!beside(r#""C:\Programs\Smooth\smooth.exe""#, exe) && !beside("smooth.exe", exe) && !beside("", exe));
+    }
 }

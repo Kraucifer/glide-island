@@ -10,6 +10,7 @@ pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
     pub const SEARCH: char = '\u{E721}';
+    pub const REFRESH: char = '\u{E72C}';
     pub const WIFI: [char; 5] = ['\u{EB5E}', '\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
     pub const ETHERNET: char = '\u{E839}';
     pub const OFFLINE: char = '\u{F384}';
@@ -34,6 +35,8 @@ pub mod g {
     pub const PIN: char = '\u{E718}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
+    /// The cross of a window, as thin and as large as the signs beside it.
+    pub const SHUT: char = '\u{E8BB}';
     /// The buttons in the corner of a window.
     pub const MINIMIZE: char = '\u{E921}';
     pub const MAXIMIZE: char = '\u{E922}';
@@ -171,8 +174,12 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    /// One piece of the app icon, animated independently.
+    Logo(crate::logo::Part),
     /// Our own settings among the apps.
     Gear,
+    /// A sign of its own that glides from place to place: how large and of which colour.
+    Glyph(char, f32, Color),
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -180,6 +187,8 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Glyph(a, x, c), Drawn::Glyph(b, y, d)) => a == b && x == y && c == d,
+            (Drawn::Logo(a), Drawn::Logo(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Gear, Drawn::Gear) => true,
             _ => false,
         }
@@ -196,6 +205,8 @@ pub struct Out {
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    /// The ground of a field that opens out of a button: it lies under everything painted, and glides.
+    pub pill: Option<(Rect, Color)>,
     /// The row of apps: which one comes first, and where the row is.
     pub rolled: Option<(usize, Rect)>,
     pub wave: Option<(Rect, Color)>,
@@ -204,6 +215,21 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// The rows of the open page of the settings, and how far down it they are.
+    pub rows: Vec<(String, f32)>,
+}
+
+impl Out {
+    /// Everything `dy` further down.
+    pub fn shift(&mut self, dy: f32) {
+        let Out { spots, body, caret, ring, sprites, pill, rolled, wave, thumbs, marquee, edits, rows: _ } = self;
+        let all = spots.iter_mut().map(|s| &mut s.r).chain(body.iter_mut().map(|b| &mut b.0)).chain(caret.iter_mut()).chain(ring.iter_mut().map(|r| &mut r.0));
+        let all = all.chain(sprites.iter_mut().map(|s| &mut s.r)).chain(pill.iter_mut().map(|p| &mut p.0)).chain(rolled.iter_mut().map(|r| &mut r.1));
+        let all = all.chain(wave.iter_mut().map(|w| &mut w.0)).chain(thumbs.iter_mut().map(|t| &mut t.1)).chain(marquee.iter_mut().map(|m| &mut m.0));
+        for r in all.chain(edits.iter_mut().map(|e| &mut e.1)) {
+            r.y += dy;
+        }
+    }
 }
 
 pub struct Ui<'a, 'p> {
@@ -222,6 +248,14 @@ pub struct Ctx {
     pub monitor: isize,
     pub w: f32,
     pub h: f32,
+    /// The view is a window pulled away from the bar.
+    pub loose: bool,
+}
+impl Ctx {
+    /// For a window pulled away from the bar.
+    pub fn apart(self) -> Ctx {
+        Ctx { loose: true, ..self }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -233,6 +267,9 @@ pub enum Kind {
     Quiet,
 }
 
+/// How much smaller than asked a line may be set to fit.
+const NEARLY: f32 = 0.93;
+
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         Ui { p, st, c: st.pal, out: Out::default(), ctx }
@@ -240,13 +277,31 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
     }
+    /// The size at which a line fits a width, not below `least` of what was asked.
+    pub fn fitted(&self, s: &str, w: f32, size: f32, weight: u16, least: f32) -> f32 {
+        let long = self.p.measure(s, size, weight);
+        if long <= w || long <= 0.0 {
+            return size;
+        }
+        // Rounded down, and a little less: letters do not shrink quite evenly.
+        let to = (size * (w / long) * 10.0 - 0.5).floor() / 10.0;
+        if to >= size * least {
+            to
+        } else {
+            size
+        }
+    }
+    // A line that is only a little too long is set a little smaller rather than cut.
     pub fn text(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        let size = self.fitted(s, r.w, size, weight, NEARLY);
         self.p.text(s, r, Self::style(size, weight, color, Align::Left));
     }
     pub fn center(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        let size = self.fitted(s, r.w, size, weight, NEARLY);
         self.p.text(s, r, Self::style(size, weight, color, Align::Center));
     }
     pub fn right(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        let size = self.fitted(s, r.w, size, weight, NEARLY);
         self.p.text(s, r, Self::style(size, weight, color, Align::Right));
     }
     /// Wrapped text. Returns its height.
@@ -330,12 +385,32 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
         self.p.fill(r, 12.0, self.c.well);
-        let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
+        let inner = r.inset(3.0, 3.0);
+        let mut cells = inner.columns(items.len(), 3.0);
+        // As wide as each other, unless a long word needs some of the room of the short ones.
+        let need: Vec<f32> = items.iter().map(|i| self.p.measure(&i.0, 12.5, 600).ceil() + 12.0).collect();
+        if need.iter().zip(&cells).any(|(n, c)| *n > c.w) {
+            let free = inner.w - 3.0 * (items.len() as f32 - 1.0);
+            let all: f32 = need.iter().sum();
+            let spare = (free - all) / items.len() as f32;
+            let mut x = inner.x;
+            for (n, c) in need.iter().zip(&mut cells) {
+                let w = if spare >= 0.0 { n + spare } else { n * free / all };
+                *c = rect(x, inner.y, w, inner.h);
+                x += w + 3.0;
+            }
+        }
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
                 self.p.fill(cell, 9.5, self.c.raised);
             }
-            self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
+            self.center(
+                label,
+                cell.inset(((cell.w - self.p.measure(label, 12.5, 600).ceil()) / 2.0 - 1.0).clamp(4.0, crate::views::clear(4.0, 9.5, cell.h).max(4.0)), 0.0),
+                12.5,
+                if *on { 600 } else { 400 },
+                if *on { self.c.text } else { self.c.dim },
+            );
             let s = self.spot(cell, label, 9.5, act.clone());
             s.role = Role::Radio(*on);
         }
@@ -391,7 +466,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         match i {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
-            IconRef::App(k) if k == SETTINGS => draw_sprite(self.p, &self.c, &Drawn::Gear, r),
+            IconRef::App(k) if k == SETTINGS => draw_sprite(self.p, self.st, &Drawn::Gear, r),
             IconRef::App(k) => match self.st.icon(k) {
                 Some(b) => self.p.image_fit(&b, r.center(r.w * optical(&b), r.h * optical(&b)), 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
@@ -403,6 +478,16 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
+    /// Whoever a notification is from, `size` large; a colour that was picked shows itself.
+    pub fn told_by(&mut self, n: &smooth_platform::notify::Note, r: Rect, size: f32) {
+        let own = r.center(size - 4.0, size - 4.0);
+        match Color::parse(&n.body) {
+            _ if !n.aumid.is_empty() || n.face.is_some() => self.sender(n, r.center(size, size)),
+            Some(picked) => self.p.fill(own, 9.0, picked),
+            None if n.app == smooth_core::APP => self.st.logo.draw(self.p, own),
+            None => self.p.icon(g::BELL, r, 20.0, self.c.dim),
+        }
+    }
     pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
         let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
@@ -430,24 +515,20 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
 }
 
-pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
+pub fn draw_sprite(p: &Painter, st: &State, d: &Drawn, r: Rect) {
+    let c = &st.pal;
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Glyph(g, size, col) => p.icon(*g, r, *size, *col),
         Drawn::Gear => {
             let q = r.center(r.w * 0.9, r.h * 0.9);
             p.fill_gradient(q, q.h * 0.28, &[(0.0, c.accent.mix(Color::WHITE, 0.18)), (1.0, c.accent.mix(Color::BLACK, 0.22))], false);
             p.icon(g::SETTINGS, q, q.h * 0.62, Color::WHITE);
         }
-        // Four drops around a point.
-        Drawn::Mark => {
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let s = r.h * 0.285;
-                let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
-            }
-        }
+        Drawn::Mark => crate::mark::draw(st, st.cfg.bar.start_icon, p, r),
+        Drawn::Logo(part) => st.logo.draw_part(*part, p, r),
     }
 }
 

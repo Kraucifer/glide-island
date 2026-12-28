@@ -75,7 +75,7 @@ fn window() -> Result<()> {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: class, ..Default::default() };
         RegisterClassW(&wc);
         // Not a message-only window: those never hear that the taskbar was made again.
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Smooth"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Glide Island"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         add(h);
         SetTimer(Some(h), LOOK, 1500, None);
         SetTimer(Some(h), PROMOTE, 1500, None);
@@ -104,7 +104,7 @@ fn add(h: HWND) {
         if let Ok(icon) = LoadImageW(GetModuleHandleW(None).ok().map(HINSTANCE::from), PCWSTR(1 as _), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) {
             d.hIcon = HICON(icon.0);
         }
-        let tip: Vec<u16> = tr("Back to Smooth").encode_utf16().take(d.szTip.len() - 1).collect();
+        let tip: Vec<u16> = tr("Back to Glide Island").encode_utf16().take(d.szTip.len() - 1).collect();
         d.szTip[..tip.len()].copy_from_slice(&tip);
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
         let _ = Shell_NotifyIconW(NIM_SETVERSION, &d);
@@ -160,7 +160,7 @@ fn promote() -> Option<bool> {
 fn menu(h: HWND, x: i32, y: i32) {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(m, MF_STRING, BACK, &HSTRING::from(tr("Back to Smooth")));
+        let _ = AppendMenuW(m, MF_STRING, BACK, &HSTRING::from(tr("Back to Glide Island")));
         let _ = AppendMenuW(m, MF_STRING, HIDE, &HSTRING::from(tr("Hide this icon")));
         let _ = SetMenuDefaultItem(m, BACK as u32, 0);
         // Without this the menu would not close when clicking elsewhere.

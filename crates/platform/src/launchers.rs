@@ -27,7 +27,8 @@ pub fn installed() -> Vec<Launcher> {
 }
 /// The games of all of them. Those that are switched off are left out where the games are shown.
 pub fn games() -> Vec<Game> {
-    let mut v: Vec<Game> = [epic_games(), xbox(), gog(), ea(), ubisoft(), of_publisher(Launcher::BattleNet, "Blizzard"), riot(), of_publisher(Launcher::Rockstar, "Rockstar Games")].into_iter().flatten().collect();
+    let mut v: Vec<Game> =
+        [epic_games(), xbox(), gog(), ea(), ubisoft(), of_publisher(Launcher::BattleNet, "Blizzard"), riot(), of_publisher(Launcher::Rockstar, "Rockstar Games")].into_iter().flatten().collect();
     v.retain(|g| !g.name.is_empty());
     let mut seen = std::collections::HashSet::new();
     v.retain(|g| seen.insert(g.id.clone()));
@@ -49,7 +50,16 @@ fn epic_games() -> Vec<Game> {
     files
         .filter_map(|p| epic(&std::fs::read_to_string(p).ok()?))
         .filter(|e| Path::new(&e.place).is_dir())
-        .map(|e| Game { from: Launcher::Epic, id: e.link, name: e.name, exe: shown(&Path::new(&e.place).join(&e.exe)), place: shown(Path::new(&e.place)), size: e.size, ready: e.ready, ..Default::default() })
+        .map(|e| Game {
+            from: Launcher::Epic,
+            id: e.link,
+            name: e.name,
+            exe: shown(&Path::new(&e.place).join(&e.exe)),
+            place: shown(Path::new(&e.place)),
+            size: e.size,
+            ready: e.ready,
+            ..Default::default()
+        })
         .collect()
 }
 
@@ -70,7 +80,16 @@ fn xbox() -> Vec<Game> {
             // A name can also be a reference to a list of translations.
             let name = attr(&t, "ShellVisuals", "DefaultDisplayName").filter(|n| !n.starts_with("ms-resource")).unwrap_or_else(|| game.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let cover = ["Square480x480Logo", "Square150x150Logo"].iter().find_map(|k| attr(&t, "ShellVisuals", k)).map(|f| at.join(f)).filter(|f| f.is_file());
-            out.push(Game { from: Launcher::Xbox, id: format!("{family}!{app}"), name, exe: attr(&t, "Executable", "Name").map(|e| shown(&at.join(e))).unwrap_or_default(), place: shown(&at), cover: cover.map(|c| shown(&c)).unwrap_or_default(), ready: true, ..Default::default() });
+            out.push(Game {
+                from: Launcher::Xbox,
+                id: format!("{family}!{app}"),
+                name,
+                exe: attr(&t, "Executable", "Name").map(|e| shown(&at.join(e))).unwrap_or_default(),
+                place: shown(&at),
+                cover: cover.map(|c| shown(&c)).unwrap_or_default(),
+                ready: true,
+                ..Default::default()
+            });
         }
     }
     out
@@ -87,7 +106,16 @@ fn gog() -> Vec<Game> {
         let exe = get("exe").filter(|e| Path::new(e).is_file())?;
         // The shortcut starts it the way its makers want it.
         let link = get("startMenuLink").map(|l| l + ".lnk").filter(|l| Path::new(l).is_file());
-        Some(Game { from: Launcher::Gog, id: link.unwrap_or_else(|| exe.clone()), name: get("gameName")?, place: get("path").unwrap_or_default(), cover: galaxy("gog", &n), exe, ready: true, ..Default::default() })
+        Some(Game {
+            from: Launcher::Gog,
+            id: link.unwrap_or_else(|| exe.clone()),
+            name: get("gameName")?,
+            place: get("path").unwrap_or_default(),
+            cover: galaxy("gog", &n),
+            exe,
+            ready: true,
+            ..Default::default()
+        })
     };
     reg_keys(HKEY_LOCAL_MACHINE, GOG).into_iter().filter_map(one).collect()
 }
@@ -122,7 +150,16 @@ fn ea() -> Vec<Game> {
             let about = std::fs::read(Path::new(&place).join(r"__Installer\installerdata.xml")).ok()?;
             let id = inside(&String::from_utf8_lossy(&about), "contentID")?;
             let exe = get("DisplayIcon").unwrap_or_default();
-            Some(Game { from: Launcher::Ea, id: format!("origin2://game/launch?offerIds={id}"), name: get("DisplayName")?, place: place.trim_end_matches('\\').into(), exe: icon_file(&exe), size: size(&path), ready: true, ..Default::default() })
+            Some(Game {
+                from: Launcher::Ea,
+                id: format!("origin2://game/launch?offerIds={id}"),
+                name: get("DisplayName")?,
+                place: place.trim_end_matches('\\').into(),
+                exe: icon_file(&exe),
+                size: size(&path),
+                ready: true,
+                ..Default::default()
+            })
         })
         .collect()
 }

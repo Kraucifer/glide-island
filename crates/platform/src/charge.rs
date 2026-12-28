@@ -1,5 +1,5 @@
 //! How full the batteries of wireless things are: what Windows knows of Bluetooth devices, what the 2.4 GHz
-//! dongles answer (see `dongles`), and what Razer Synapse writes down about the rest.
+//! dongles answer (see `dongles` and `brands`), and what Razer Synapse writes down about the rest.
 use crate::Post;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -51,6 +51,11 @@ pub fn read() -> Vec<Charged> {
         // A headset paired by Bluetooth as well: the dongle knows better.
         v.retain(|b| !same(&b.name, &r.name));
         v.push(r);
+    }
+    v.extend(crate::elgato::read());
+    // A gamepad on Bluetooth is there already, with a better number.
+    if !v.iter().any(|c| c.kind == Kind::Gamepad) {
+        v.extend(crate::brands::pads());
     }
     v.sort_by_key(|c| (c.kind, c.name.to_lowercase()));
     v
@@ -327,7 +332,7 @@ mod tests {
         assert_eq!(kind_of(Some(5), Some(0x02), None, "x"), Kind::Gamepad);
         assert_eq!(kind_of(None, None, Some(15 << 6 | 4), "x"), Kind::Gamepad);
         assert_eq!(kind_of(None, None, None, "ROG RAIKIRI PRO"), Kind::Gamepad);
-        assert_eq!(kind_of(None, None, None, "Kraucifer Mobile"), Kind::Phone);
+        assert_eq!(kind_of(None, None, None, "Galaxy Mobile"), Kind::Phone);
         assert!(same("BlackShark V3 BT", "Razer BlackShark V3"));
         assert!(!same("ROG RAIKIRI PRO", "Razer BlackShark V3"));
     }

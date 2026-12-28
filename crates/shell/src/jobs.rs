@@ -40,6 +40,8 @@ pub enum Msg {
     Charged(Vec<os::charge::Charged>),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
+    /// The screen shows a new frame, as was asked for.
+    Frame,
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
@@ -123,6 +125,30 @@ impl Link {
     }
 }
 
+/// Says when the next frame is there, once for each time it is asked; no more than some 75 times a second, which
+/// is enough for what is painted again on every one of them.
+pub fn pace(link: &Link) -> Sender<()> {
+    let (tx, rx) = channel::<()>();
+    let link = link.clone();
+    thread("pace", move || {
+        let mut last = Instant::now();
+        while rx.recv().is_ok() {
+            while rx.try_recv().is_ok() {}
+            loop {
+                if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                if last.elapsed() >= Duration::from_millis(12) {
+                    break;
+                }
+            }
+            last = Instant::now();
+            link.send(Msg::Frame);
+        }
+    });
+    tx
+}
+
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
 pub struct Loader(Sender<String>);
 impl Loader {
@@ -186,7 +212,7 @@ pub const BIG: u32 = 720;
 /// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
 /// folder of its own.
 fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
-    let shot = is_shot(from, os::keys::since_snip());
+    let shot = os::clipboard::holds_shot() || is_shot(from, os::keys::since_snip());
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
     let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));
@@ -371,7 +397,7 @@ pub fn files(link: &Link, query: String) {
 
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
+        "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,wind_gusts_10m,wind_direction_10m,surface_pressure,pressure_msl,cloud_cover,dew_point_2m,visibility&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=7",
         t.lat, t.lon
     );
     let link = link.clone();
@@ -533,6 +559,9 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
         // What Claude Code keeps itself; `merge` below keeps whichever of the two is newer.
         all.extend(std::fs::read_to_string(claude_state()).ok().and_then(|t| usage::claude_cache(&t)));
+        if let Some(s) = claude_stop() {
+            all.iter_mut().for_each(|p| usage::stopped(p, s));
+        }
         if cfg.codex {
             all.extend(codex());
         }
@@ -576,8 +605,46 @@ fn fetched(url: &str) -> String {
     kept.push((url.into(), Instant::now(), text.clone()));
     text
 }
-fn codex() -> Option<Plan> {
+/// The end of a file: what the tools write is repeated or comes last.
+fn tail(f: &std::path::Path, most: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(f).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(most))).ok()?;
+    let mut b = vec![];
+    f.take(most).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+/// What was read out of files that only grow: those that did not are not read again.
+type Read<T> = Mutex<Vec<(PathBuf, u64, Option<T>)>>;
+fn grown<T: Clone>(kept: &Read<T>, files: Vec<PathBuf>, read: impl Fn(&std::path::Path) -> Option<T>) -> Vec<T> {
+    let mut kept = kept.lock().unwrap();
+    let mut now = vec![];
+    for f in files {
+        // Asked of the file itself: the folder may not know yet of what is being written.
+        let Ok(len) = std::fs::metadata(&f).map(|m| m.len()) else { continue };
+        let old = kept.iter().find(|k| k.0 == f && k.1 == len).map(|k| k.2.clone());
+        let v = old.unwrap_or_else(|| read(&f));
+        now.push((f, len, v));
+    }
+    *kept = now;
+    kept.iter().filter_map(|k| k.2.clone()).collect()
+}
+/// The latest word of Claude Code that a limit is used up.
+fn claude_stop() -> Option<usage::Stop> {
+    static KEPT: Read<usage::Stop> = Mutex::new(vec![]);
+    let root = claude_state().parent()?.to_path_buf();
+    let root = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() { root } else { root.join(".claude") }.join("projects");
+    let day = os::util::now() - 86400;
+    let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten();
+    let talks = list(root).flat_map(|d| list(d.path())).filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"));
+    let mut files: Vec<_> = talks.filter_map(|e| Some((age(&e.path())?, e.path()))).filter(|f| f.0 > day).collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let files = files.into_iter().take(16).map(|f| f.1).collect();
+    grown(&KEPT, files, |f| usage::claude_stop(&tail(f, 256 << 10)?)).into_iter().max_by_key(|s| s.at)
+}
+fn codex() -> Option<Plan> {
+    static KEPT: Read<Plan> = Mutex::new(vec![]);
     let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".codex\sessions");
     // Year, month, day: the newest folders are the last ones by name.
     let newest = |p: &PathBuf| {
@@ -589,15 +656,8 @@ fn codex() -> Option<Plan> {
     let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
     let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.iter().take(5).find_map(|(at, f)| {
-        // The limits are repeated all the time, so the end of the file is enough.
-        let mut f = std::fs::File::open(f).ok()?;
-        let len = f.metadata().ok()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
-        let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
-        usage::codex(&String::from_utf8_lossy(&b), *at)
-    })
+    let files = files.into_iter().take(24).map(|f| f.1).collect();
+    usage::furthest(grown(&KEPT, files, |f| usage::codex(&tail(f, 1 << 20)?, age(f)?)))
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
@@ -626,4 +686,20 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod real {
+    /// Prints what is read from the files of this computer: `cargo test -p smooth-shell limits_here -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn limits_here() {
+        let t = std::time::Instant::now();
+        println!("codex {:?} in {:?}", super::codex(), t.elapsed());
+        let t = std::time::Instant::now();
+        println!("claude stop {:?} in {:?}", super::claude_stop(), t.elapsed());
+        let t = std::time::Instant::now();
+        let _ = (super::codex(), super::claude_stop());
+        println!("again in {:?}", t.elapsed());
+    }
 }

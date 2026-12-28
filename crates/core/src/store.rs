@@ -77,6 +77,23 @@ impl KeptTimer {
     }
 }
 
+/// An alarm that is set: once, at that moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alarm {
+    /// Both in seconds of local time.
+    pub at: i64,
+    pub set: i64,
+}
+impl Alarm {
+    /// The next time the clock shows so many minutes after midnight.
+    pub fn next(now: i64, minutes: i64) -> Alarm {
+        let day = now - now.rem_euclid(86400);
+        let at = day + minutes * 60;
+        Alarm { at: if at > now { at } else { at + 86400 }, set: now }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Todo {
     pub text: String,
@@ -133,6 +150,13 @@ mod tests {
         assert_eq!((t.now(1002), t.now(990), t.now(1090)), (Some(88_000), Some(90_000), None));
         assert_eq!(KeptTimer { paused: true, ..t }.now(5000), Some(90_000));
         assert_eq!(KeptTimer::default().now(0), None);
+    }
+    #[test]
+    fn an_alarm_is_never_in_the_past() {
+        let day = 86400 * 20_000;
+        assert_eq!(Alarm::next(day + 3600, 7 * 60 + 30).at, day + 7 * 3600 + 1800);
+        assert_eq!(Alarm::next(day + 8 * 3600, 7 * 60 + 30).at, day + 86400 + 7 * 3600 + 1800, "tomorrow");
+        assert_eq!(Alarm::next(day + 7 * 3600, 7 * 60).at, day + 86400 + 7 * 3600);
     }
     #[test]
     fn broken_file_is_kept() {

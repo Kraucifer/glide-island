@@ -110,8 +110,9 @@ pub fn body(ui: &mut Ui) {
         ui.p.fill(r, 10.0, c.card);
         let all_day = end - start >= 86400 || own.is_none() && minutes(start) == 0 && end > start && minutes(end) == 0;
         let past = if all_day { st.day < today } else { end.max(start) < st.now };
-        ui.p.fill(rect(r.x + 8.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
-        r.cut_left(20.0);
+        let side = super::clear(8.0, 10.0, r.h);
+        ui.p.fill(rect(r.x + side, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
+        r.cut_left(side + 12.0);
         let when = if all_day { tr("All day").to_string() } else { clock(minutes(start), st.h24()) };
         ui.text(&when, r.cut_left(56.0), 12.5, 600, c.dim);
         if let Some(k) = own {
@@ -140,7 +141,8 @@ pub fn body(ui: &mut Ui) {
         ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
         // Carried over from an earlier day: say from when.
         if t.day < st.day && !t.done {
-            let since = format!("{} {}", t.day.d, smooth_core::i18n::month(t.day.m).to_lowercase().chars().take(if matches!(smooth_core::i18n::code(), "fr" | "uz") { 4 } else { 3 }).collect::<String>());
+            let since =
+                format!("{} {}", t.day.d, smooth_core::i18n::month(t.day.m).to_lowercase().chars().take(if matches!(smooth_core::i18n::code(), "fr" | "uz") { 4 } else { 3 }).collect::<String>());
             let w = ui.p.measure(&since, 11.5, 400) + 8.0;
             ui.right(&since, r.cut_right(w), 11.5, 400, c.warn);
         }

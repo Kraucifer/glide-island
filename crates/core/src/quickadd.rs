@@ -42,6 +42,25 @@ fn time(tok: &str) -> Option<i64> {
     ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
 }
 
+/// A time of the day for an alarm: `7:30`, `7.30`, `7 30`, `730`, `7`, `7 pm` → minutes after midnight.
+pub fn clock(text: &str) -> Option<i64> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || words.len() > 3 {
+        return None;
+    }
+    if let Some(m) = time(&words.concat()) {
+        return Some(m);
+    }
+    let digits = |s: &str| (!s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<i64>().ok()).flatten();
+    let (h, m) = match words[..] {
+        [h, m] if m.len() == 2 => (digits(h)?, digits(m)?),
+        [n] if n.len() > 2 => (digits(n)? / 100, digits(n)? % 100),
+        [h] => (digits(h)?, 0),
+        _ => return None,
+    };
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
 pub fn parse(text: &str, today: Date) -> Option<Entry> {
     let mut day = today;
     let mut minutes = None;
@@ -148,6 +167,11 @@ const DAY_MAX: i64 = 86_400;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_time_for_an_alarm() {
+        let all = ["7:30", "7.30", "7 30", "730", "0730", "7", "7 pm", "7:30 pm", "00:00", "24", "7:3", "760", "soon", "", "7 30 15"];
+        assert_eq!(all.map(clock), [Some(450), Some(450), Some(450), Some(450), Some(450), Some(420), Some(1140), Some(1170), Some(0), None, None, None, None, None, None]);
+    }
     #[test]
     fn understands() {
         let t = Date::new(2026, 12, 24); // Thursday

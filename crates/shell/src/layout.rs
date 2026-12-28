@@ -20,11 +20,19 @@ const PLATE: f32 = 4.0;
 
 /// How far from its edge the bar is.
 fn margin(st: &State) -> f32 {
-    if st.cfg.bar.stand == Stand::Islands { MARGIN } else { PLATE }
+    if st.cfg.bar.stand == Stand::Islands {
+        MARGIN
+    } else {
+        PLATE
+    }
 }
 /// The strip kept free for the bar as it stands.
 pub fn strip(st: &State) -> f32 {
-    if st.cfg.bar.stand == Stand::Islands { STRIP } else { bar::PILL_H + 2.0 * PLATE }
+    if st.cfg.bar.stand == Stand::Islands {
+        STRIP
+    } else {
+        bar::PILL_H + 2.0 * PLATE
+    }
 }
 /// Whether an island lies on the plate of the bar.
 pub fn on_plate(st: &State, i: Island) -> bool {
@@ -54,6 +62,11 @@ pub fn plate_glass(st: &State, r: Rect) -> (Rect, f32) {
     (rect(r.x - wide, y, r.w + 2.0 * wide, r.h + PAST), radius)
 }
 
+/// How many of `n` apps fit; the three dots for those put away take a place too.
+fn fits(st: &State, n: usize, least: f32, room: f32) -> usize {
+    fit_apps(n + !st.cfg.bar.hidden_apps.is_empty() as usize, bar::slot(), least, room).min(n)
+}
+
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
@@ -67,7 +80,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         // Apps with a place of their own have that edge for themselves, but for what else is there.
         let others: f32 = docks.iter().filter(|o| o.rim == d.rim && o.island != Island::Apps).map(|o| length(st, sh, *ctx, o) + gap).sum();
         let all = edge_of(*ctx, d.rim);
-        ctx.apps = fit_apps(st.tasks_on(ctx.monitor).len(), bar::slot(), 8.0 + bar::DIVIDER + bar::slot(), all.1 - all.0 - others);
+        ctx.apps = fits(st, st.tasks_on(ctx.monitor).len(), 8.0 + bar::DIVIDER + bar::slot(), all.1 - all.0 - others);
         if st.cfg.bar.apps_most > 0 {
             ctx.apps = ctx.apps.min(st.cfg.bar.apps_most as usize);
         }
@@ -93,7 +106,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             items.retain(|i| i.kind != out);
             continue;
         }
-        ctx.apps = fit_apps(n, bar::slot(), least, room);
+        ctx.apps = fits(st, n, least, room);
         // The user may want fewer at once, and the wheel for the rest.
         if st.cfg.bar.apps_most > 0 {
             ctx.apps = ctx.apps.min(st.cfg.bar.apps_most as usize);
@@ -138,7 +151,57 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let row = out.iter().map(|p| p.1).reduce(|a, b| rect(a.x, a.y, b.right() - a.x, a.h));
         docked(st, sh, *ctx, &docks, row, &mut out);
     }
+    if let Some((i, s)) = grown {
+        if let Some((d, p)) = docks.iter().find(|d| d.island == i).zip(out.iter_mut().find(|p| p.0 == i)) {
+            p.1 = grown_at(*ctx, d, p.1, s);
+            // Beside the apps, if there is room for it on that side.
+            let apps = out.iter().find(|p| p.0 == Island::Apps).map(|p| p.1).filter(|_| !d.rim.side() && i != Island::Apps);
+            if let (Some(a), Some(p)) = (apps, out.iter_mut().find(|p| p.0 == i)) {
+                let r = p.1;
+                if r.x < a.right() && a.x < r.right() && r.y < a.bottom() && a.y < r.bottom() {
+                    let x = if r.cx() >= a.cx() { a.right() + gap } else { a.x - gap - r.w };
+                    if x >= MARGIN && x + r.w <= ctx.w - MARGIN {
+                        p.1.x = x.round();
+                    }
+                }
+            }
+        }
+        // No closer to a neighbour than the islands are to each other.
+        if let Some(r) = out.iter().find(|p| p.0 == i).map(|p| p.1).filter(|_| docks.iter().any(|d| d.island == i)) {
+            let beside = |q: &&Rect| q.y < r.bottom() && r.y < q.bottom();
+            let others = || out.iter().filter(|p| p.0 != i).map(|p| &p.1).filter(beside);
+            let right = others().map(|q| q.x - r.right()).filter(|d| (0.0..gap).contains(d)).fold(gap, f32::min);
+            let left = others().map(|q| r.x - q.right()).filter(|d| (0.0..gap).contains(d)).fold(gap, f32::min);
+            let x = (r.x + (gap - left) - (gap - right)).clamp(MARGIN, (ctx.w - r.w - MARGIN).max(MARGIN));
+            if let Some(p) = out.iter_mut().find(|p| p.0 == i) {
+                p.1.x = x;
+            }
+        }
+        // What it still lies over goes out of the way until it closes.
+        if let Some(r) = out.iter().find(|p| p.0 == i).map(|p| p.1) {
+            out.retain(|(o, q)| *o == i || q.x >= r.right() || q.right() <= r.x || q.y >= r.bottom() || q.bottom() <= r.y);
+        }
+    }
     out
+}
+/// An island apart from the row, turned into a panel: it stays at its edge, and grows away from the corner it is near.
+fn grown_at(ctx: Ctx, d: &Dock, r: Rect, s: (f32, f32)) -> Rect {
+    let x = match d.rim {
+        Rim::Left => r.x,
+        Rim::Right => r.right() - s.0,
+        _ => r.x + (r.w - s.0) * d.at,
+    };
+    let y = match d.rim {
+        Rim::Top => r.y,
+        Rim::Bottom => r.bottom() - s.1,
+        _ => r.y + (r.h - s.1) * d.at,
+    };
+    rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)).round(), y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)).round(), s.0, s.1)
+}
+/// The corner on the right by the bar, for a notification in a window of its own.
+pub fn corner(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
+    let r = room(st, ctx);
+    stick(r, rect(0.0, 0.0, s.0, s.1), (1, if st.cfg.bar.edge == Edge::Bottom { 1 } else { -1 }))
 }
 /// The part of an edge where islands can be: the corners belong to the top and the bottom.
 pub fn edge_of(ctx: Ctx, r: Rim) -> (f32, f32) {
@@ -279,7 +342,8 @@ pub fn settings(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
         return rect(room.x, room.y, s.0, s.1);
     }
     if let Some((x, y)) = st.settings_moving {
-        return keep_in(room, rect(x, y, s.0, s.1));
+        let r = keep_in(room, rect(x, y, s.0, s.1));
+        return stick(room, r, near(room, r, SNAP));
     }
     let g = &st.cfg.general;
     if g.settings_x < 0.0 || g.settings_y < 0.0 {
@@ -288,6 +352,46 @@ pub fn settings(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
     let x = room.x + (room.w - s.0).max(0.0) * g.settings_x;
     let y = room.y + (room.h - s.1).max(0.0) * g.settings_y;
     rect(x.round(), y.round(), s.0, s.1)
+}
+/// How near an edge a window has to come to hold on to it.
+pub const SNAP: f32 = 24.0;
+/// The edges of the room a window is this near to, the nearer of two across from each other.
+pub fn near(room: Rect, r: Rect, within: f32) -> (i8, i8) {
+    let side = |low: f32, high: f32| match (low.abs(), high.abs()) {
+        (a, b) if a <= within && a <= b => -1,
+        (_, b) if b <= within => 1,
+        _ => 0,
+    };
+    (side(r.x - room.x, room.right() - r.right()), side(r.y - room.y, room.bottom() - r.bottom()))
+}
+/// A window kept in its room, and at the edges it holds on to.
+pub fn stick(room: Rect, r: Rect, stuck: (i8, i8)) -> Rect {
+    let far = |k: i8, at: f32| match k {
+        -1 => f32::MIN,
+        1 => f32::MAX,
+        _ => at,
+    };
+    keep_in(room, rect(far(stuck.0, r.x), far(stuck.1, r.y), r.w, r.h))
+}
+/// A panel pulled away from the bar.
+pub fn loose(st: &State, ctx: Ctx, l: &crate::loose::Loose, s: (f32, f32)) -> Rect {
+    stick(room(st, ctx), rect(l.at.0, l.at.1, s.0, s.1), l.stuck)
+}
+/// A window whose edges are dragged by `dx`, `dy`: the edges across from them stay, and it keeps to its room.
+/// `held`: whether it is the left, the right, the top or the bottom one.
+pub fn stretch(room: Rect, r: Rect, held: [bool; 4], (dx, dy): (f32, f32), least: (f32, f32), most: (f32, f32)) -> Rect {
+    let along = |from: f32, len: f32, start: f32, end: f32, low: bool, high: bool, d: f32, least: f32, most: f32| {
+        let (want, free) = match (low, high) {
+            (true, _) => (len - d, from + len - start),
+            (_, true) => (len + d, end - from),
+            _ => return (from, len),
+        };
+        let len2 = want.min(free).min(most).max(least).round();
+        (if low { from + len - len2 } else { from }, len2)
+    };
+    let (x, w) = along(r.x, r.w, room.x, room.right(), held[0], held[1], dx, least.0, most.0);
+    let (y, h) = along(r.y, r.h, room.y, room.bottom(), held[2], held[3], dy, least.1, most.1);
+    rect(x, y, w, h)
 }
 /// A window moved as far as it can go towards where it was put, and no further.
 pub fn keep_in(room: Rect, r: Rect) -> Rect {
@@ -306,12 +410,49 @@ pub fn share_of(room: Rect, r: Rect) -> (f32, f32) {
 mod tests {
     use super::*;
     use smooth_compose::Gfx;
+    #[test]
+    fn the_three_dots_have_room() {
+        let mut st = screen(1920.0, 1080.0).1;
+        let (least, room) = (10.0, 10.0 + bar::slot() * 5.0);
+        assert_eq!((fits(&st, 5, least, room), fits(&st, 6, least, room)), (5, 4));
+        st.cfg.bar.hidden_apps = vec!["a".into()];
+        assert_eq!((fits(&st, 4, least, room), fits(&st, 5, least, room), fits(&st, 6, least, room)), (4, 4, 4));
+    }
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { apps: 0, monitor: 0, w, h, loose: false }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn a_window_holds_on_to_what_it_comes_near() {
+        let room = rect(12.0, 12.0, 1000.0, 700.0);
+        let at = |x: f32, y: f32| rect(x, y, 300.0, 200.0);
+        assert_eq!(near(room, at(400.0, 300.0), SNAP), (0, 0));
+        assert_eq!(near(room, at(30.0, 300.0), SNAP), (-1, 0));
+        assert_eq!(near(room, at(700.0, 500.0), SNAP), (1, 1));
+        // In the corner it stays there when it grows or the screen is another one.
+        let r = stick(room, at(700.0, 500.0), (1, 1));
+        assert_eq!((r.right(), r.bottom()), (1012.0, 712.0));
+        let big = stick(rect(12.0, 12.0, 1800.0, 900.0), rect(r.x, r.y, 500.0, 400.0), (1, 1));
+        assert_eq!((big.right(), big.bottom()), (1812.0, 912.0));
+        // Free, it stays where it is, but never leaves the screen.
+        assert_eq!(stick(room, at(400.0, 300.0), (0, 0)), at(400.0, 300.0));
+        assert_eq!(stick(room, at(-500.0, 9000.0), (0, 0)), at(12.0, 512.0));
+        // As wide as the room, it is at the left.
+        assert_eq!(near(room, rect(12.0, 300.0, 1000.0, 200.0), SNAP), (-1, 0));
+    }
+    #[test]
+    fn a_window_grows_from_the_edge_that_is_held() {
+        let (room, r) = (rect(10.0, 10.0, 1000.0, 700.0), rect(300.0, 200.0, 400.0, 300.0));
+        let go = |held, d| stretch(room, r, held, d, (350.0, 250.0), (900.0, 600.0));
+        assert_eq!(go([true, false, true, false], (-50.0, -20.0)), rect(250.0, 180.0, 450.0, 320.0));
+        assert_eq!(go([false, true, false, true], (50.0, 20.0)), rect(300.0, 200.0, 450.0, 320.0));
+        // Not past the room, nor smaller than it can be; the other side does not move.
+        assert_eq!(go([true, false, false, false], (-900.0, 0.0)), rect(10.0, 200.0, 690.0, 300.0));
+        assert_eq!(go([true, false, false, false], (900.0, 0.0)), rect(350.0, 200.0, 350.0, 300.0));
+        assert_eq!(go([false, false, false, true], (0.0, 900.0)), rect(300.0, 200.0, 400.0, 510.0));
     }
     #[test]
     fn the_settings_stay_where_they_were_left_on_any_screen() {
@@ -419,6 +560,29 @@ mod tests {
                 }
                 for (i, r) in &v {
                     assert!(r.x >= 0.0 && r.right() <= w && r.y >= 0.0 && r.bottom() <= h, "{i:?} {r:?} on {w}x{h}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn an_island_apart_from_the_row_grows_at_its_edge() {
+        let sh = shared();
+        for rim in Rim::ALL {
+            for at in [0.0, 0.3, 0.87, 1.0] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.cfg.bar.put(Island::Pill, *rim, at);
+                st.cfg.bar.put(Island::Weather, *rim, at);
+                let was = islands(&st, &sh, &mut ctx, None).iter().find(|p| p.0 == Island::Pill).unwrap().1;
+                let s = (836.0, 580.0);
+                let v = islands(&st, &sh, &mut ctx, Some((Island::Pill, s)));
+                let r = v.iter().find(|p| p.0 == Island::Pill).unwrap().1;
+                assert_eq!((r.w, r.h), s, "{rim:?} {at}");
+                assert!(r.x >= 0.0 && r.right() <= 1920.0 && r.y >= 0.0 && r.bottom() <= 1080.0, "{r:?} {rim:?} {at}");
+                match rim {
+                    Rim::Bottom => assert_eq!(r.bottom().round(), was.bottom().round()),
+                    Rim::Top => assert_eq!(r.y.round(), was.y.round()),
+                    Rim::Left => assert_eq!(r.x.round(), was.x.round()),
+                    Rim::Right => assert_eq!(r.right().round(), was.right().round()),
                 }
             }
         }

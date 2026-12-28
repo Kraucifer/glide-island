@@ -191,7 +191,13 @@ fn answers(hay: &str, short: &str, code: &str, query: &str) -> Option<u8> {
     }
     // Its code or the start of its name, then the start of any word, then anywhere.
     let starts = |s: &str| s.split([' ', '(', ')', '-', '\n', ',']).any(|w| w.starts_with(&q));
-    Some(if q == short || q == code || hay.split('\n').any(|l| l.starts_with(&q)) { 0 } else if starts(hay) { 1 } else { 2 })
+    Some(if q == short || q == code || hay.split('\n').any(|l| l.starts_with(&q)) {
+        0
+    } else if starts(hay) {
+        1
+    } else {
+        2
+    })
 }
 
 const LAYOUTS: &str = r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts";

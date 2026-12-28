@@ -6,6 +6,7 @@
 //!   (Protocol: OpenRazer PR #2794, as used by BatteryHub.)
 //! - Compx-based mice (LAMZU, Pulsar, ATK / VXE, Kysona, G-Wolves, Hitscan): 17-byte report 08, command 03 =
 //!   online, 04 = battery. (Linux hid-kysona, as used by BatteryHub.)
+//! - The products of the well-known makers are in `brands`.
 //! - "BY" keyboard receivers (AULA, MCHOSE, Redragon): 20-byte report 13, command 4A = battery.
 //!   (PyFlat/Device-Battery-Info, as used by BatteryHub.)
 use crate::charge::{Charged, Kind};
@@ -38,6 +39,7 @@ fn load() -> HashMap<String, Known> {
                 "headset" => Kind::Headset,
                 "mouse" => Kind::Mouse,
                 "keyboard" => Kind::Keyboard,
+                "other" => Kind::Other,
                 _ => return None,
             };
             let level: u8 = level.parse().ok().filter(|l| *l <= 100)?;
@@ -54,7 +56,8 @@ fn save(known: &HashMap<String, Known>) {
             let kind = match v.found.kind {
                 Kind::Headset => "headset",
                 Kind::Mouse => "mouse",
-                _ => "keyboard",
+                Kind::Keyboard => "keyboard",
+                _ => "other",
             };
             format!("{k}\t{kind}\t{}\t{}\t{}", v.found.level, v.found.charging as u8, v.found.name.replace(['\t', '\n'], " "))
         })
@@ -86,6 +89,12 @@ pub fn read() -> Vec<Charged> {
     blackshark(&colls, &mut fresh, &mut missed);
     mice(&colls, &mut fresh, &mut missed);
     keyboards(&colls, &mut fresh, &mut missed);
+    for (key, said) in brands(&colls) {
+        match said {
+            Some(c) => fresh.push((key, c)),
+            None => missed.push(key),
+        }
+    }
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_with(load);
     let now = Instant::now();
@@ -101,13 +110,21 @@ pub fn read() -> Vec<Charged> {
     save(known);
     // A dongle that is not plugged in takes its device along (it stays on file for when it comes back).
     let present: Vec<String> = colls.iter().map(|c| format!("{:04x}:{:04x}", c.vid, c.pid)).collect();
-    let mut out: Vec<Charged> = known
-        .iter()
-        .filter(|(k, _)| present.iter().any(|p| k.ends_with(p.as_str())))
-        .map(|(_, k)| k.found.clone())
-        .collect();
+    let mut out: Vec<Charged> = known.iter().filter(|(k, _)| present.iter().any(|p| k.ends_with(p.as_str()))).map(|(_, k)| k.found.clone()).collect();
     out.sort_by_key(|c| (c.kind, c.name.to_lowercase()));
     out
+}
+
+/// The known makers' products are asked every two minutes, and at once when something is plugged in or out.
+fn brands(colls: &[Coll]) -> Vec<crate::brands::Answer> {
+    static ASKED: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let here: Vec<String> = colls.iter().map(|c| c.path.clone()).collect();
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.as_ref().is_some_and(|(at, were)| at.elapsed() < Duration::from_secs(120) && *were == here) {
+        return vec![];
+    }
+    *asked = Some((Instant::now(), here));
+    crate::brands::read(colls, &|key| last(key).map(|l| l.1))
 }
 
 fn last(key: &str) -> Option<(Instant, Charged)> {
@@ -209,10 +226,7 @@ fn short(product: &str) -> String {
 fn mice(colls: &[Coll], fresh: &mut Vec<(String, Charged)>, missed: &mut Vec<String>) {
     let mut done: Vec<(u16, u16)> = vec![];
     // The battery channel is FF02:0002 where there is one.
-    let mut cands: Vec<&Coll> = colls
-        .iter()
-        .filter(|c| MOUSE_VENDORS.contains(&c.vid) && !is_by_receiver(c) && c.page >= 0xFF00 && c.input == 17 && c.output == 17)
-        .collect();
+    let mut cands: Vec<&Coll> = colls.iter().filter(|c| MOUSE_VENDORS.contains(&c.vid) && !is_by_receiver(c) && c.page >= 0xFF00 && c.input == 17 && c.output == 17).collect();
     cands.sort_by_key(|c| !(c.page == 0xFF02 && c.usage == 2));
     for c in cands {
         if done.contains(&(c.vid, c.pid)) {

@@ -102,7 +102,11 @@ fn secret(w: &str, strict: bool) -> bool {
     let (letters, digits) = (has(char::is_alphabetic), has(|c| c.is_ascii_digit()));
     let sign = has(|c| !c.is_alphanumeric());
     let kinds = [has(char::is_lowercase), has(char::is_uppercase), digits, sign].into_iter().filter(|x| *x).count();
-    if strict { kinds == 4 || letters && digits && n >= 20 } else { letters && digits || kinds >= 3 && letters }
+    if strict {
+        kinds == 4 || letters && digits && n >= 20
+    } else {
+        letters && digits || kinds >= 3 && letters
+    }
 }
 /// The beginning and the end of a word, and stars between them: as many whatever its length.
 fn starred(w: &str) -> String {
@@ -130,7 +134,11 @@ pub fn masked(line: &str) -> String {
             after = rest.is_empty();
             return if rest.is_empty() { head.into() } else { format!("{head}{}", starred(rest)) };
         }
-        if secret(w, strict) { starred(w) } else { w.to_string() }
+        if secret(w, strict) {
+            starred(w)
+        } else {
+            w.to_string()
+        }
     };
     words.iter().map(one).collect::<Vec<_>>().join(" ")
 }
@@ -342,7 +350,21 @@ mod tests {
         ] {
             assert_eq!(masked(line), want);
         }
-        for line in ["Hello", "a usual sentence with 25 words in 2026", "user@mail.ru", "https://example.com/Path1", r"C:\Users\Me\File1.txt", "Report_2024.pdf", "+998 90 123-45-67", "well-known", "claude/fix-login-22", "photo_from_2024", "#A1B2C3", "24.12.2026", "Key points: three"] {
+        for line in [
+            "Hello",
+            "a usual sentence with 25 words in 2026",
+            "user@mail.ru",
+            "https://example.com/Path1",
+            r"C:\Users\Me\File1.txt",
+            "Report_2024.pdf",
+            "+998 90 123-45-67",
+            "well-known",
+            "claude/fix-login-22",
+            "photo_from_2024",
+            "#A1B2C3",
+            "24.12.2026",
+            "Key points: three",
+        ] {
             assert_eq!(masked(line), line);
         }
     }

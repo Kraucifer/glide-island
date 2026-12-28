@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
+use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, put, scale, zoom};
@@ -79,6 +79,8 @@ struct Body {
     total: f32,
     scroll: f32,
     out: Out,
+    /// What the list was picked by.
+    stamp: String,
 }
 
 impl Body {
@@ -99,7 +101,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), stamp: String::new() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -128,7 +130,7 @@ impl Body {
             let out = &mut self.out;
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
-                    let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    let mut ui = Ui::new(p, cx.st, views::inside(cx.st, cx.ctx, w));
                     views::body(&mut ui, w);
                     *out = ui.out;
                 })
@@ -347,6 +349,7 @@ pub struct Page {
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
+    pill: Option<(smooth_core::color::Color, Frame)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
@@ -380,6 +383,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            pill: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -416,19 +420,18 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.ring.take(), self.focus.take(), self.pill.take().map(|p| p.1)].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
-            let mut ui = Ui::new(p, cx.st, cx.ctx);
-            views::draw(&mut ui, w);
-            out = ui.out;
+            out = views::page(p, cx.st, cx.ctx, w);
         })?;
         self.out = out;
         self.parts(cx)?;
         self.sprites(cx)?;
+        let (was_y, stamp_was) = self.body.as_ref().map(|b| (b.area.y, b.stamp.clone())).unzip();
         match self.out.body {
             Some((area, total)) => {
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
@@ -451,9 +454,23 @@ impl Page {
                     }
                     // It must be in its place before it is seen for the first time.
                     b.mark(k, None)?;
+                    b.stamp = stamp_was.unwrap_or_default();
                     self.body = Some(b);
                 }
-                self.body.as_mut().unwrap().paint(cx, w, true)?;
+                let b = self.body.as_mut().unwrap();
+                b.paint(cx, w, true)?;
+                // Other programs in the list because of what the user did: they come softly, and from where they were.
+                let stamp = views::stamp(cx.st, w);
+                if b.stamp != stamp {
+                    let known = !std::mem::replace(&mut b.stamp, stamp).is_empty() || was_y.is_some();
+                    if known && !swap {
+                        fade(&b.clip, Some(0.25), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                        let y = px(area, k).y;
+                        if let Some(from) = was_y.map(|v| px(rect(0.0, v, 0.0, 0.0), k).y).filter(|v| *v != y) {
+                            go(&b.clip, h!("Offset.Y"), Some(y + (from - y).clamp(-16.0 * k, 16.0 * k)), y, cx.motion.follow(), Duration::ZERO)?;
+                        }
+                    }
+                }
             }
             None => {
                 if let Some(b) = self.body.take() {
@@ -487,6 +504,27 @@ impl Page {
             }
             None => {
                 if let Some(f) = self.ring.take() {
+                    self.drop_part(&f.visual);
+                }
+            }
+        }
+        match self.out.pill {
+            Some((r, col)) => {
+                let r = px(r, k);
+                if self.pill.is_none() {
+                    let f = Frame::new(cx.gfx, area, 0.0, col)?;
+                    kids.InsertBelow(&f.visual, &self.chrome.visual)?;
+                    self.pill = Some((col, f));
+                }
+                let (was, f) = self.pill.as_mut().unwrap();
+                if *was != col {
+                    *was = col;
+                    f.color(cx.gfx, col)?;
+                }
+                f.go(r, r.h / 2.0, cx.motion.follow(), Duration::ZERO)?;
+            }
+            None => {
+                if let Some((_, f)) = self.pill.take() {
                     self.drop_part(&f.visual);
                 }
             }
@@ -620,15 +658,15 @@ impl Page {
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
-                            draw_sprite(p, &cx.st.pal, &s.draw, a)
+                            draw_sprite(p, cx.st, &s.draw, a)
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
                     if fresh {
-                        // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        // The app marks turn around their centre, other icons stand on the screen edge.
+                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Logo(_)) { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -749,13 +787,23 @@ impl Page {
         }
         Ok(())
     }
-    /// The mark lies on its side while Start is open.
+    /// Called only for a new page. Repainting or changing the theme keeps the logo at rest.
+    fn reveal_logo(&self, cx: &Cx) -> Result<()> {
+        for live in self.sprites.values() {
+            if let (Drawn::Logo(part), Some((_, picture))) = (&live.sprite.draw, &live.pic) {
+                part.enter(&picture.visual.cast()?, live.sprite.r.w * cx.scale, cx.motion)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tilt the mark slightly while Start is open, keeping the island upright.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
             return Ok(());
         }
         match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
-            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
+            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { -12.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
             None => Ok(()),
         }
     }
@@ -799,7 +847,9 @@ impl Page {
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
         if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
-            return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
+            // Between the things of a list the window can be held, as anywhere else.
+            let hold = || self.out.spots.iter().position(|s| matches!(s.act, Act::MovePanel)).map(Place::Chrome);
+            return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body).or_else(hold);
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
     }
@@ -809,12 +859,14 @@ impl Page {
             Place::Body(i) => self.body.as_ref()?.out.spots.get(i),
         }
     }
-    /// A section of the settings in the list on the left: its number and how far down the page it begins.
-    pub fn section(&self, name: &str) -> Option<(usize, f32)> {
-        self.out.spots.iter().find_map(|s| match s.act {
-            crate::state::Act::Section(_, i, y) if s.label == name => Some((i, y)),
-            _ => None,
-        })
+    /// A row of the settings by its name: how far down the page it is.
+    pub fn row(&self, name: &str) -> Option<f32> {
+        self.out.rows.iter().find(|r| r.0 == name).map(|r| r.1)
+    }
+    /// What the first row found in the settings does.
+    pub fn found(&self) -> Option<crate::state::Act> {
+        let spots = &self.body.as_ref()?.out.spots;
+        spots.iter().find(|s| matches!(s.act, crate::state::Act::SettingsRow(..))).map(|s| s.act.clone())
     }
     /// How far down the list is.
     pub fn down(&self) -> f32 {
@@ -840,7 +892,8 @@ impl Page {
     }
     /// All places in reading order: what is above the scrolled part, the part itself, the rest.
     pub fn order(&self) -> Vec<Place> {
-        let chrome = (0..self.out.spots.len()).map(Place::Chrome);
+        // The window itself is held by the pointer only.
+        let chrome = (0..self.out.spots.len()).filter(|i| !matches!(self.out.spots[*i].act, Act::MovePanel)).map(Place::Chrome);
         let Some(b) = &self.body else { return chrome.collect() };
         let (top, bottom): (Vec<_>, Vec<_>) = chrome.partition(|p| matches!(p, Place::Chrome(i) if self.out.spots[*i].r.y < b.area.y));
         top.into_iter().chain((0..b.out.spots.len()).map(Place::Body)).chain(bottom).collect()
@@ -996,6 +1049,8 @@ pub struct Surface {
     old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
+    /// Where the view begins below the top of the glass.
+    top: f32,
 }
 
 impl Surface {
@@ -1007,13 +1062,28 @@ impl Surface {
         }
         glass.style(style, &cx.st.glass_pal(what))?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface {
+            what: what.clone(),
+            key: views::key(cx.st, what),
+            swapped: false,
+            page: Page::new(cx, &glass)?,
+            glass,
+            old: vec![],
+            rect: r,
+            top: if cx.ctx.loose { views::top(what) } else { 0.0 },
+        };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
+        s.page.reveal_logo(cx)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h.min(r.w)) * cx.scale }
+    }
+    /// To another place at once, as it is.
+    pub fn put(&mut self, cx: &Cx, r: Rect) -> Result<()> {
+        self.rect = r;
+        self.glass.move_to(self.shape(cx, r), None)
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
@@ -1023,11 +1093,13 @@ impl Surface {
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
-        // An island that opens into its panel where it stands takes the colour of panels, when only they are painted.
-        if other && cx.st.glass_pal(&self.what).tint != cx.st.glass_pal(what).tint {
-            self.glass.tint(&cx.st.glass_pal(what), true)?;
+        // An island that opens into its panel where it stands becomes glass as panels have it.
+        let (was, pal) = (cx.st.glass_pal(&self.what), cx.st.glass_pal(what));
+        if other && (was.tint, was.bright) != (pal.tint, pal.bright) {
+            self.glass.recolour(&pal)?;
         }
         self.what = what.clone();
+        self.top = if cx.ctx.loose { views::top(what) } else { 0.0 };
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
@@ -1049,6 +1121,7 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, false)?;
+            next.reveal_logo(cx)?;
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
@@ -1056,7 +1129,7 @@ impl Surface {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    zoom(v, Some(0.97), 1.0, into * 2)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
@@ -1085,6 +1158,14 @@ impl Surface {
     /// A point of the overlay as a point of the page, if it is on this glass.
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
+    }
+    /// The same as a point of the view, whatever its window has around it.
+    pub fn within(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        self.local(x, y).map(|(x, y)| (x, y - self.top))
+    }
+    /// The size of the view.
+    pub fn view(&self) -> (f32, f32) {
+        (self.rect.w, self.rect.h - self.top)
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let glass = &self.glass;

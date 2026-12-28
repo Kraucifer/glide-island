@@ -72,4 +72,3 @@ pub fn weight(dir: &std::path::Path) -> u64 {
     }
     all
 }
-

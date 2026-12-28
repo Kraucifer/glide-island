@@ -2,7 +2,7 @@
 //! the person copies it there. The window is a process of its own, so that nothing of a browser is
 //! loaded into the shell. It is private: what was typed into the website is gone with it.
 use crate::jobs::{Link, Msg};
-use smooth_core::config::Config;
+use smooth_core::config::{Config, Maps};
 use smooth_core::feeds::{self, AirTrouble, Town};
 use smooth_core::i18n::{self, tr};
 use smooth_platform::{self as os, util, wins};
@@ -29,10 +29,57 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const PAGE: &str = "https://dashboard.iqair.com/personal/api-keys";
 const CLASS: PCWSTR = w!("SmoothConnect");
 const FOLDER: &str = "iqair-";
-/// The same for the map of the air: a window of another kind, and its own folders.
-const MAP_CLASS: PCWSTR = w!("SmoothAirMap");
-const MAP_FOLDER: &str = "airmap-";
-const MAP_PAGE: &str = "https://www.iqair.com/air-quality-map";
+/// The same for the maps: windows of other kinds, each with its own folders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Map {
+    Air,
+    Rain,
+    /// Streets and places, of Yandex or Google.
+    Places,
+}
+impl Map {
+    fn class(self) -> PCWSTR {
+        match self {
+            Map::Air => w!("SmoothAirMap"),
+            Map::Rain => w!("SmoothRainMap"),
+            Map::Places => w!("SmoothMaps"),
+        }
+    }
+    fn folder(self) -> &'static str {
+        match self {
+            Map::Air => "airmap-",
+            Map::Rain => "rainmap-",
+            Map::Places => "maps-",
+        }
+    }
+    fn option(self) -> &'static str {
+        match self {
+            Map::Air => "--air-map",
+            Map::Rain => "--rain-map",
+            Map::Places => "--maps",
+        }
+    }
+    /// The name of the window, and the two lines over the website.
+    fn says(self) -> [&'static str; 3] {
+        match self {
+            Map::Air => [tr("Map of the air"), tr("Stations and pollution around your town"), tr("This is IQAir's website. Nothing of it is kept once you close the window.")],
+            Map::Rain => [tr("Rain map"), tr("Rain and snow around your town, now and in the coming days"), tr("This is Windy's website. Nothing of it is kept once you close the window.")],
+            Map::Places => [tr("Maps"), tr("Places, addresses and routes"), tr("This is the website of the maps. Nothing of it is kept once you close the window.")],
+        }
+    }
+    /// About a kilometre is as exact as a town needs to be.
+    fn page(self, town: Option<&Town>, cfg: Maps, find: &str) -> String {
+        match (self, town) {
+            (Map::Places, t) => cfg.url(find, t.map(|t| (t.lat, t.lon))),
+            (Map::Air, None) => "https://www.iqair.com/air-quality-map".into(),
+            (Map::Air, Some(t)) => format!("https://www.iqair.com/air-quality-map?lat={:.2}&lng={:.2}&zoomLevel=10", t.lat, t.lon),
+            (Map::Rain, t) => {
+                let at = t.map_or("&zoom=3".into(), |t| format!("&zoom=7&marker=true&lat={:.2}&lon={:.2}", t.lat, t.lon));
+                format!("https://embed.windy.com/embed.html?type=map&location=coordinates&metricRain=mm&metricWind=km%2Fh&overlay=rain&product=ecmwf&level=surface{at}")
+            }
+        }
+    }
+}
 /// The window ended because the person would rather use the browser, or because it could not open.
 const BROWSER: i32 = 2;
 /// How long a copied key is waited for.
@@ -86,18 +133,35 @@ pub fn begin(link: &Link, town: Option<&Town>, window: bool) {
     });
 }
 
-/// The map with the stations around the town, in a window; one that is open already comes to the front.
-pub fn map(town: Option<&Town>) {
-    let page = map_page(town);
+/// A map around the town, in a window; one that is open already comes to the front.
+pub fn map(map: Map, town: Option<&Town>) {
+    window_of(map, map.page(town, Maps::Yandex, ""), String::new());
+}
+/// The maps, at what is looked for there.
+pub fn places(page: String, find: &str) {
+    window_of(Map::Places, page, find.into());
+}
+fn window_of(map: Map, page: String, find: String) {
     util::thread("map", move || unsafe {
-        if let Ok(h) = FindWindowW(MAP_CLASS, None) {
+        let open = FindWindowW(map.class(), None).ok();
+        // Something else to look for needs a new page.
+        if let Some(h) = open.filter(|_| !find.is_empty()) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        } else if let Some(h) = open {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
             }
             let _ = SetForegroundWindow(h);
             return;
         }
-        let child = std::env::current_exe().ok().and_then(|e| Command::new(e).arg("--air-map").spawn().ok());
+        let child = std::env::current_exe().ok().and_then(|e| {
+            let mut c = Command::new(e);
+            c.arg(map.option());
+            if !find.is_empty() {
+                c.arg(&find);
+            }
+            c.spawn().ok()
+        });
         if let Some(c) = &child {
             // It may come to the front, as we were just clicked.
             let _ = AllowSetForegroundWindow(c.id());
@@ -106,10 +170,6 @@ pub fn map(town: Option<&Town>) {
             util::open(&page);
         }
     });
-}
-/// About a kilometre is as exact as a town needs to be.
-fn map_page(town: Option<&Town>) -> String {
-    town.map_or(MAP_PAGE.into(), |t| format!("{MAP_PAGE}?lat={:.2}&lng={:.2}&zoomLevel=10", t.lat, t.lon))
 }
 
 fn start() -> Option<Child> {
@@ -136,26 +196,26 @@ struct Page {
 }
 thread_local! {
     static WEB: RefCell<Option<Page>> = const { RefCell::new(None) };
-    /// The page of the map, in its process; nothing in that of the key.
-    static MAP: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The map and its page, in its process; nothing in that of the key.
+    static MAP: RefCell<Option<(Map, String)>> = const { RefCell::new(None) };
     static LOOK: RefCell<(bool, HFONT, HWND)> = RefCell::new((false, HFONT::default(), HWND::default()));
 }
 
-/// The window with the map, until it is closed.
-pub fn run_map() -> i32 {
-    let town = Config::load(&util::data_dir().join("config.toml")).weather.town;
-    MAP.with(|m| *m.borrow_mut() = Some(map_page(town.as_ref())));
+/// The window with a map, until it is closed.
+pub fn run_map(map: Map, find: &str) -> i32 {
+    let cfg = Config::load(&util::data_dir().join("config.toml"));
+    MAP.with(|m| *m.borrow_mut() = Some((map, map.page(cfg.weather.town.as_ref(), cfg.search.maps, find))));
     run()
 }
-fn mapping() -> bool {
-    MAP.with(|m| m.borrow().is_some())
+fn mapping() -> Option<Map> {
+    MAP.with(|m| m.borrow().as_ref().map(|m| m.0))
 }
 /// The window, until it is closed. The result is what the process ends with.
 pub fn run() -> i32 {
     let data = util::data_dir();
     let cfg = Config::load(&data.join("config.toml"));
     i18n::set_lang(cfg.general.language.id(util::system_look().lang));
-    let prefix = if mapping() { MAP_FOLDER } else { FOLDER };
+    let prefix = mapping().map_or(FOLDER, Map::folder);
     sweep(&data, prefix);
     let folder = data.join(format!("{prefix}{}", std::process::id()));
     let code = window(&folder).unwrap_or(BROWSER);
@@ -182,7 +242,7 @@ fn window(folder: &Path) -> Result<i32> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hi = GetModuleHandleW(None)?;
-        let (class, name) = if mapping() { (MAP_CLASS, tr("Map of the air")) } else { (CLASS, tr("Connect IQAir")) };
+        let (class, name) = mapping().map_or((CLASS, tr("Connect IQAir")), |m| (m.class(), m.says()[0]));
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: hi.into(),
@@ -196,7 +256,20 @@ fn window(folder: &Path) -> Result<i32> {
         let dark = util::system_look().dark;
         let on = BOOL::from(dark);
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
-        let b = CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), &HSTRING::from(tr("Open in the browser")), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, Some(h), Some(HMENU(BUTTON as _)), Some(hi.into()), None)?;
+        let b = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            &HSTRING::from(tr("Open in the browser")),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0,
+            0,
+            0,
+            0,
+            Some(h),
+            Some(HMENU(BUTTON as _)),
+            Some(hi.into()),
+            None,
+        )?;
         if dark {
             let _ = SetWindowTheme(b, w!("DarkMode_Explorer"), None);
         }
@@ -268,7 +341,7 @@ fn page(h: HWND, folder: &Path) -> Result<Page> {
             s.SetIsPasswordAutosaveEnabled(false)?;
             s.SetIsGeneralAutofillEnabled(false)?;
         }
-        let to = MAP.with(|m| m.borrow().clone()).unwrap_or(PAGE.into());
+        let to = MAP.with(|m| m.borrow().as_ref().map(|m| m.1.clone())).unwrap_or(PAGE.into());
         view.Navigate(&HSTRING::from(to))?;
         Ok(Page { controller, _view: view })
     }
@@ -332,10 +405,13 @@ fn paint(h: HWND) {
         let mut r = RECT::default();
         let _ = GetClientRect(h, &mut r);
         let right = r.right - button_width(h) - px(h, 32);
-        let lines = if mapping() {
-            [(tr("Stations and pollution around your town"), 11, ink), (tr("This is IQAir's website. Nothing of it is kept once you close the window."), 32, faint)]
+        let lines = if let Some(m) = mapping() {
+            [(m.says()[1], 11, ink), (m.says()[2], 32, faint)]
         } else {
-            [(tr("Sign in to IQAir and copy your key: Smooth picks it up by itself"), 11, ink), (tr("This is IQAir's website. Smooth neither reads nor keeps your password, and the sign-in is forgotten once you close the window."), 32, faint)]
+            [
+                (tr("Sign in to IQAir and copy your key: Glide Island picks it up by itself"), 11, ink),
+                (tr("This is IQAir's website. Glide Island neither reads nor keeps your password, and the sign-in is forgotten once you close the window."), 32, faint),
+            ]
         };
         for (text, y, col) in lines {
             SetTextColor(dc, COLORREF(col));

@@ -141,7 +141,7 @@ pub struct Motion {
 impl Motion {
     fn k(&self) -> f32 {
         match self.speed {
-            Speed::Relaxed => 0.72,
+            Speed::Relaxed => 0.85,
             Speed::Normal => 1.0,
             Speed::Snappy => 1.4,
         }
@@ -162,21 +162,21 @@ impl Motion {
     }
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(22.0, 0.88)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
-        self.spring(19.0, 1.0)
+        self.spring(26.0, 1.0)
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
-        self.spring(22.0, 0.82)
+        self.spring(26.0, 0.9)
     }
     pub fn content_in(&self) -> Duration {
-        self.time(150.0)
+        self.time(130.0)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(80.0)
+        self.time(70.0)
     }
     pub fn popover(&self) -> Duration {
         self.time(140.0)

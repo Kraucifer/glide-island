@@ -46,7 +46,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 fn brightness_never_controls_a_different_screen() {
     let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
     let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
@@ -61,16 +61,20 @@ fn gap() -> f32 {
 fn tiles_h() -> f32 {
     2.0 * 66.0 + gap() + super::air(12.0)
 }
+/// The icons in the background: room above their heading, under it and before the bottom row.
+fn icons_h(rows: f32) -> f32 {
+    gap() + 32.0 + gap() + rows * 44.0 + super::air(12.0)
+}
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            pad() * 2.0 + 2.0 * 62.0 + gap() + super::air(12.0) + sliders * (40.0 + gap()) + tiles_h() + if n > 0.0 { 28.0 + n * 42.0 + gap() } else { 0.0 } + 36.0
+            pad() * 2.0 + 2.0 * 62.0 + gap() + super::air(12.0) + sliders * (40.0 + gap()) + tiles_h() + if n > 0.0 { icons_h(n) } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (pad() * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
-        Quick::Sound => (pad() * 2.0 + 48.0 + sound_height(st)).min(660.0),
+        Quick::Sound => (pad() * 2.0 + 48.0 + sound_height(st) + 44.0).min(660.0),
         Quick::Power => pad() * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
     (W, h.min(ctx.h - 24.0))
@@ -95,6 +99,12 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Sound => {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
+            // Further into Windows: its settings, and the old panel with every device and the sounds of the system.
+            let foot = a.cut_bottom(36.0).columns(2, gap());
+            a.cut_bottom(8.0);
+            ui.button(foot[0], None, tr("Sound settings"), Kind::Normal, Act::Url("ms-settings:sound".into()));
+            let s = ui.button(foot[1], None, tr("Sound panel"), Kind::Normal, Act::Url("mmsys.cpl".into()));
+            s.tip = Some(tr("Of the Control Panel: devices, recording and the sounds of Windows").into());
             let st = ui.st;
             ui.out.body = Some((a, sound_height(st)));
         }
@@ -217,27 +227,35 @@ fn main(ui: &mut Ui, mut a: Rect) {
     // Use the tile area so the volume control and the tray stay under the pointer.
     let mut tiles = a.cut_top(tiles_h());
     if st.mixer {
-        ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+        let mut heading = tiles.cut_top(28.0).inset(4.0, 0.0);
+        let more = tr("Sound settings");
+        let width = ui.p.measure(more, 12.5, 600) + 28.0;
+        ui.button(heading.cut_right(width), None, more, Kind::Quiet, Act::Url("ms-settings:sound".into()));
+        ui.text(label, heading, 12.5, 600, c.dim);
         tiles.cut_bottom(12.0);
-        ui.out.body = Some((tiles, session_height(st)));
+        ui.out.body = Some((tiles, OUTPUT + session_height(st)));
     } else {
         shortcuts(ui, tiles);
     }
     let icons = tray(st);
     if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
+        a.cut_top(gap());
+        let mut heading = a.cut_top(32.0);
+        heading.cut_left(4.0);
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
+        a.cut_top(gap());
         for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+            for (i, r) in row.iter().zip(a.cut_top(44.0).columns(TRAY_COLS, 0.0)) {
                 tray_icon(ui, *i, r.center(38.0, 38.0));
             }
         }
-        a.cut_top(gap());
+        a.cut_top(super::air(12.0));
     }
     let mut foot = a.cut_top(36.0);
+    foot.cut_left(4.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
@@ -263,7 +281,7 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
             let dark = c.dark;
             Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
         }),
-        (g::PICTURE, tr("Snip"), None, Act::Url("ms-screenclip:".into())),
+        (g::PICTURE, tr("Snip"), None, Act::Snip),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
         (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
         {
@@ -287,7 +305,16 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let on = st.net.wifi.unwrap_or(false);
     head(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
-    let foot = a.cut_bottom(36.0);
+    let mut foot = a.cut_bottom(36.0);
+    if on {
+        let refresh = foot.cut_left(132.0);
+        foot.cut_left(8.0);
+        if st.net.scanning {
+            ui.button(refresh, None, tr("Refreshing…"), Kind::Quiet, Act::None).glow = None;
+        } else {
+            ui.button(refresh, Some(g::REFRESH), tr("Refresh"), Kind::Normal, Act::RefreshWifi);
+        }
+    }
     ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Url("ms-settings:network-wifi".into()));
     a.cut_bottom(8.0);
     if !on {
@@ -359,7 +386,7 @@ fn power(ui: &mut Ui, mut a: Rect) {
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     let c = ui.c;
     ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
-    let mut a = r.inset(12.0, 0.0);
+    let mut a = r.inset(super::clear(12.0, 12.0, r.h), 0.0);
     if on {
         ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent);
     }
@@ -378,8 +405,9 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
-                let mut row = r.inset(12.0, 0.0);
+                let pad = super::clear(12.0, 13.0, r.h);
+                ui.toggle(r, pad, 13.0, on, &label, toggle_pin(key));
+                let mut row = r.inset(pad, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(8.0);
                 row.cut_right(54.0);
@@ -452,7 +480,20 @@ pub fn body(ui: &mut Ui, q: Quick) {
             a.cut_top(4.0);
             sessions(ui, a);
         }
-        Quick::Main if st.mixer => sessions(ui, a),
+        Quick::Main if st.mixer => {
+            // What everything plays through, and the way to the others and the microphones.
+            let r = a.cut_top(OUTPUT).inset(0.0, 2.0);
+            let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
+            let name = out.map_or(tr("No output"), |d| &d.name);
+            ui.p.fill(r, 12.0, c.card);
+            let mut q = r.inset(super::clear(12.0, 12.0, r.h), 0.0);
+            ui.p.icon(if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER }, q.cut_left(20.0), 15.0, c.text);
+            q.cut_left(8.0);
+            ui.p.icon(g::RIGHT, q.cut_right(16.0), 11.0, c.dim);
+            ui.text(name, q, 13.0, 600, c.text);
+            ui.spot(r, &format!("{}: {name}", tr("Play through")), 12.0, Act::Open(What::Quick(Quick::Sound)));
+            sessions(ui, a)
+        }
         _ => {}
     }
 }
@@ -461,6 +502,8 @@ pub fn body(ui: &mut Ui, q: Quick) {
 fn sound_height(st: &State) -> f32 {
     28.0 + st.sound.devices.len() as f32 * 44.0 + 12.0 + 28.0 + st.sound.inputs.len().max(1) as f32 * 44.0 + 12.0 + 28.0 + 4.0 + session_height(st)
 }
+/// The row with the output, above the mixer.
+const OUTPUT: f32 = 42.0;
 fn session_height(st: &State) -> f32 {
     st.sound.sessions.len().max(1) as f32 * 56.0
 }
@@ -505,7 +548,7 @@ mod tests {
     fn mixer_keeps_volume_and_tray_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
         let mut st = State::new(Default::default(), look);
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
         let closed = size(&st, ctx, Quick::Main);
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);

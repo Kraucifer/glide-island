@@ -127,7 +127,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Es, De, Fr, It, Pl, Pt, Tr, Uk, Ru, Uz });
+choice!(Lang { Auto, En, Cs, De, Es, Fr, It, Hu, Pl, Pt, Tr, Uz, Vi, Ru, Uk, Ja, Ko, ZhCn, ZhTw });
 impl Lang {
     /// Its number in `i18n`; `system` is the one of Windows.
     pub fn id(self, system: u8) -> u8 {
@@ -144,12 +144,20 @@ impl Lang {
             Lang::Uk => "uk",
             Lang::Ru => "ru",
             Lang::Uz => "uz",
+            Lang::Cs => "cs",
+            Lang::Hu => "hu",
+            Lang::Vi => "vi",
+            Lang::Ja => "ja",
+            Lang::Ko => "ko",
+            Lang::ZhCn => "zh-cn",
+            Lang::ZhTw => "zh-tw",
         };
         crate::i18n::find(code).unwrap_or(crate::i18n::EN)
     }
 }
 choice!(Size { Normal, Small, Large, Larger });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(Engine { Google, DuckDuckGo, Bing, Brave, Yandex });
+choice!(Maps { Yandex, Google });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -169,6 +177,7 @@ impl Engine {
             Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
             Engine::Bing => "https://www.bing.com/search?q=",
             Engine::Brave => "https://search.brave.com/search?q=",
+            Engine::Yandex => "https://yandex.ru/search/?text=",
         };
         format!("{base}{}", crate::search::encode(q))
     }
@@ -178,6 +187,31 @@ impl Engine {
             Engine::DuckDuckGo => "DuckDuckGo",
             Engine::Bing => "Bing",
             Engine::Brave => "Brave",
+            Engine::Yandex => "Yandex",
+        }
+    }
+}
+impl Maps {
+    pub fn name(self) -> &'static str {
+        match self {
+            Maps::Yandex => "Yandex Maps",
+            Maps::Google => "Google Maps",
+        }
+    }
+    /// The page with what is looked for, or around the town. About a kilometre is as exact as a town needs to be.
+    pub fn url(self, find: &str, at: Option<(f64, f64)>) -> String {
+        let find = crate::search::encode(find.trim());
+        match (self, at) {
+            (Maps::Yandex, at) => {
+                let at = at.map_or(String::new(), |(lat, lon)| format!("ll={lon:.2}%2C{lat:.2}&z=11&"));
+                let text = if find.is_empty() { String::new() } else { format!("text={find}") };
+                format!("https://yandex.ru/maps/?{at}{text}").trim_end_matches(['?', '&']).to_string()
+            }
+            (Maps::Google, at) => {
+                let at = at.map_or(String::new(), |(lat, lon)| format!("@{lat:.2},{lon:.2},11z"));
+                let find = if find.is_empty() { String::new() } else { format!("search/{find}/") };
+                format!("https://www.google.com/maps/{find}{at}")
+            }
         }
     }
 }
@@ -219,11 +253,41 @@ pub enum Island {
     Clip,
     /// The quality of the air, apart from the weather.
     Air,
+    /// What counts down, pulled out of the pill; there only while it runs. See `COUNTS`.
+    Timer,
+    Alarm,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray, Island::Charge, Island::Weather, Island::Layout, Island::System, Island::Clean, Island::Games, Island::Shelf, Island::Calculator, Island::Snip, Island::Clip, Island::Air];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Tray,
+        Island::Charge,
+        Island::Weather,
+        Island::Layout,
+        Island::System,
+        Island::Clean,
+        Island::Games,
+        Island::Shelf,
+        Island::Calculator,
+        Island::Snip,
+        Island::Clip,
+        Island::Air,
+        Island::Timer,
+        Island::Alarm,
+    ];
+    /// They live in the pill until they are pulled out of it.
+    pub const COUNTS: [Island; 2] = [Island::Timer, Island::Alarm];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -398,6 +462,8 @@ pub struct Library {
     pub own: Vec<OwnGame>,
     /// Pictures chosen for games of launchers.
     pub covers: BTreeMap<String, String>,
+    /// The island of games wears the icon of Steam instead of a gamepad. One chosen by hand goes before both.
+    pub steam_icon: bool,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -415,6 +481,7 @@ impl Default for Library {
             launchers: vec![Launcher::Steam, Launcher::Epic, Launcher::Xbox],
             own: vec![],
             covers: BTreeMap::new(),
+            steam_icon: false,
         }
     }
 }
@@ -612,6 +679,24 @@ pub enum StartPlace {
     Right,
 }
 
+/// What the Start button shows. The island over three ripples comes in glass or in shades of one colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartIcon {
+    /// Clear glass, drawn ahead of time for a dark and a light bar.
+    Glass,
+    /// Shades of the text colour: nearly white on a dark bar, nearly black on a light one.
+    Neutral,
+    /// Shades of the accent colour. A name it does not know reads as this, so the rest of `[bar]` is kept
+    /// (serde wants that variant last).
+    #[default]
+    #[serde(other)]
+    Theme,
+}
+impl StartIcon {
+    pub const ALL: [StartIcon; 3] = [StartIcon::Theme, StartIcon::Neutral, StartIcon::Glass];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
@@ -624,6 +709,10 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Screenshots are taken, and drawn on, with our own tool; otherwise with the Snipping Tool.
+    pub snip: bool,
+    /// What was chosen on the screen opens in a window of its own; otherwise it is drawn on where it is.
+    pub snip_window: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -772,7 +861,7 @@ impl Roundness {
 
 impl Look {
     /// The roundest a panel can be set by hand; past it only capsules.
-    pub const RADIUS_MOST: f32 = 44.0;
+    pub const RADIUS_MOST: f32 = 36.0;
     /// The least: with none at all glass loses its edge, and every row and button turns into a hard box.
     pub const RADIUS_LEAST: f32 = 4.0;
     /// Where a radius sits on the slider, 0–1.
@@ -859,7 +948,8 @@ impl LiquidPreset {
 
 impl Default for Liquid {
     fn default() -> Self {
-        let mut l = Liquid { preset: LiquidPreset::Ios, honest: false, refraction: 0.0, depth: 0.0, light_angle: -45.0, light: 0.0, dispersion: 0.0, frost: 0.0, saved: vec![], names: vec![], slot: None };
+        let mut l =
+            Liquid { preset: LiquidPreset::Ios, honest: false, refraction: 0.0, depth: 0.0, light_angle: -45.0, light: 0.0, dispersion: 0.0, frost: 0.0, saved: vec![], names: vec![], slot: None };
         l.apply(LiquidPreset::Ios);
         l
     }
@@ -1003,13 +1093,14 @@ pub struct DevicesLook {
     pub name: bool,
     pub icon: bool,
     pub percent: bool,
+    pub color: bool,
 }
 impl DevicesLook {
     pub fn of(b: &Bar) -> Self {
-        DevicesLook { style: b.charge_style, name: b.charge_name, icon: b.charge_icon, percent: b.charge_percent }
+        DevicesLook { style: b.charge_style, name: b.charge_name, icon: b.charge_icon, percent: b.charge_percent, color: b.charge_color }
     }
     fn put(&self, b: &mut Bar) {
-        (b.charge_style, b.charge_name, b.charge_icon, b.charge_percent) = (self.style, self.name, self.icon, self.percent);
+        (b.charge_style, b.charge_name, b.charge_icon, b.charge_percent, b.charge_color) = (self.style, self.name, self.icon, self.percent, self.color);
     }
 }
 
@@ -1199,6 +1290,8 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// Panels grow out of their islands, as they did in Smooth at first; otherwise they open over them.
+    pub dynamic: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
@@ -1233,6 +1326,8 @@ pub struct Bar {
     pub start_size: StartSize,
     /// Where Start opens.
     pub start_place: StartPlace,
+    /// What the Start button shows.
+    pub start_icon: StartIcon,
     /// The size Start was dragged to, in points; 0 keeps the size it picks itself.
     pub start_w: f32,
     pub start_h: f32,
@@ -1256,8 +1351,12 @@ pub struct Bar {
     pub clip_name: bool,
     /// Its text has what looks like a password hidden behind stars.
     pub clip_mask: bool,
+    /// The timer and the alarm have their icon beside the time that is left.
+    pub count_icon: bool,
     pub charge_icon: bool,
     pub charge_percent: bool,
+    /// Green, amber and red by how full a device is, rather than white until it is nearly empty.
+    pub charge_color: bool,
     pub charge_style: ChargeStyle,
     /// How the keyboard layout is written: three letters or two; the flag of its country beside them; Latin letters
     /// even where the language has others.
@@ -1281,6 +1380,21 @@ pub fn folder_number(key: &str) -> Option<u32> {
 }
 
 impl Bar {
+    /// The keyboard layout as an island of its own, before the clock, or inside the island of the network and the clock.
+    pub fn layout_apart(&mut self, apart: bool) {
+        self.order.retain(|i| *i != Island::Layout);
+        if apart {
+            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(self.order.len());
+            self.order.insert(at, Island::Layout);
+        }
+    }
+    /// Takes a countdown out of the pill, to stand right after it.
+    pub fn pull_out(&mut self, i: Island) {
+        if !self.order.contains(&i) {
+            let at = self.order.iter().position(|o| *o == Island::Pill).map_or(self.order.len(), |p| p + 1);
+            self.order.insert(at, i);
+        }
+    }
     pub fn dock(&self, i: Island) -> Option<&Dock> {
         self.docks.iter().find(|d| d.island == i)
     }
@@ -1308,7 +1422,13 @@ impl Bar {
     pub fn nook(&self, i: Island) -> Nook {
         let part = match self.dock(i) {
             None => Stretch::Middle,
-            Some(d) if d.rim == self.edge.into() => if d.at < 0.5 { Stretch::Start } else { Stretch::End },
+            Some(d) if d.rim == self.edge.into() => {
+                if d.at < 0.5 {
+                    Stretch::Start
+                } else {
+                    Stretch::End
+                }
+            }
             Some(d) if d.at < 1.0 / 3.0 => Stretch::Start,
             Some(d) if d.at > 2.0 / 3.0 => Stretch::End,
             Some(_) => Stretch::Middle,
@@ -1332,16 +1452,24 @@ impl Bar {
     pub fn home(&self, i: Island) -> Option<&str> {
         self.homes.iter().find(|h| h.island == i).map(|h| h.screen.as_str())
     }
-    /// The islands a screen has. `screens`: all those with a bar; an island that lives on none of them is on each, or
-    /// it would be lost while its screen is not connected.
-    pub fn order_on(&self, screen: &str, screens: &[String]) -> Vec<Island> {
-        let here = |i: &Island| self.home(*i).is_none_or(|h| h == screen || !screens.iter().any(|s| s == h));
+    /// The islands a screen has. `screens`: all that are connected; an island that lives on none of them is on every
+    /// screen with the whole bar, or it would be lost while its screen is not connected. `whole`: this is one of those;
+    /// any other has only what was put there.
+    pub fn order_on(&self, screen: &str, screens: &[String], whole: bool) -> Vec<Island> {
+        let here = |i: &Island| match self.home(*i).filter(|h| self.settles(*i) && screens.iter().any(|s| s == h)) {
+            Some(h) => h == screen,
+            None => whole,
+        };
         self.order.iter().copied().filter(here).collect()
+    }
+    /// Whether an island can live on one screen alone. The bar itself is on each screen while it is doubled.
+    pub fn settles(&self, i: Island) -> bool {
+        !(i.fixed() && self.all_screens)
     }
     /// Keep an island on one screen, or have it on all of them.
     pub fn house(&mut self, island: Island, screen: Option<&str>) {
         self.homes.retain(|h| h.island != island);
-        if let Some(s) = screen.filter(|s| !s.is_empty() && !island.fixed()) {
+        if let Some(s) = screen.filter(|s| !s.is_empty()) {
             self.homes.push(Lives { island, screen: s.into() });
         }
     }
@@ -1535,6 +1663,8 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    /// Whose maps open in a window.
+    pub maps: Maps,
     pub files: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
@@ -1546,6 +1676,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Told in a small window of its own instead.
+    pub apart: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -1596,6 +1728,8 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            snip: true,
+            snip_window: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -1650,6 +1784,7 @@ impl Default for Bar {
             screens_off: vec![],
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
+            dynamic: false,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -1671,6 +1806,7 @@ impl Default for Bar {
             start_list: false,
             start_size: StartSize::Normal,
             start_place: StartPlace::Bottom,
+            start_icon: StartIcon::Theme,
             start_w: 0.0,
             start_h: 0.0,
             resources_w: 0.0,
@@ -1685,8 +1821,10 @@ impl Default for Bar {
             charge_name: false,
             clip_name: false,
             clip_mask: false,
+            count_icon: true,
             charge_icon: true,
             charge_percent: true,
+            charge_color: false,
             charge_style: ChargeStyle::Battery,
             layout_letters: LayoutLetters::Three,
             layout_flag: false,
@@ -1706,12 +1844,12 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: false, all_apps: true }
+        Self { engine: Engine::Google, maps: Maps::Yandex, files: true, recent: false, all_apps: true }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, apart: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -1794,7 +1932,7 @@ impl Config {
         let nooks = self.bar.nooks(&self.bar.order);
         self.bar.tucks.retain(|t| nooks.contains(&t.nook()));
         seen.clear();
-        self.bar.homes.retain(|h| !h.island.fixed() && !h.screen.is_empty() && seen.insert(h.island));
+        self.bar.homes.retain(|h| !h.screen.is_empty() && seen.insert(h.island));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -1823,7 +1961,16 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
-        for v in [&mut self.bar.start_w, &mut self.bar.start_h, &mut self.bar.resources_w, &mut self.bar.resources_h, &mut self.bar.weather_w, &mut self.bar.weather_h, &mut self.bar.air_w, &mut self.bar.air_h] {
+        for v in [
+            &mut self.bar.start_w,
+            &mut self.bar.start_h,
+            &mut self.bar.resources_w,
+            &mut self.bar.resources_h,
+            &mut self.bar.weather_w,
+            &mut self.bar.weather_h,
+            &mut self.bar.air_w,
+            &mut self.bar.air_h,
+        ] {
             *v = if v.is_finite() && *v >= 200.0 { v.min(4000.0).round() } else { 0.0 };
         }
         let w = &mut self.library.shelf_w;
@@ -1850,7 +1997,7 @@ impl Config {
     /// Whether an island has text beside its icon; `None` for those that are not an icon with a text.
     pub fn worded(&self, i: Island) -> Option<bool> {
         match i {
-            Island::Pill | Island::Apps | Island::Status | Island::Tray | Island::Wallpaper | Island::Shelf => None,
+            Island::Pill | Island::Apps | Island::Status | Island::Tray | Island::Wallpaper | Island::Shelf | Island::Timer | Island::Alarm => None,
             // Its rings are its icon, and have a choice of their own among the AI limits.
             Island::Ai => Some(self.ai.detail != Detail::Rings),
             _ => Some(!self.bar.icon_only.contains(&i)),
@@ -2023,13 +2170,20 @@ mod tests {
         c.bar.house(Island::Weather, Some("b"));
         c.bar.house(Island::Pill, Some("b"));
         c.repair();
-        assert_eq!((c.bar.home(Island::Weather), c.bar.home(Island::Pill)), (Some("b"), None));
+        assert_eq!((c.bar.home(Island::Weather), c.bar.home(Island::Pill)), (Some("b"), Some("b")));
         let t = toml::to_string_pretty(&c).unwrap();
         assert_eq!(Config::parse(&t).bar.homes, c.bar.homes);
         c.bar.order = vec![Island::Weather, Island::Pill];
         let screens = ["a".to_string(), "b".to_string()];
-        assert_eq!((c.bar.order_on("a", &screens).len(), c.bar.order_on("b", &screens).len()), (1, 2));
-        assert_eq!(c.bar.order_on("a", &screens[..1]).len(), 2, "not lost with its screen");
+        assert_eq!(c.bar.order_on("a", &screens, true), [Island::Pill], "the pill is on every screen while the bar is doubled");
+        assert_eq!(c.bar.order_on("b", &screens, true).len(), 2);
+        assert_eq!(c.bar.order_on("a", &screens[..1], true).len(), 2, "not lost with its screen");
+        // Not doubled: each island is there once, wherever it was put.
+        c.bar.all_screens = false;
+        c.bar.order.push(Island::Status);
+        assert_eq!(c.bar.order_on("a", &screens, true), [Island::Status]);
+        assert_eq!(c.bar.order_on("b", &screens, false), [Island::Weather, Island::Pill]);
+        c.bar.house(Island::Pill, None);
         c.bar.house(Island::Weather, None);
         assert!(c.bar.homes.is_empty());
     }
@@ -2130,7 +2284,7 @@ mod tests {
         assert!((c.look.round() - 20.0 / 28.0).abs() < 1e-6);
         let back = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert_eq!((back.look.radius, back.look.roundness, back.look.shadow), (Some(20.0), Roundness::Capsule, c.look.shadow));
-        assert_eq!((Look::radius_at(0.0), Look::radius_at(0.5), Look::radius_at(1.0)), (Look::RADIUS_LEAST, 24.0, Look::RADIUS_MOST));
+        assert_eq!((Look::radius_at(0.0), Look::radius_at(0.5), Look::radius_at(1.0)), (Look::RADIUS_LEAST, 20.0, Look::RADIUS_MOST));
         assert_eq!(Look::radius_at(Look::radius_share(16.0)), 16.0);
         for (hand, now) in [(-5.0, Some(Look::RADIUS_LEAST)), (90.0, Some(Look::RADIUS_MOST)), (f32::NAN, None)] {
             c.look.radius = Some(hand);
@@ -2257,6 +2411,22 @@ mod tests {
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
+    }
+    #[test]
+    fn start_icon_reads_and_keeps_the_bar() {
+        assert_eq!(Config::parse("[bar]\nstart_icon = \"neutral\"\n").bar.start_icon, StartIcon::Neutral);
+        let c = Config::parse("[bar]\nstart_icon = \"sparkly\"\nstart_place = \"left\"\n");
+        assert_eq!((c.bar.start_icon, c.bar.start_place), (StartIcon::Theme, StartPlace::Left));
+        assert!(toml::to_string(&Config::default()).unwrap().contains("start_icon = \"theme\""));
+    }
+    #[test]
+    fn the_layout_goes_to_the_clock_and_back() {
+        let mut b = Bar { order: vec![Island::Apps, Island::Status, Island::Pill, Island::Layout], ..Default::default() };
+        b.layout_apart(false);
+        assert_eq!(b.order, [Island::Apps, Island::Status, Island::Pill]);
+        b.layout_apart(true);
+        b.layout_apart(true);
+        assert_eq!(b.order, [Island::Apps, Island::Layout, Island::Status, Island::Pill]);
     }
     #[test]
     fn values_are_clamped() {

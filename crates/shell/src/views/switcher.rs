@@ -61,7 +61,8 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+        let side = super::clear(10.0, 16.0, r.h);
+        let mut t = rect(r.x + side, r.y + 5.0, r.w - 2.0 * side + 6.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(8.0);
         if i < 9 {
@@ -84,7 +85,7 @@ mod tests {
     #[test]
     fn any_number_of_windows_fits_the_screen() {
         for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0), (2560.0, 1440.0)] {
-            let ctx = Ctx { apps: 0, monitor: 0, w, h };
+            let ctx = Ctx { apps: 0, monitor: 0, w, h, loose: false };
             for n in 1..60 {
                 let (cols, tw, th) = grid(n, ctx);
                 assert!(cols as f32 * tw + 2.0 * pad() <= w && n.div_ceil(cols) as f32 * th + 2.0 * pad() <= h * 0.8, "{n} on {w}x{h}");
@@ -95,7 +96,7 @@ mod tests {
 
     #[test]
     fn wide_rather_than_tall() {
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
         let cols = |n| grid(n, ctx).0;
         assert_eq!((cols(1), cols(2), cols(3), cols(4)), (1, 2, 3, 2));
         assert_eq!((cols(5), cols(6), cols(7), cols(8), cols(9)), (3, 3, 4, 4, 3));

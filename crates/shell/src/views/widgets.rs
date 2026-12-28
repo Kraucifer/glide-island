@@ -48,7 +48,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::ScreenTime => (350.0, pad() * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
+                let n = (st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps) + st.cfg.bar.hidden_apps.len()).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -63,15 +63,14 @@ type Size = (f32, f32);
 pub fn pulled(st: &State, w: &What) -> Option<(Island, Size, Size)> {
     Some(match w {
         What::Widget(Island::System) => (Island::System, SYSTEM_LEAST, (f32::MAX, f32::MAX)),
-        What::Widget(Island::Air) => (Island::Air, (320.0, air_height(0.0)), (760.0, air_height(LEVEL_ROW * 1.8))),
-        What::Weather => {
-            let on = |i: &Island| st.cfg.bar.order.contains(i);
-            let owner = [Island::Weather, Island::Air].into_iter().find(on).unwrap_or(Island::Status);
-            let days = st.weather.as_ref().map_or(5, |w| w.days.len()).max(2);
-            (owner, (372.0, weather_height(st, DAY_ROW, 2)), (960.0, weather_height(st, DAY_ROW * 1.8, days)))
-        }
+        What::Widget(Island::Air) => (sky_owner(st, Island::Air), (320.0, air_height(0.0)), (760.0, air_height(LEVEL_ROW * 1.8))),
+        What::Weather => (sky_owner(st, Island::Weather), (372.0, weather_height(st, DAY_ROW, 2)), (f32::MAX, f32::MAX)),
         _ => return None,
     })
+}
+/// The island the weather or the air stands over: its own, or else that of the other, or the one with the clock.
+fn sky_owner(st: &State, own: Island) -> Island {
+    [own, Island::Weather, Island::Air].into_iter().find(|i| st.cfg.bar.order.contains(i)).unwrap_or(Island::Status)
 }
 /// The size a panel was dragged to, or else its usual one.
 fn dragged(st: &State, ctx: Ctx, w: &What, was: (f32, f32), usual: (f32, f32)) -> (f32, f32) {
@@ -193,7 +192,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.circle(i.cx(), i.cy(), 17.0, c.track);
                 ui.p.icon(device_glyph(d.kind), i, 15.0, c.text);
                 r.cut_left(12.0);
-                super::bar::battery_as(ui, r.cut_right(40.0).center(40.0, 19.0), d.level, d.charging, true, d.asleep);
+                // The number is under the name already.
+                super::bar::battery_as(ui, r.cut_right(40.0).center(36.0, 16.0), d.level, d.charging, false, d.asleep);
                 r.cut_right(8.0);
                 let sub = match () {
                     _ if d.asleep => format!("{}% · {}", d.level, tr("Asleep, last known")),
@@ -218,7 +218,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Apps => {
             let tasks = st.tasks_on(ui.ctx.monitor);
             let seen = super::bar::apps_seen(st, ui.ctx, tasks.len());
-            for (n, t) in tasks[..seen.start].iter().chain(&tasks[seen.end..]).enumerate() {
+            // Those that do not fit, then those the user put away, open or not.
+            let away = st.put_away();
+            for (n, t) in tasks[..seen.start].iter().chain(&tasks[seen.end..]).chain(&away).enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
                 let name = st.app_name(&t.id);
                 let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
@@ -235,8 +237,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
     }
 }
 
-/// The edges to drag, under everything else.
+/// The edges to drag, under everything else. Away from the bar the window has its own.
 fn grips(ui: &mut Ui, w: &What) {
+    if ui.ctx.loose {
+        return;
+    }
     if let Some((owner, ..)) = pulled(ui.st, w) {
         super::start::edges(ui, tr("Size of the panel"), false, ui.st.cfg.bar.ground(owner));
     }
@@ -262,15 +267,9 @@ fn system_height(st: &State, rows: usize) -> f32 {
     let held = held(st).len() as f32 * (HELD + 8.0);
     pad() * 2.0 + 28.0 + 12.0 + 28.0 + 16.0 + TILE * 2.0 + GAP + 16.0 + TOOLS + 8.0 + COLUMNS + held + rows as f32 * ROW
 }
-/// How far the search has grown out of its button, 0–1: quickly at first, then settling.
-fn grown(st: &State) -> f32 {
-    let t = st.find_since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / FIND_GROW.as_secs_f32()).min(1.0));
-    let e = 1.0 - (1.0 - t).powi(3);
-    if st.find_open {
-        e
-    } else {
-        1.0 - e
-    }
+/// Whether the search has grown far enough out of its button for what stands in it.
+fn grown(st: &State) -> bool {
+    st.find_open && (st.find_since.is_none_or(|t| t.elapsed() >= FIND_ROOM) || !st.draft(Field::Processes).is_empty())
 }
 /// Whether a program goes by these letters: its name as shown, or the name of its file.
 fn found(st: &State, p: &smooth_platform::stats::Process, q: &str) -> bool {
@@ -286,9 +285,10 @@ fn tools(ui: &mut Ui, mut r: Rect) {
     r.cut_left(16.0);
     let label = tr("Show running");
     let chip_w = 12.0 + 14.0 + 8.0 + ui.p.measure(label, 12.0, 600).ceil() + 14.0;
-    let k = grown(st);
     let wide = (r.w - chip_w - 8.0).clamp(TOOLS, 280.0);
-    let find = r.cut_right(TOOLS + (wide - TOOLS) * k);
+    // The tick stays where it is; the search grows into the room kept beside it.
+    let mut room = r.cut_right(wide);
+    let find = room.cut_right(if st.find_open { wide } else { TOOLS });
     r.cut_right(8.0);
     let chip = r.cut_right(chip_w);
     let on = st.cfg.bar.gauges.open_first;
@@ -309,9 +309,11 @@ fn tools(ui: &mut Ui, mut r: Rect) {
     // The search: a round button, and once open a field with a cross that empties and folds it.
     let focused = st.field == Some(Field::Processes);
     let fr = find.h / 2.0;
-    ui.p.fill(find, fr, if focused { c.raised } else { c.track });
+    // Its ground and the lens glide by themselves: nothing else has to be painted on the way.
+    ui.out.pill = Some((find, if focused { c.raised } else { c.track }));
     let mut q = find;
-    ui.p.icon(g::SEARCH, q.cut_left(TOOLS), 12.0, if focused { c.text } else { c.dim });
+    let lens = Drawn::Glyph(g::SEARCH, 12.0, if focused { c.text } else { c.dim });
+    ui.out.sprites.push(Sprite { key: "find".into(), r: q.cut_left(TOOLS), draw: lens, magnify: false });
     if !st.find_open {
         let s = ui.spot(find, tr("Search programs"), fr, Act::Field(Field::Processes));
         s.glow = None;
@@ -321,10 +323,8 @@ fn tools(ui: &mut Ui, mut r: Rect) {
     let s = ui.spot(find, tr("Search programs"), fr, Act::Field(Field::Processes));
     s.role = Role::Field;
     s.glow = None;
-    if q.w > 24.0 {
+    if grown(st) {
         ui.edit(q, Field::Processes, tr("Search programs"), 12.5);
-    }
-    if k > 0.6 {
         ui.p.icon(g::CLOSE, close.center(20.0, 20.0), 9.0, c.dim);
         ui.spot(close.center(24.0, 24.0), tr("Close search"), 12.0, Act::CloseFind);
     }
@@ -380,7 +380,6 @@ fn system(ui: &mut Ui, mut a: Rect) {
         heads[k] = h.cut_right(cell_w(a.w));
         h.cut_right(12.0);
     }
-    h.cut_left(34.0);
     ui.text(tr("Name"), h, 12.0, 400, c.dim);
     for (r, (b, name)) in heads.into_iter().zip([(TopBy::Cpu, tr("CPU")), (TopBy::Memory, tr("Memory")), (TopBy::Disk, tr("Disk"))]) {
         let on = gs.by == b;
@@ -393,16 +392,10 @@ fn system(ui: &mut Ui, mut a: Rect) {
     }
     // Those held on top, each in a card of its own; under them all the others, scrolled.
     let held = held(st);
-    let k = st.held_since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / FIND_GROW.as_secs_f32()).min(1.0));
-    for (i, p) in held.iter().enumerate() {
+    for p in &held {
         let r = a.cut_top(HELD);
         a.cut_top(8.0);
-        // The one held last rises into its place from the list under it; the room for it is there at once, so the
-        // list does not have to be laid out again on the way.
-        let e = if i == 0 { 1.0 - (1.0 - k).powi(3) } else { 1.0 };
-        if e > 0.2 {
-            held_card(ui, rect(r.x - 8.0, r.y + (1.0 - e) * 24.0, r.w + 16.0, HELD), p);
-        }
+        held_card(ui, rect(r.x - 8.0, r.y, r.w + 16.0, HELD), p);
     }
     let (list, rest, _) = listed(st);
     if list.is_empty() && rest.is_none() {
@@ -685,7 +678,7 @@ fn tile(ui: &mut Ui, p: Island, r: Rect) {
     if matches!((p, gs.by), (Island::Cpu, TopBy::Cpu) | (Island::Memory, TopBy::Memory) | (Island::Disk, TopBy::Disk)) {
         ui.p.stroke(r.inset(0.75, 0.75), 15.25, 1.5, c.accent.alpha(0.6));
     }
-    let mut q = r.inset(14.0, 14.0);
+    let mut q = r.inset(super::clear(14.0, 16.0, r.h), 14.0);
     let disk = busiest_disk(st).cloned().unwrap_or_default();
     let name = match p {
         Island::Disk if disk.letter.is_ascii_alphabetic() => format!("{} {}:", tr("Disk"), disk.letter),
@@ -805,7 +798,14 @@ fn air_height(row: f32) -> f32 {
 /// The air by itself: what it is now, where that is on the scale, and what the scale says.
 fn air_panel(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    title(ui, &mut a, tr("Air quality"), st.air.as_ref().map_or("", |x| x.city.as_str()));
+    let mut head = rect(a.x, a.y, a.w, 32.0);
+    // Opened from the weather, it leads back there.
+    if st.weather.is_some() && !st.cfg.bar.order.contains(&Island::Air) {
+        ui.icon_button(head.cut_left(26.0).offset(-4.0, -4.0).center(30.0, 30.0), g::BACK, tr("Weather"), Act::Open(What::Weather));
+        head.cut_left(4.0);
+    }
+    title(ui, &mut head, tr("Air quality"), st.air.as_ref().map_or("", |x| x.city.as_str()));
+    a.cut_top(32.0);
     let foot = a.cut_bottom(MAP);
     map_button(ui, foot);
     let Some(x) = &st.air else {
@@ -852,11 +852,19 @@ fn air(ui: &mut Ui, r: Rect, x: &smooth_core::feeds::Air) {
     let badge = q.cut_left(48.0).center(48.0, 32.0);
     ui.p.fill(badge, 10.0, col);
     ui.center(&x.aqi.to_string(), badge, 16.0, 600, smooth_core::color::rgb(0x101014));
-    super::bar::gas_mask(ui, q.cut_right(30.0).center(28.0, 28.0), col);
+    let name = air_name(x.level());
     q.cut_left(12.0);
-    ui.text(air_name(x.level()), rect(q.x, q.cy() - 19.0, q.w, 20.0), 13.5, 600, c.text);
+    // The words matter more than the mask: in a narrow panel it makes way for them.
+    if ui.p.measure(name, 12.0, 600) <= q.w - 38.0 {
+        super::bar::gas_mask(ui, q.cut_right(30.0).center(28.0, 28.0), col);
+        q.cut_right(8.0);
+    }
+    ui.text(name, rect(q.x, q.cy() - 19.0, q.w, 20.0), ui.fitted(name, q.w, 13.5, 600, 0.8), 600, c.text);
     let age = super::home::ago(st, x.at);
-    let sub = ["AQI", x.main, "IQAir", &x.city, &age].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+    let join = |v: &[&str]| v.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ");
+    let whole = join(&["AQI", x.main, "IQAir", &x.city, &age]);
+    // The town is over the panel already.
+    let sub = if ui.p.measure(&whole, 12.0, 400) <= q.w { whole } else { join(&["AQI", x.main, "IQAir", &age]) };
     ui.text(&sub, rect(q.x, q.cy() + 1.0, q.w, 18.0), 12.0, 400, c.dim);
 }
 /// The height of a day, and of the weather with this many of them.
@@ -883,7 +891,9 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     }
     let foot = a.cut_bottom(MAP);
     a.cut_bottom(8.0);
-    map_button(ui, foot);
+    let [rain, stations] = foot.columns(2, 8.0)[..] else { return };
+    ui.button(rain, Some(g::GLOBE), tr("Rain map"), Kind::Normal, Act::RainMap);
+    map_button(ui, stations);
     a.cut_top(8.0);
     if let Some(x) = &st.air {
         let r = a.cut_top(AIR);
@@ -903,6 +913,21 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.center(&if *rain >= 10.0 { format!("{rain:.0}%") } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
     a.cut_top(8.0);
+    // What a larger panel has room for: beside the days when it is wide, under them when it is tall.
+    if let Some(m) = &w.more {
+        if a.w >= 600.0 {
+            let mut side = a.cut_right((a.w * 0.5).round());
+            side.cut_left(12.0);
+            details(ui, side, w, m);
+        } else {
+            let spare = a.h - w.days.len() as f32 * DAY_ROW - 8.0;
+            if spare >= TILE_LEAST {
+                let r = a.cut_bottom(spare);
+                a.cut_bottom(8.0);
+                details(ui, r, w, m);
+            }
+        }
+    }
     // As many days as fit, and what is left over spread among them.
     let days = ((a.h / DAY_ROW + 0.05) as usize).clamp(1, w.days.len().max(1));
     let each = (a.h / days as f32).clamp(DAY_ROW - 1.0, DAY_ROW * 1.8);
@@ -912,12 +937,62 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
         ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
+        if r.w >= 260.0 {
+            let chance = w.rain.get(n).map_or(0.0, |x| x.0);
+            ui.right(&if chance >= 10.0 { format!("{chance:.0}%") } else { String::new() }, r.cut_left(44.0), 12.0, 400, c.accent);
+        }
         ui.right(&degrees(st, *l), r.cut_left(38.0), 12.5, 400, c.dim);
         ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
         let k = (hi - lo).max(1.0);
         ui.p.fill(b, 2.5, c.track);
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
+    }
+}
+const TILE_LEAST: f32 = 58.0;
+/// The numbers beside the forecast, the more telling ones first: as many as there is room for.
+fn details(ui: &mut Ui, a: Rect, w: &smooth_core::feeds::Weather, m: &smooth_core::feeds::More) {
+    let (st, c) = (ui.st, ui.c);
+    let gap = 8.0;
+    // The countries that read a barometer in millimetres of mercury read it for the height they live at.
+    let pressure = if matches!(smooth_core::i18n::code(), "ru" | "uk" | "uz") { format!("{:.0} {}", m.pressure * 0.750_062, tr("mmHg")) } else { format!("{:.0} {}", m.sea, tr("hPa")) };
+    let (chance, mm) = w.rain.first().copied().unwrap_or_default();
+    let fall = if mm > 0.0 && mm < 10.0 { format!("{mm:.1}") } else { format!("{mm:.0}") };
+    let fall = if smooth_core::i18n::comma() { fall.replace('.', ",") } else { fall };
+    let uv = [tr("Low"), tr("Moderate"), tr("High"), tr("Very high")][m.uv_level()];
+    let sight = if m.sight < 1000.0 { format!("{:.1}", m.sight / 1000.0) } else { format!("{:.0}", m.sight / 1000.0) };
+    let mut all = vec![
+        (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h")), format!("{}  {} {:.0}", m.arrow(), tr("gusts"), m.gusts)),
+        (tr("Rain and snow today"), format!("{fall} {}", tr("mm")), format!("{chance:.0}%")),
+        (tr("Pressure"), pressure, String::new()),
+        (tr("UV index"), format!("{:.0}", m.uv), uv.to_string()),
+        (tr("Visibility"), format!("{sight} {}", tr("km")), String::new()),
+        (tr("Dew point"), degrees(st, m.dew), String::new()),
+        (tr("Cloud cover"), format!("{:.0}%", m.clouds), String::new()),
+    ];
+    if m.sunrise != m.sunset {
+        all.insert(4, (tr("Sunrise and sunset"), format!("{} \u{2013} {}", st.clock(m.sunrise as i64), st.clock(m.sunset as i64)), String::new()));
+    }
+    let cols = ((a.w + gap) / 185.0).floor() as usize;
+    // Two or four beside each other: with three the last row would have a hole.
+    let cols = [1, 1, 2, 2, 4][cols.min(4)];
+    let rows = (((a.h + gap) / (TILE_LEAST + gap) + 0.02) as usize).min(all.len().div_ceil(cols));
+    if rows == 0 {
+        return;
+    }
+    let high = ((a.h + gap) / rows as f32 - gap).min(92.0);
+    for (n, (name, value, sub)) in all.into_iter().take(rows * cols).enumerate() {
+        let wide = (a.w - gap * (cols - 1) as f32) / cols as f32;
+        let r = rect(a.x + (n % cols) as f32 * (wide + gap), a.y + (n / cols) as f32 * (high + gap), wide, high);
+        ui.card(r);
+        let q = r.inset(super::clear(12.0, 16.0, r.h), 0.0);
+        ui.text(name, rect(q.x, q.cy() - 21.0, q.w, 17.0), 11.5, 400, c.faint);
+        let line = rect(q.x, q.cy() - 2.0, q.w, 22.0);
+        ui.text(&value, line, 15.5, 600, c.text);
+        if !sub.is_empty() {
+            let used = ui.p.measure(&value, 15.5, 600) + 10.0;
+            ui.right(&sub, rect(line.x + used, line.y + 1.0, (line.w - used).max(0.0), line.h), 12.0, 400, c.dim);
+        }
     }
 }
 fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
@@ -995,7 +1070,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         None => letter(ui.p, &c, &p.maker, icon),
     }
     h.cut_left(8.0);
-    if now - p.seen > 1800 {
+    if now - p.seen > 600 {
         let old = format!("{} {}", tr("Last seen"), span(now - p.seen));
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
         ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);
@@ -1060,8 +1135,9 @@ fn github(ui: &mut Ui, mut a: Rect) {
     let row = a.cut_top(56.0).columns(3, 8.0);
     for (r, (l, v)) in row.into_iter().zip([(tr("Today"), sum(1)), (tr("Week"), sum(7)), (tr("Streak"), streak(st, today))]) {
         ui.card(r);
-        ui.text(&v.to_string(), rect(r.x + 13.0, r.y + 7.0, r.w - 20.0, 24.0), 18.0, 600, c.text);
-        ui.text(l, rect(r.x + 13.0, r.y + 31.0, r.w - 20.0, 16.0), 11.5, 400, c.dim);
+        let side = super::clear(13.0, 16.0, r.h);
+        ui.text(&v.to_string(), rect(r.x + side, r.y + 7.0, r.w - side - 7.0, 24.0), 18.0, 600, c.text);
+        ui.text(l, rect(r.x + side, r.y + 31.0, r.w - side - 7.0, 16.0), 11.5, 400, c.dim);
     }
     a.cut_top(12.0);
     let weeks = 24;
@@ -1178,7 +1254,9 @@ fn app_windows(ui: &mut Ui, id: &str) {
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
-    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+    // One that is carried fills its surface, which is rounder than the box around one of several.
+    let side = if closes { super::clear(10.0, 15.0, r.h) } else { super::clear_of(&What::Carried(w.hwnd), 10.0, r.h) };
+    let mut h = rect(r.x + side, r.y + 4.0, r.w - side - 4.0, 28.0);
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
@@ -1321,7 +1399,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1, loose: false };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;

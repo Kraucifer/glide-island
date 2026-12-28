@@ -1,7 +1,8 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs;
-use crate::overlay::{grows_from, Slot};
+use crate::loose::page_of;
+use crate::overlay::{grows_from, roams, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -28,19 +29,41 @@ impl App {
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it, except a box ticked: there may be more.
         // A second list opens where the first was, and the first where it had been.
-        let first = self.shown.menu.as_ref().filter(|p| at.slot == Slot::Menu && matches!((&p.what, &a), (What::Menu(Menu::Part(_) | Menu::Isle(_) | Menu::Charge | Menu::Clip), Act::Open(What::Menu(_))) | (_, Act::Open(What::Menu(Menu::Part(_)))))).map(|p| (p.from.x, p.from.y));
+        let first = self
+            .shown
+            .menu
+            .as_ref()
+            .filter(|p| {
+                at.slot == Slot::Menu
+                    && matches!((&p.what, &a), (What::Menu(Menu::Part(_) | Menu::Isle(_) | Menu::Charge | Menu::Clip), Act::Open(What::Menu(_))) | (_, Act::Open(What::Menu(Menu::Part(_)))))
+            })
+            .map(|p| (p.from.x, p.from.y));
         if at.slot == Slot::Menu && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
             self.close_menu();
         }
         match a {
-            Act::None | Act::Slide(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::ResizeShelf => {}
+            Act::None | Act::Slide(_) | Act::Dial(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::MovePanel | Act::ResizeShelf => {}
             // Only from the keyboard: the mouse drags it.
             Act::MoveShelf => self.set(|c| c.library.shelf_left ^= true),
-            Act::SettingsAt(p, name) => {
+            Act::SettingsRow(p, group, name) => {
                 self.st.settings_folded = false;
                 self.open(What::Settings(p), None, None);
-                self.seek = Some(name);
+                if group.is_some() {
+                    self.st.settings_group = group;
+                }
+                self.st.settings_found = Some(name.clone());
+                self.seek_row = Some(name);
                 self.dirty |= topic::VIEW;
+            }
+            Act::Group(n) => {
+                self.st.settings_group = if self.st.settings_group == Some(n) { None } else { Some(n) };
+                self.dirty |= topic::VIEW;
+            }
+            Act::Maps(find) => {
+                self.expect();
+                self.close(false);
+                let at = self.st.cfg.weather.town.as_ref().map(|t| (t.lat, t.lon));
+                crate::connect::places(self.st.cfg.search.maps.url(&find, at), &find);
             }
             // As a click on their icon would: the icon stays among the apps and brings them back as they were.
             Act::Minimize if self.st.settings_shown => self.act(Act::App(SETTINGS.into()), at),
@@ -70,8 +93,6 @@ impl App {
                     None => {
                         self.st.held.insert(0, exe);
                         self.st.held.truncate(HELD_MOST);
-                        self.st.held_since = Some(Instant::now());
-                        self.later(Tick::Grow, 0);
                     }
                 }
                 self.st.ending = None;
@@ -90,7 +111,7 @@ impl App {
                 let (x, y) = first.unwrap_or((at.x, at.y));
                 self.open_menu(What::Menu(m), at.monitor, x, y)
             }
-            // Pointing at the pill shows the screenshot; a click opens it in the Snipping Tool, as a click on the
+            // Pointing at the pill shows the screenshot; a click opens it to be drawn on, as a click on the
             // notification of Windows does.
             Act::Open(What::Shot) => {
                 let path = self.st.shot.and_then(|s| Some(self.st.stash.get(s.id)?.face()?.to_string()));
@@ -99,9 +120,25 @@ impl App {
                     None => self.open_soft(What::Shot, at.monitor, at.from),
                 }
             }
+            // A page of a window pulled away opens in it.
+            Act::Open(w) if matches!(at.slot, Slot::Loose(id) if self.loose(id).is_some_and(|l| page_of(&l.what, &w))) => {
+                let Slot::Loose(id) = at.slot else { return };
+                match self.loose_as(&w).filter(|i| *i != id) {
+                    Some(other) => self.show_loose(other, w),
+                    None => self.turn_loose(id, w),
+                }
+            }
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                // The air opened from the weather stands where the weather stood, and the other way round.
+                let same = self.shown.panel.as_ref().filter(|p| roams(&p.what) && page_of(&p.what, &w)).map(|p| p.from);
+                let from = matches!(w, What::Windows(_)).then_some(at.from).or(same);
                 self.open(w, Some(at.monitor), from)
+            }
+            // Its island takes it back.
+            Act::Toggle(w) if self.loose_as(&w).is_some() => {
+                if let Some(id) = self.loose_as(&w) {
+                    self.close_loose(id)
+                }
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
@@ -110,6 +147,11 @@ impl App {
                     let beside = matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Calendar | What::Clock | What::Layouts);
                     let from = (crate::overlay::floats(&self.st, &w) || beside).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
+                }
+            }
+            Act::Close if matches!(at.slot, Slot::Loose(_)) => {
+                if let Slot::Loose(id) = at.slot {
+                    self.close_loose(id)
                 }
             }
             Act::Close if matches!(self.panel(), Some(What::Settings(_))) => self.close_settings(),
@@ -134,9 +176,13 @@ impl App {
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
-                    v.push(id);
+                    v.push(id.clone());
                 }
-                self.set(|c| c.bar.pins = Some(v));
+                // Pinning asks to see it, also when it was hidden from the bar before.
+                self.set(|c| {
+                    c.bar.hidden_apps.retain(|x| *x != id);
+                    c.bar.pins = Some(v);
+                });
             }
             Act::Unpin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -240,7 +286,12 @@ impl App {
                     jobs::uninstall(&self.link, a);
                 }
             }
-            Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
+            Act::HideApp(id) => self.set(|c| {
+                if !c.bar.hidden_apps.contains(&id) {
+                    c.bar.hidden_apps.push(id);
+                }
+            }),
+            Act::ShowApp(id) => self.set(|c| c.bar.hidden_apps.retain(|x| *x != id)),
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
@@ -320,6 +371,16 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+
+            Act::Alarm(m) => self.alarm(m),
+            Act::DialClose => self.close_dial(None),
+            Act::AlarmStop => {
+                if !self.hush() {
+                    self.st.alarm = None;
+                    self.alarm_changed();
+                }
+            }
+            Act::Player => self.player(),
 
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
@@ -418,8 +479,12 @@ impl App {
             Act::Wifi(on) => {
                 self.st.net.wifi = Some(on);
                 let _ = self.to.net.send(net::Cmd::WifiPower(on));
+                if on {
+                    self.after(Tick::Rescan, 0);
+                }
                 self.dirty |= topic::NET;
             }
+            Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
@@ -460,7 +525,12 @@ impl App {
             Act::LanguagePack(tag) => {
                 self.expect();
                 self.close(false);
-                let said = [tr("Windows is downloading the language pack. This can take a few minutes."), tr("Done. It can be chosen in the language settings of Windows."), tr("Windows could not install it:"), tr("Press Enter to close")];
+                let said = [
+                    tr("Windows is downloading the language pack. This can take a few minutes."),
+                    tr("Done. It can be chosen in the language settings of Windows."),
+                    tr("Windows could not install it:"),
+                    tr("Press Enter to close"),
+                ];
                 util::thread("language pack", move || {
                     smooth_platform::keyboard::download_pack(&tag, said);
                 });
@@ -613,22 +683,37 @@ impl App {
                 self.close(false);
                 crate::connect::begin(&self.link, self.st.cfg.weather.town.as_ref(), window);
             }
+            Act::AirOut => {
+                self.set_field(None);
+                self.set(|c| c.weather.air_key.clear());
+                self.st.drafts.insert(Field::AirKey, TextBox::default());
+                self.dirty |= topic::EDIT | topic::VIEW;
+            }
             Act::AirMap => {
                 self.expect();
                 self.close(false);
-                crate::connect::map(self.st.cfg.weather.town.as_ref());
+                crate::connect::map(crate::connect::Map::Air, self.st.cfg.weather.town.as_ref());
+            }
+            Act::RainMap => {
+                self.expect();
+                self.close(false);
+                crate::connect::map(crate::connect::Map::Rain, self.st.cfg.weather.town.as_ref());
+            }
+            Act::Policy => {
+                if let Ok(page) = crate::policy::page() {
+                    self.act(Act::Url(page), at);
+                }
             }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
-                let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
-                    if shot {
-                        // Our own panel should not be in the picture.
-                        std::thread::sleep(Duration::from_millis(350));
-                    }
                     util::open(&u);
                 });
+            }
+            Act::Snip => {
+                self.close(false);
+                self.snip(Duration::from_millis(350));
             }
             Act::Reveal(p) => {
                 self.expect();
@@ -745,6 +830,7 @@ impl App {
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
+        self.close_dial(Some(false));
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -752,7 +838,32 @@ impl App {
             self.close(true);
         }
     }
+    fn alarm(&mut self, minutes: i64) {
+        self.close_dial(Some(true));
+        let now = util::local_now();
+        self.st.alarm = Some(smooth_core::store::Alarm::next(now, minutes));
+        self.alarm_changed();
+        if self.panel() == Some(&What::Start) {
+            self.close(true);
+        }
+    }
+    /// The program the music comes from, brought forward; started again when it has no window any more.
+    fn player(&mut self) {
+        let Some(from) = self.st.track.as_ref().map(|t| t.app.clone()).filter(|a| !a.is_empty()) else { return };
+        let st = &self.st;
+        let windows = st.wins.iter().filter_map(|w| Some((st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+        let id = smooth_core::tasks::media_owner(&from, windows).map(str::to_string).or_else(|| {
+            let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+            smooth_core::tasks::match_app(&from, &from, &apps).map(|i| st.apps[i].id.clone())
+        });
+        if let Some(id) = id {
+            self.show(&id);
+        }
+    }
     fn dismiss(&mut self, id: u32) {
+        if id == 0 {
+            self.hush();
+        }
         if id != 0 {
             let _ = self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
@@ -801,6 +912,12 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Language | Field::Processes => {}
+            Field::Settings => {
+                let first = self.front().and_then(|(n, slot)| self.screens[n].surface(slot)?.page.found());
+                if let Some(a) = first {
+                    self.act(a, self.keyboard());
+                }
+            }
             Field::Games => {
                 let first = crate::views::games::first(&self.st);
                 if let Some(id) = first.filter(|_| !text.is_empty()) {
@@ -846,10 +963,19 @@ impl App {
                 clear(self);
             }
             Field::Timer => {
-                if let Some(s) = quickadd::duration(&text) {
+                let turned = self.st.dial.filter(|d| !d.alarm && text.is_empty() && d.secs() > 0).map(|d| d.secs());
+                if let Some(s) = quickadd::duration(&text).or(turned) {
                     clear(self);
                     self.set_field(None);
                     self.timer(s, false);
+                }
+            }
+            Field::Alarm => {
+                let turned = self.st.dial.filter(|d| d.alarm && text.is_empty()).map(|d| d.secs() / 60);
+                if let Some(m) = quickadd::clock(&text).or(turned) {
+                    clear(self);
+                    self.set_field(None);
+                    self.alarm(m);
                 }
             }
             Field::WifiPassword => {

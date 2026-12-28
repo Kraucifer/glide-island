@@ -9,7 +9,7 @@ pub const RU: u8 = 2;
 
 /// Every language there is: its code, its own name for itself and its words, in the order of the numbers `lang` gives.
 /// Dates and units of the ones after Russian stand in their files as `date: …`.
-const TONGUES: [(&str, &str, &str); 11] = [
+const TONGUES: [(&str, &str, &str); 18] = [
     ("en", "English", ""),
     ("pl", "Polski", include_str!("pl.txt")),
     ("ru", "Русский", include_str!("ru.txt")),
@@ -21,7 +21,18 @@ const TONGUES: [(&str, &str, &str); 11] = [
     ("tr", "Türkçe", include_str!("tr.txt")),
     ("uk", "Українська", include_str!("uk.txt")),
     ("uz", "O‘zbekcha", include_str!("uz.txt")),
+    // From here on the words come from Smooth itself: what only this mod has to say stays in English.
+    ("cs", "Čeština", include_str!("cs.txt")),
+    ("hu", "Magyar", include_str!("hu.txt")),
+    ("vi", "Tiếng Việt", include_str!("vi.txt")),
+    ("ja", "日本語", include_str!("ja.txt")),
+    ("ko", "한국어", include_str!("ko.txt")),
+    ("zh-cn", "简体中文", include_str!("zh-cn.txt")),
+    ("zh-tw", "繁體中文", include_str!("zh-tw.txt")),
 ];
+
+/// How many of them, from the first, have every word there is.
+const WHOLE: u8 = 11;
 
 static LANG: AtomicU8 = AtomicU8::new(EN);
 
@@ -56,6 +67,14 @@ pub fn of_windows(langid: u16) -> u8 {
         0x1f => "tr",
         0x22 => "uk",
         0x43 => "uz",
+        0x05 => "cs",
+        0x0e => "hu",
+        0x2a => "vi",
+        0x11 => "ja",
+        0x12 => "ko",
+        // Taiwan, Hong Kong and Macao write it the older way.
+        0x04 if matches!(langid >> 10, 1 | 3 | 5 | 31) => "zh-tw",
+        0x04 => "zh-cn",
         _ => "en",
     };
     find(code).unwrap_or(EN)
@@ -71,7 +90,7 @@ pub fn russian() -> bool {
 }
 /// Whether numbers are written with a decimal comma.
 pub fn comma() -> bool {
-    lang() != EN
+    !matches!(code(), "en" | "ja" | "ko" | "zh-cn" | "zh-tw")
 }
 
 type Table = HashMap<&'static str, &'static str>;
@@ -86,9 +105,9 @@ pub fn tr(en: &'static str) -> &'static str {
         l => table(l).get(en).copied().unwrap_or(en),
     }
 }
-/// Whether every translation has this text.
+/// Whether every translation that is whole has this text.
 pub fn known(en: &str) -> bool {
-    (1..TONGUES.len() as u8).all(|l| table(l).contains_key(en))
+    (1..WHOLE).all(|l| table(l).contains_key(en))
 }
 /// Part `i` of a `|` list among the dates of a language.
 fn date_part(l: u8, list: &str, i: usize) -> Option<&'static str> {
@@ -103,12 +122,27 @@ fn russian_form(n: u64) -> usize {
         _ => 2,
     }
 }
+/// And which of the Czech ones: `1 soubor`, `2 soubory`, `5 souborů`, `22 souborů`.
+fn czech_form(n: u64) -> usize {
+    match n {
+        1 => 0,
+        2..=4 => 1,
+        _ => 2,
+    }
+}
 /// A counted word, kept in the file of the language as `plural: <English plural> = one|many`, or `one|few|many`
 /// for the languages that count like Russian.
 fn counted(l: u8, n: u64, many: &str) -> Option<&'static str> {
     let v: Vec<&'static str> = table(l).get(format!("plural: {many}").as_str())?.split('|').collect();
     let one = n == 1 || n == 0 && matches!(TONGUES[l as usize].0, "fr" | "pt");
-    v.get(if v.len() == 3 { russian_form(n) } else { usize::from(!one) }).copied()
+    v.get(if TONGUES[l as usize].0 == "cs" {
+        czech_form(n)
+    } else if v.len() == 3 {
+        russian_form(n)
+    } else {
+        usize::from(!one)
+    })
+    .copied()
 }
 
 /// `n` of something, with Polish plural forms: `plural(5, "app", "apps", ["aplikacja", "aplikacje", "aplikacji"])`.
@@ -124,7 +158,12 @@ pub fn plural(n: u64, one: &str, many: &str, pl: [&str; 3]) -> String {
         EN => english,
         l => counted(l, n, many).unwrap_or(english),
     };
-    format!("{n} {word}")
+    // Some languages put the number inside.
+    if word.contains("{}") {
+        word.replace("{}", &n.to_string())
+    } else {
+        format!("{n} {word}")
+    }
 }
 
 /// A short unit after a number: `d`, `h`, `m`, `s` or `min`.
@@ -240,12 +279,12 @@ mod tests {
         let counted_words: Vec<_> = table(RU).keys().filter(|k| k.starts_with("plural: ")).collect();
         for l in RU..TONGUES.len() as u8 {
             let (code, t) = (TONGUES[l as usize].0, table(l));
-            let forms = if matches!(code, "ru" | "uk") { 3 } else { 2 };
+            let forms = if matches!(code, "ru" | "uk" | "cs") { 3 } else { 2 };
             for k in &counted_words {
                 assert_eq!(t.get(*k).map(|v| v.split('|').count()), Some(forms), "{code}: {k}");
             }
             // What is filled in later must have its place, and nothing may be empty.
-            for (k, v) in t.iter().filter(|(k, _)| !k.starts_with("date: ")) {
+            for (k, v) in t.iter().filter(|(k, _)| !k.starts_with("date: ") && !k.starts_with("plural: ")) {
                 assert!(!v.trim().is_empty() && k.matches("{}").count() == v.matches("{}").count(), "{code}: {k} = {v}");
             }
             if l > RU {
@@ -259,6 +298,9 @@ mod tests {
     #[test]
     fn the_language_of_windows() {
         let of = |id| TONGUES[of_windows(id) as usize].0;
-        assert_eq!([0x0419, 0x0409, 0x0416, 0x0816, 0x0c0a, 0x0443, 0x0422, 0x0411].map(of), ["ru", "en", "pt", "pt", "es", "uz", "uk", "en"]);
+        assert_eq!(
+            [0x0419, 0x0409, 0x0416, 0x0816, 0x0c0a, 0x0443, 0x0422, 0x0411, 0x0804, 0x0404, 0x0c04, 0x0401].map(of),
+            ["ru", "en", "pt", "pt", "es", "uz", "uk", "ja", "zh-cn", "zh-tw", "zh-tw", "en"]
+        );
     }
 }

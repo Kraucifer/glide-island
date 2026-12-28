@@ -265,6 +265,10 @@ pub struct Glass {
     /// The corner and the band, in pixels, the edge pictures are drawn for.
     corner: Cell<(u32, u32)>,
     made: Cell<&'static str>,
+    /// How it was made, to make it again in other colours.
+    behind: RefCell<Option<Backdrop>>,
+    /// How bright white behind it may be.
+    bright: Cell<f32>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -353,6 +357,8 @@ impl Glass {
             bent: RefCell::new(vec![]),
             corner: Cell::new((0, 0)),
             made: Cell::new("plain"),
+            behind: RefCell::new(None),
+            bright: Cell::new(1.0),
         })
     }
 
@@ -381,6 +387,8 @@ impl Glass {
         self.corner.set(key);
         self.skins.replace(Some(skins.clone()));
         self.bent.borrow_mut().clear();
+        self.behind.replace(Some(s.backdrop.clone()));
+        self.bright.set(p.bright);
         // Raw blur washes colours out; put some life back.
         let sat = if p.dark { 1.55 } else { 1.35 };
         let solid = || -> Result<CompositionBrush> { c.CreateColorBrushWithColor(ui_color(p.solid))?.cast() };
@@ -473,6 +481,14 @@ impl Glass {
         }
         self.rim.SetOpacity(k)
     }
+    /// In the colours of `p`, made again only if other light has to come through.
+    pub fn recolour(&self, p: &Palette) -> Result<()> {
+        let was = (self.behind.borrow().clone(), self.skins.borrow().clone());
+        match was {
+            (Some(backdrop), Some(skins)) if self.bright.get() != p.bright => self.style(&GlassStyle { backdrop, skins }, p),
+            _ => self.tint(p, true),
+        }
+    }
     /// Colour the glass again, keeping how it is made: when it is painted, or no longer. `solid`: the opaque fallback
     /// is shown, and takes the colour too.
     pub fn tint(&self, p: &Palette, solid: bool) -> Result<()> {
@@ -495,6 +511,15 @@ impl Glass {
     /// behind the window cannot be moved, so there the edge only gathers light. Smaller graphs are tried when the
     /// compositor does not take a larger one; the last is glass as it always was.
     fn liquid(&self, skins: &Skins, src: &Source, sat: Option<f32>, edges: Option<&Edges>) -> Result<(CompositionEffectBrush, Vec<CompositionEffectBrush>, &'static str)> {
+        let made = self.liquid_as(skins, src, sat, edges);
+        if made.is_err() && self.bright.get() < 1.0 {
+            // Bright glass is better than none.
+            self.bright.set(1.0);
+            return self.liquid_as(skins, src, sat, edges);
+        }
+        made
+    }
+    fn liquid_as(&self, skins: &Skins, src: &Source, sat: Option<f32>, edges: Option<&Edges>) -> Result<(CompositionEffectBrush, Vec<CompositionEffectBrush>, &'static str)> {
         let l = &skins.liquid;
         let frosted = if l.blur(skins.scale) >= 0.5 { "frost" } else { "plain" };
         match (src, edges) {
@@ -585,10 +610,19 @@ impl Glass {
     fn finish(&self, skins: &Skins, seen: IGraphicsEffectSource, sat: Option<f32>) -> Result<windows::Graphics::Effects::IGraphicsEffect> {
         let blur = skins.liquid.blur(skins.scale);
         let frosted = if blur >= 0.5 { Effect::blur(seen, blur).cast()? } else { seen };
+        let most = self.bright.get();
+        let frosted = if most < 1.0 { Effect::hold_back(frosted, most).cast()? } else { frosted };
         Ok(Effect::saturation(frosted, sat.unwrap_or(1.0)))
     }
     /// A brush for an effect, with its sources put in.
-    fn brush(&self, fx: windows::Graphics::Effects::IGraphicsEffect, names: &[HSTRING], lenses: &[(String, f32)], src: &Source, ring: Option<&CompositionNineGridBrush>) -> Result<CompositionEffectBrush> {
+    fn brush(
+        &self,
+        fx: windows::Graphics::Effects::IGraphicsEffect,
+        names: &[HSTRING],
+        lenses: &[(String, f32)],
+        src: &Source,
+        ring: Option<&CompositionNineGridBrush>,
+    ) -> Result<CompositionEffectBrush> {
         let c = &self.gfx.compositor;
         // Each magnified copy is moved by the compositor as the glass changes shape.
         let matrices: Vec<HSTRING> = lenses.iter().map(|l| HSTRING::from(format!("{}.TransformMatrix", l.0))).collect();

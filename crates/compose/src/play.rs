@@ -88,7 +88,7 @@ pub fn hop_later(v: &Visual, up: f32, time: Duration, after: Duration) -> Result
 }
 /// Run one number of `v` through `keys` (time from 0 to 1, value) in `time`, after `after`, easing in and out
 /// between them.
-fn through(v: &Visual, name: &HSTRING, keys: &[(f32, f32)], time: Duration, after: Duration) -> Result<()> {
+pub fn through(v: &Visual, name: &HSTRING, keys: &[(f32, f32)], time: Duration, after: Duration) -> Result<()> {
     let c = v.Compositor()?;
     let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.37, Y: 0.0 }, Vector2 { X: 0.63, Y: 1.0 })?;
     let a = c.CreateScalarKeyFrameAnimation()?;

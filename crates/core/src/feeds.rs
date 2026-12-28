@@ -61,6 +61,38 @@ pub struct Weather {
     pub hours: Vec<(u8, f32, Sky, f32)>,
     /// Date, low, high, sky.
     pub days: Vec<(Date, f32, f32, Sky)>,
+    /// For each of these days: the chance of rain in percent, and how much of it in millimetres.
+    pub rain: Vec<(f32, f32)>,
+    /// What only a large panel has room for.
+    pub more: Option<More>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct More {
+    pub gusts: f32,
+    /// Where the wind comes from, in degrees from the north.
+    pub from: f32,
+    /// Of the air at the height of the town, and as if it were at the sea, in hectopascals.
+    pub pressure: f32,
+    pub sea: f32,
+    pub clouds: f32,
+    pub dew: f32,
+    /// How far one can see, in metres.
+    pub sight: f32,
+    /// The highest of today.
+    pub uv: f32,
+    /// Minutes after midnight; the same where the sun does not rise or set today.
+    pub sunrise: u16,
+    pub sunset: u16,
+}
+impl More {
+    /// 0 low, 1 moderate, 2 high, 3 very high.
+    pub fn uv_level(&self) -> usize {
+        [3.0, 6.0, 8.0].iter().take_while(|m| self.uv.round() >= **m).count()
+    }
+    /// The way the wind blows, as an arrow on a map.
+    pub fn arrow(&self) -> char {
+        ['\u{2193}', '\u{2199}', '\u{2190}', '\u{2196}', '\u{2191}', '\u{2197}', '\u{2192}', '\u{2198}'][(self.from.rem_euclid(360.0) / 45.0).round() as usize % 8]
+    }
 }
 
 pub fn weather(json: &str) -> Option<Weather> {
@@ -78,12 +110,27 @@ pub fn weather(json: &str) -> Option<Weather> {
         .filter_map(|(i, t)| Some((t.as_str()?.get(11..13)?.parse().ok()?, f(&h["temperature_2m"][i]), sky(h["weather_code"][i].as_i64()?), f(&h["precipitation_probability"][i]))))
         .collect();
     let d = &v["daily"];
-    let days = d["time"]
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?))))
-        .collect();
+    let minutes = |x: &Value| {
+        let (h, m) = x.as_str()?.get(11..16)?.split_once(':')?;
+        Some(h.parse::<u16>().ok()? * 60 + m.parse::<u16>().ok()?)
+    };
+    let more = c["surface_pressure"].as_f64().map(|p| More {
+        gusts: f(&c["wind_gusts_10m"]),
+        from: f(&c["wind_direction_10m"]),
+        pressure: p as f32,
+        sea: f(&c["pressure_msl"]),
+        clouds: f(&c["cloud_cover"]),
+        dew: f(&c["dew_point_2m"]),
+        sight: f(&c["visibility"]),
+        uv: f(&d["uv_index_max"][0]),
+        sunrise: minutes(&d["sunrise"][0]).unwrap_or(0),
+        sunset: minutes(&d["sunset"][0]).unwrap_or(0),
+    });
+    let days = d["time"].as_array()?.iter().enumerate().filter_map(|(i, t)| {
+        let day = (Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?));
+        Some((day, (f(&d["precipitation_probability_max"][i]), f(&d["precipitation_sum"][i]))))
+    });
+    let (days, rain) = days.unzip();
     Some(Weather {
         temp: f(&c["temperature_2m"]),
         feels: f(&c["apparent_temperature"]),
@@ -93,6 +140,8 @@ pub fn weather(json: &str) -> Option<Weather> {
         day: c["is_day"].as_i64() != Some(0),
         hours,
         days,
+        rain,
+        more,
     })
 }
 
@@ -323,6 +372,16 @@ mod tests {
         .unwrap();
         assert_eq!((w.sky, w.hours.len(), w.hours[0].0, w.days[0].3), (Sky::Rain, 2, 11, Sky::Storm));
         assert!(weather("{}").is_none());
+        assert!(w.more.is_none());
+        let w = weather(
+            r#"{"current":{"time":"2026-12-24T11:15","temperature_2m":5.1,"weather_code":61,"surface_pressure":988.0,"pressure_msl":1019.7,"wind_gusts_10m":14.4,"wind_direction_10m":286,"dew_point_2m":2.8,"visibility":23260.0,"cloud_cover":70},
+            "hourly":{"time":[]},"daily":{"time":["2026-12-24"],"weather_code":[61],"temperature_2m_max":[7],"temperature_2m_min":[1],"sunrise":["2026-12-24T07:58"],"sunset":["2026-12-24T16:04"],"uv_index_max":[6.2],"precipitation_sum":[2.4],"precipitation_probability_max":[40]}}"#,
+        )
+        .unwrap();
+        let m = w.more.unwrap();
+        assert_eq!((m.sunrise, m.sunset, m.uv_level(), m.arrow()), (478, 964, 2, '\u{2192}'));
+        assert_eq!((w.rain, m.pressure, m.sight), (vec![(40.0, 2.4)], 988.0, 23260.0));
+        assert_eq!((More { from: 350.0, ..m }.arrow(), More { from: 90.0, ..m }.arrow()), ('\u{2193}', '\u{2190}'));
     }
     #[test]
     fn reads_contributions() {

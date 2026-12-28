@@ -74,7 +74,7 @@ fn network_answers() {
 fn releases() {
     feed(
         &[
-            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/fursonek/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/fursonek/smooth/releases/assets/1","browser_download_url":"https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
+            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/Kraucifer/glide-island/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"glide-island.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/Kraucifer/glide-island/releases/assets/1","browser_download_url":"https://github.com/Kraucifer/glide-island/releases/download/v0.3.0/glide-island.exe"}]}"##,
         ],
         |t| drop(release::read(t)),
     );
@@ -106,6 +106,9 @@ fn plan_limits() {
         ],
         |t| drop(usage::codex(t, 0)),
     );
+    feed(&[r#"{"quotaLimits":{"status":"rejected","resetsAt":1782300000,"rateLimitType":"five_hour"},"timestamp":"2026-12-24T10:00:00Z"}"#], |t| {
+        let _ = usage::claude_stop(t);
+    });
 }
 
 #[test]

@@ -4,10 +4,11 @@ pub mod calendar;
 pub mod clips;
 pub mod clock;
 pub mod flags;
-pub mod hints;
 pub mod games;
+pub mod hints;
 pub mod home;
 pub mod menu;
+pub mod note;
 pub mod quick;
 pub mod settings;
 pub mod start;
@@ -70,11 +71,12 @@ pub fn title(st: &State, w: &What) -> String {
         What::Weather => tr("Weather").into(),
         What::Calendar => tr("Calendar").into(),
         What::Clock => tr("Clock").into(),
+        What::Note => tr("Notifications").into(),
         What::Layouts | What::Picker => tr("Keyboard layout").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
-        What::Welcome(_) => smooth_core::APP.into(),
+        What::Welcome(_) => crate::logo::NAME.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::Reset) => tr("Are you sure?").into(),
@@ -92,6 +94,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Charge) => CHARGE,
+        What::Island(I::Timer | I::Alarm) => TIMER,
         What::Island(I::Weather) => WEATHER | CLOCK,
         What::Island(I::Layout) => KEYBOARD,
         // The same whatever happens.
@@ -124,6 +127,7 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER | VIEW,
         What::Calendar => AGENDA | LISTS | CLOCK | EDIT | VIEW,
         What::Clock => CLOCK | SECONDS | VIEW,
+        What::Note => NOTES | ICONS,
         What::Layouts => KEYBOARD | VIEW,
         What::Picker => KEYBOARD | VIEW | EDIT,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
@@ -178,26 +182,96 @@ pub fn key(st: &State, w: &What) -> Key {
         // At another edge it is another page: icons stand on another ground there.
         What::Island(i) => (format!("{i:?}{:?}", st.cfg.bar.rim(*i)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         // Pins, all apps, the letters and a folder are lists under the same chrome.
-        What::Start => (
-            format!("start{}", st.draft(Field::Search).is_empty()),
-            format!("{}{}{}{}{}", st.start_all, st.start_letters, st.start_folder.is_some(), st.cfg.bar.start_list, st.cfg.bar.all_tiles),
-        ),
+        What::Start => {
+            (format!("start{}", st.draft(Field::Search).is_empty()), format!("{}{}{}{}{}", st.start_all, st.start_letters, st.start_folder.is_some(), st.cfg.bar.start_list, st.cfg.bar.all_tiles))
+        }
         What::Widget(I::Games) => {
             let l = &st.cfg.library;
             ("games".into(), format!("{:?}{:?}{}{:?}{:?}{}{}", l.view, l.sort, l.back, l.split, st.games_tab, l.shelf, l.shelf_left))
         }
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
-        What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Settings(p) => ("settings".into(), format!("{p:?}{}", settings::query(st).is_empty())),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
 }
 
+/// What the user picked the list in a panel by; with another one the list changes softly instead of at once.
+pub fn stamp(st: &State, w: &What) -> String {
+    match w {
+        What::Widget(smooth_core::config::Island::System) => {
+            let g = &st.cfg.bar.gauges;
+            format!("{}|{:?}|{:?}{}", st.draft(crate::state::Field::Processes).trim().to_lowercase(), st.held, g.by, g.open_first)
+        }
+        _ => String::new(),
+    }
+}
+
+/// How much further down the content of a window pulled away from the bar begins: over it are what it is held by and
+/// the cross.
+pub fn top(w: &What) -> f32 {
+    let pad = if *w == What::Layouts { air(8.0) } else { air(16.0) };
+    (38.0 - pad).max(16.0)
+}
+/// The screen as the content of such a window has it.
+pub fn inside(st: &State, ctx: Ctx, w: &What) -> Ctx {
+    if !ctx.loose {
+        return ctx;
+    }
+    // Panels leave 24 free at least.
+    Ctx { h: crate::layout::room(st, ctx).h - top(w) + 24.0, ..ctx }
+}
+/// The least and the most a window can be dragged to, if it can.
+pub fn stretches(st: &State, w: &What) -> Option<((f32, f32), (f32, f32))> {
+    if *w == What::Start {
+        return Some(((420.0, 360.0), (f32::MAX, f32::MAX)));
+    }
+    widgets::pulled(st, w).map(|p| (p.1, p.2))
+}
+/// A view with all that belongs to its window: what it is moved by and, away from the bar, the cross.
+pub fn page(p: &mut smooth_compose::painter::Painter, st: &State, ctx: Ctx, w: &What) -> crate::ui::Out {
+    let a = p.area();
+    let mut ui = Ui::new(p, st, ctx);
+    if !crate::overlay::roams(w) {
+        draw(&mut ui, w);
+        return ui.out;
+    }
+    // Wherever there is nothing else. First, so that everything lies above it.
+    ui.spot(a, smooth_core::i18n::tr("Move"), 0.0, Act::MovePanel).glow = None;
+    if !ctx.loose {
+        draw(&mut ui, w);
+        return ui.out;
+    }
+    if stretches(st, w).is_some() {
+        start::edges(&mut ui, smooth_core::i18n::tr("Size of the panel"), true, smooth_core::config::Edge::Bottom);
+    } else {
+        start::handle(&mut ui, 6.0);
+    }
+    let mut out = ui.out;
+    let (down, ctx) = (top(w), inside(st, ctx, w));
+    p.inner(smooth_core::rect(0.0, down, a.w, a.h - down), |p| {
+        let mut ui = Ui::new(p, st, ctx);
+        draw(&mut ui, w);
+        ui.out.shift(down);
+        let under = std::mem::replace(&mut out, ui.out);
+        out.spots.splice(0..0, under.spots);
+    });
+    let mut ui = Ui::new(p, st, ctx);
+    ui.icon_button(smooth_core::rect(a.w - 42.0, 8.0, 28.0, 28.0), crate::ui::g::CLOSE, smooth_core::i18n::tr("Close"), Act::Close);
+    out.spots.append(&mut ui.out.spots);
+    out
+}
+
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+    if ctx.loose {
+        let s = size(st, sh, Ctx { loose: false, ..inside(st, ctx, w) }, w);
+        return (s.0, s.1 + top(w));
+    }
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
@@ -213,13 +287,22 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Calendar => calendar::size(st, ctx),
         What::Clock => clock::size(),
+        What::Note => note::size(st, sh),
         What::Layouts => hints::layouts_size(st),
         What::Picker => hints::picker_size(st, sh),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) if t.starts_with(games::TIP) => games::tipped(st, t).map_or((1.0, 1.0), |(_, i)| games::tip_size(sh, &i)),
         What::Tip(t) if hints::keyed(t) => hints::keyed_size(sh, t),
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Tip(t) => {
+            let w = sh.measure(t, 12.5, 400, None).0.ceil();
+            let side = 2.0 * tip_pad();
+            // A long one goes on more lines, not wider than is easy to read.
+            if w > TIP_MOST {
+                return (TIP_MOST + side, sh.measure(t, 12.5, 400, Some(TIP_MOST)).1.ceil() + 14.0);
+            }
+            (w + side + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0)
+        }
         What::Settings(_) if st.cfg.general.settings_big => {
             let r = crate::layout::room(st, ctx);
             (r.w, r.h)
@@ -253,7 +336,32 @@ pub fn air(v: f32) -> f32 {
 /// between them, where a share of so little would round to nothing.
 pub fn room(v: f32) -> f32 {
     let k = f32::from_bits(AIR.load(std::sync::atomic::Ordering::Relaxed));
-    (v + if k < 1.0 { -4.0 } else if k > 1.0 { 4.0 } else { 0.0 }).max(4.0)
+    (v + if k < 1.0 {
+        -4.0
+    } else if k > 1.0 {
+        4.0
+    } else {
+        0.0
+    })
+    .max(4.0)
+}
+/// The room `v` between the side of a box and what is in it, wider where the box is rounder than drawn, so that the
+/// content stays clear of the bend: `radius` is that of the box as drawn, `h` its height.
+pub fn clear(v: f32, radius: f32, h: f32) -> f32 {
+    beyond(v, radius, smooth_compose::painter::corner(radius, 1e4, h))
+}
+/// The same for what lies in the corner of a surface itself.
+pub fn clear_of(w: &What, v: f32, h: f32) -> f32 {
+    beyond(v, drawn_radius(w, h), radius(w, h))
+}
+fn beyond(v: f32, drawn: f32, now: f32) -> f32 {
+    (v + 0.4 * (now - drawn).max(0.0)).round()
+}
+/// The longest line of a tip.
+const TIP_MOST: f32 = 340.0;
+/// The room beside the words of a tip.
+fn tip_pad() -> f32 {
+    clear(11.0, 11.0, 30.0)
 }
 /// Take the room and roundness from the settings; cheap, called before every layout.
 pub fn set_shape(cfg: &smooth_core::config::Config) {
@@ -277,10 +385,21 @@ pub fn radius(w: &What, h: f32) -> f32 {
 /// `radius`, with the interface `k` times as round as drawn.
 pub fn radius_at(k: f32, w: &What, h: f32) -> f32 {
     let drawn = drawn_radius(w, h);
-    (drawn * k).min(h / 2.0).min(PANEL_MOST.max(drawn))
+    (drawn * k).min(h / 2.0).min(roundest(w).max(drawn))
 }
 /// The roundest a large panel gets.
-pub const PANEL_MOST: f32 = 44.0;
+pub const PANEL_MOST: f32 = 36.0;
+/// The roundest each gets: the less room it leaves around its text, the less, or the corner would cut into it.
+fn roundest(w: &What) -> f32 {
+    match w {
+        What::Tip(t) if t.starts_with(games::TIP) => 22.0,
+        What::Tip(_) => 18.0,
+        What::Menu(_) => 28.0,
+        What::Note => 26.0,
+        What::Layouts | What::Picker => 32.0,
+        _ => PANEL_MOST,
+    }
+}
 fn drawn_radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(_) => (h / 2.0).min(24.0),
@@ -292,6 +411,7 @@ fn drawn_radius(w: &What, h: f32) -> f32 {
         What::Layouts => 20.0,
         What::Picker => 24.0,
         What::Clock => 30.0,
+        What::Note => 22.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
@@ -314,6 +434,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Menu(m) => menu::draw(ui, m),
         What::Calendar => calendar::draw(ui),
         What::Clock => clock::draw(ui),
+        What::Note => note::draw(ui),
         What::Layouts => hints::layouts(ui),
         What::Picker => hints::picker(ui),
         What::Tip(t) if t.starts_with(games::TIP) => {
@@ -325,10 +446,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
-                a.cut_left(9.0);
+                a.cut_left(tip_pad() - 2.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
-            ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            if a.h > 30.0 {
+                let a = a.inset(tip_pad(), 7.0);
+                ui.para(t, smooth_core::rect(a.x, a.y, a.w + 1.0, a.h + 2.0), 12.5, ui.c.text);
+                return;
+            }
+            ui.center(t, a.inset(tip_pad() - 2.0, 0.0), 12.5, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),

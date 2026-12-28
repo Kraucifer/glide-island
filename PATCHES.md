@@ -1,189 +1,80 @@
-# Glide Island: что изменено
+# Glide Island: what is changed
 
-Glide Island — любительская модификация [Smooth](https://github.com/fursonek/smooth), автор которого [fursonek](https://github.com/fursonek).
-Мод основан на версии 0.5.0, коммит оригинала `54532c4`. Все изменения сделаны в декабре 2026 года (Kraucifer).
-Какие именно файлы изменены, видно в истории git: первый коммит мода лежит поверх истории оригинала.
+[Русская версия, подробнее](docs/ru/PATCHES.md)
 
-Ниже перечислено всё, что мод добавляет или меняет. Остальное работает как в оригинале, и его описание есть в [README](README.md).
+Glide Island is an amateur modification of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek). It is based on version
+0.5.0, commit `54532c4` of the original. All changes were made in December 2026 by [Kraucifer](https://github.com/Kraucifer). Which files are changed is
+in the history of git: the first commit of the modification lies on top of the history of the original.
 
-## Язык
+What is not listed here works as in the original and is described in its [README](https://github.com/fursonek/smooth#readme).
 
-- Интерфейс полностью на русском языке: падежи, множественное число, даты, единицы, а также слова для быстрого добавления дел («завтра в 3»).
-- Добавлены ещё восемь языков: испанский, немецкий, французский, португальский (Бразилия), итальянский, турецкий, украинский и узбекский.
-  Английский и польский были в оригинале.
-- Вариант «Авто» берёт язык Windows. Язык выбирается в выпадающем списке.
-- Переводы сделаны с помощью ИИ, носители языков их не проверяли.
+## Name
 
-## Панель
+- The program is called Glide Island everywhere, and its file `glide-island.exe`. An existing data folder `%LOCALAPPDATA%\Smooth` is still used; otherwise
+  `%LOCALAPPDATA%\Glide Island` is made.
+- New versions are looked for in the repository of the modification.
+- *Settings → About* names both authors. *Settings → Privacy* lists every request to the network and opens the policy, in Russian or in English.
+- The names of crates, window classes and the `SMOOTH_*` variables are as before.
 
-- Острова и динамический остров одной высоты, 44 px. Все отступы кратны 4 px. Между «Пуском» и приложениями стоит разделитель.
-- Новые острова:
-  - погода;
-  - раскладка (РУ/EN, две или три буквы, флажки);
-  - «Ресурсы» (процессор, память, диск и сеть одним островом);
-  - заряд устройств;
-  - очистка;
-  - игры;
-  - калькулятор;
-  - «Ножницы»;
-  - последний скопированный текст;
-  - качество воздуха.
-- Каждому острову можно задать вид: «Иконка» или «С текстом».
-- Длина динамического острова: короткая, средняя или длинная.
-- Микрофон, сеть и звук открываются одной кнопкой. Дата и время тоже одной кнопкой, она открывает календарь.
-- Наведите на дату, и появится календарь с делами. Наведите на время, и появятся аналоговые часы. Кликом их можно закрепить.
-- Плеер в динамическом острове стал компактнее: обложка 32 px, иконка приложения меньше, волна видна только во время воспроизведения.
-- Острова можно перетащить к любому краю экрана. По бокам они стоят вертикально. Любой край можно спрятать.
-  Сочетания: Win+Alt+X спрятать или показать, Win+Alt+Z закрепить, Win+Alt+Shift+стрелка для одного края.
-  Острова у боковых краёв раздвигают окна, но можно включить режим «поверх окон».
-- Вид панели: отдельные острова, док как на Mac или полоса как в Windows. Панель можно дублировать на выбранные экраны.
-- Остров можно перетащить на другой экран, и он будет жить только там.
-- Каждый угол и каждый край любого экрана можно спрятать: он появится, когда до него дотронешься.
-- Иконки приложений прокручиваются колёсиком мыши, для этого есть 4 анимации.
-- При наведении на иконку срабатывает одна из 5 анимаций.
-- Развёрнутые окна помещаются над панелью и не уходят под неё.
-- Раскладка:
-  - индикатор РУС/ENG;
-  - Win+Space показывает всплывающую подсказку;
-  - если раскладок больше двух, Win+Space открывает выбор в центре экрана;
-  - Win+Space больше не открывает «Пуск» Windows.
-- Правая кнопка по панели открывает короткое меню: три группы островов с флажками.
-- Правая кнопка по значку из области уведомлений, закреплённому на панели, открывает меню Smooth:
-  «Меню программы», «Открепить от панели», «Снять задачу». С Shift открывается родное меню программы.
-- В меню приложения на панели есть пункт «Закрепить в «Пуске»».
-- Есть «Перейти на панель задач Windows» и значок возле часов Windows, который возвращает Smooth.
-- Нагрузка показывается с десятыми долями процента.
-- Иконки со встроенной квадратной рамкой очищаются от неё. Иконки, которые доходят до самых краёв, рисуются чуть меньше, чтобы выглядеть ровно.
+## Languages
 
-## «Пуск»
+- Russian, Ukrainian, Spanish, German, French, Portuguese, Italian, Turkish and Uzbek, next to English and Polish.
+- Seven more from Smooth 0.6.0 (Czech, Hungarian, Vietnamese, Japanese, Korean, two Chinese); texts of the modification are in English there.
+- The translations were made with AI and not checked by native speakers.
 
-- Показывает закреплённые программы из «Пуска» Windows и следит за их изменениями.
-  Windows не даёт программам закреплять что-то в своём «Пуске», поэтому в обратную сторону синхронизация умеет только откреплять.
-- Закрепы:
-  - перетаскивание;
-  - папки;
-  - «Переместить в начало»;
-  - вид плитками или списком;
-  - размер значков;
-  - сворачивание закрепов до нескольких строк.
-- «Все программы» выводятся плитками или списком, с буквенными заголовками и сеткой букв.
-  При наведении на программу показывается её путь.
-- Окно «Пуска» меняет размер за края. Положение на выбор: снизу, в центре экрана, у кнопки, слева или справа.
-- «Недавние» можно выключить, по умолчанию они выключены.
-- Правая кнопка по кнопке «Пуск» открывает меню, у пунктов есть вторые списки:
-  - настройки Smooth;
-  - командная строка и PowerShell от администратора;
-  - параметры Windows;
-  - панель управления;
-  - программы видеокарты (NVIDIA, AMD, Intel), если они установлены;
-  - выключение;
-  - настройки панели.
-- Исправлено: список приложений больше не ждёт `Export-StartLayout`, который зависает за экраном блокировки.
-  Из-за этого зависания закреплённые приложения появлялись на панели дважды.
+## Bar
 
-## Внешний вид
+- New islands: weather, air quality, keyboard layout, resources, battery of devices, cleaning, games, calculator, screenshot, last copied text.
+- Islands go to any edge and any screen, and can hide there. Separate islands, a dock or a full strip.
+- App icons scroll with the wheel; four ways of scrolling, five of answering the pointer.
+- An app cannot get lost: "Move to …" puts it under the "…" button at the end of the row.
+- Timer and alarm live on the island next to the music and can be pulled out into islands of their own.
+- Keyboard layout: an island, or beside the network and the clock; a hint on Win+Space.
+- An icon by the Windows clock switches between the Windows taskbar and Glide Island.
 
-- Жидкое стекло:
-  - пресеты;
-  - ползунки: преломление, глубина, угол света, блик, дисперсия, матовость;
-  - три своих слота, их можно переименовать.
-  Режим «честного» преломления берёт картинку экрана. В этом режиме Smooth не попадает на скриншоты и в трансляции.
-- Профили: до 4 сохранённых наборов настроек внешнего вида, панели, устройств и раскладки.
-- Форма:
-  - плотность: «Плотно», «Обычно», «Просторно»;
-  - пять ступеней закругления: 12, 16, 24, 32 px и капсула, превью нарисованы на фоновой картинке;
-  - ползунок радиуса от 4 до 44 px.
-- Тени: пресеты с превью.
-- Анимации: 4 вида появления панелей, 5 видов наведения, 4 вида прокрутки. Похожие друг на друга варианты убраны.
-  Выбранная анимация сразу проигрывается на настоящей панели.
-- Цвет окон, как у акцентной панели задач Windows: акцент, цвет Windows или свой цвет. Ползунок «Заливка» и переключатель «И острова».
+## Start
 
-## Панели
+- Shows what is pinned in the Start of Windows, with folders, tiles or a list, and "All apps" by letters. The window can be resized and placed.
+- The Start button has its own icon in several styles, and a menu with terminals as administrator, Windows settings and graphics software.
+- The list of apps no longer waits for `Export-StartLayout`, which could hang and doubled pinned apps.
 
-- Все панели открываются отдельным окном и не растягивают свой остров. Быстрые настройки тоже.
-- Домашняя панель:
-  - уведомления выведены в отдельную колонку;
-  - хранилище показывает три последних элемента и кнопку «Показать всё»;
-  - клик по картинке открывает её, рядом есть кнопки «Копировать» и «Изменить»;
-  - клик по скриншоту открывает «Ножницы».
-- «Ресурсы»:
-  - маленький диспетчер задач: самые тяжёлые процессы и вкладки «Процессор», «Память», «Диск»;
-  - галочка «Показать запущенные» делит список на «Запущенные» и «В фоне»;
-  - поиск по программам;
-  - до трёх программ можно закрепить сверху;
-  - «Снять задачу» в два клика. Программы из папки Windows и сам Smooth так снять нельзя;
-  - окно меняет размер за края.
-- Игры:
-  - установленные игры из Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net, Riot и Rockstar, всё читается из локальных файлов;
-  - вкладки по лаунчерам, сортировка (по размеру — с группами), обложки;
-  - Smooth сам считает время в играх не из Steam;
-  - полка закреплённых игр и отдельный остров закреплённых игр, из которого открываются все игры;
-  - подсказка с информацией об игре при наведении;
-  - сочетание Win+Alt+J.
-- Погода стала отдельным островом. Добавлено качество воздуха от IQAir: нужен свой ключ, его можно получить через окно подключения прямо из настроек.
-  Панели погоды и качества воздуха меняют размер. Карта станций IQAir открывается в приватном окне.
-- Заряд устройств:
-  - свой модуль чтения батарей: наушники Razer BlackShark V3, мыши на чипах Compx (например LAMZU), приёмник клавиатур AULA;
-  - Razer через логи Synapse, пока Synapse запущен;
-  - вид «батарейка» или «полукольцо»;
-  - уснувшие устройства показываются бледными с последним известным зарядом.
-- Лимиты Claude читаются из `~/.claude.json`. Так они видны тем, кто работает в расширении для VS Code.
+## Look
 
-## Настройки
+- Liquid glass with presets, sliders and slots, and a mode that refracts the real screen.
+- Profiles, three densities, five steps of rounding, shadows, colours of windows.
+- Panels open as windows of their own by default. The dynamic island of the original is a switch.
+- Any panel can be pulled off the bar, put anywhere on any screen and snapped to an edge.
+- Notifications on the island, in a window in the corner, or not at all.
 
-- Окно настроек перемещается, сворачивается и разворачивается. Двойной клик по заголовку разворачивает его. Окно запоминает своё место.
-  Клик мимо окна его не закрывает.
-- Слева дерево: под открытой страницей видны её разделы. Клик по разделу прокручивает к нему.
-- Новые страницы:
-  - «Пуск» (отдельно от «Поиска»);
-  - «Заряд устройств»;
-  - «Раскладка»;
-  - «Очистка»;
-  - «Свои сочетания»;
-  - «Указатель».
-- «Сбросить» спрашивает подтверждение. «Вернуть» отменяет сброс, а прошлые настройки сохраняются в `config.before-reset.toml`.
+## Panels
 
-## Новые функции
+- Resources: a small task manager with graphs, search, pinned programs, and ending a task in two clicks.
+- Games of nine launchers with covers, sizes and time played.
+- Weather with a large view, air quality by IQAir (with your own key), rain map, Yandex or Google maps in a private window.
+- Battery of devices: ASUS ROG and TUF, Corsair, Elgato Key Light Mini, HyperX, Logitech, Razer, SteelSeries, 2.4G receivers and gamepads, all others
+  through Bluetooth. The list is in *Settings → Devices battery* and in the [README](README.md#battery-of-wireless-devices).
+- Home panel with a column for notifications, clipboard with buttons on every row, wheels for the time of timers and alarms.
+- Limits of Claude are also read from `~/.claude.json`, and a limit that has run out shows at once.
 
-- Встряхните мышь, и вокруг указателя откроется лупа. Есть и второй вариант: указатель увеличивается, как на Mac.
-  Размер настраивается. Курсор всегда возвращается к обычному.
-- Свои сочетания клавиш: Win+Alt+буква для панелей и действий. Каждое можно переназначить, кликнув по нему и нажав новое.
-- Очистка:
-  - временные файлы старше недели;
-  - кэши;
-  - куки и корзина выключены по умолчанию, перед их очисткой программа спрашивает дважды;
-  - открытые браузеры пропускаются.
+## New tools
 
-## Для разработки
+- A screenshot tool with an editor: brush, marker, line, arrow, shapes, text, numbers, blur, layers, undo, text recognition on the computer, search by
+  picture.
+- Shaking the mouse opens a magnifier, or makes the pointer larger.
+- Cleaning of temporary files, caches and crash reports. Cookies and the recycle bin are off and ask twice.
+- Shortcuts of your own.
 
-Скрытые команды проверки:
-- `--render <образец> out.png ru`;
-- `--check-icon`;
-- `--check-glass`;
-- `--check-charge`;
-- `--check-pointer`;
-- `--check-clean` (только считает, ничего не удаляет);
-- `--check-tasks`.
+## Settings
 
-Переменные `SMOOTH_ROUND`, `SMOOTH_AIR`, `SMOOTH_SCROLL`, `SMOOTH_BIG` и другие меняют то, что рисует `--render`.
-Каждый новый текст интерфейса нужно добавить во все 10 языковых файлов в `crates/core/src`, иначе тесты не пройдут.
+- An ordinary window that moves, resizes and remembers its place, with a tree of sections and a search.
+- "Reset" asks first, can be undone, and keeps the earlier settings in `config.before-reset.toml`.
 
-## Важно
+## Only partly tested
 
-- В моде выключите «Проверять новые версии» (Настройки → О программе). Иначе обновление поставит официальную версию Smooth вместо мода.
-- Часть функций проверена только на одном компьютере. Не проверялись:
-  - ключ IQAir на живом аккаунте;
-  - лаунчеры, кроме Steam и GOG;
-  - устройства, кроме перечисленных.
+The modification has run on one computer. Not tried: launchers other than Steam and GOG, and the battery of all makes except the Razer BlackShark V3, a
+mouse with a Compx chip and an AULA keyboard. The rest is written from open projects.
 
-## Благодарности
+## Thanks and licence
 
-- **[fursonek](https://github.com/fursonek)**, автору [Smooth](https://github.com/fursonek/smooth). Вся основа программы сделана им:
-  стекло, анимации, работа с Windows, архитектура. Без этой работы мода бы не было. Спасибо!
-- BatteryHub (раньше Wireless Battery): протоколы заряда устройств изучены на её примере, но код написан заново.
-- [Open-Meteo](https://open-meteo.com) за данные о погоде (CC BY 4.0) и [IQAir](https://www.iqair.com) за данные о качестве воздуха.
-- Код мода и переводы написаны с помощью Claude Code (Anthropic).
-
-## Лицензия
-
-Как и оригинал, мод распространяется под [GNU GPL версии 3](LICENSE). Крейты `motion`, `shapes` и `compose` остаются под MIT или Apache 2.0.
+The list of thanks is in the [README](README.md#thanks). As the original, the modification is under the [GNU GPL version 3](LICENSE). The crates
+`motion`, `shapes` and `compose` stay under MIT or Apache 2.0.

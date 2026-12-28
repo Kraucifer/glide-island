@@ -26,6 +26,8 @@ fn pad() -> f32 {
 }
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
+/// One of several to choose from.
+const ONE: char = '\u{2}';
 /// Marks the small heading of a group.
 const CAPTION: char = '\u{1}';
 const CAPTION_H: f32 = 26.0;
@@ -66,7 +68,11 @@ fn graphics(st: &State) -> Vec<(&'static str, String)> {
 /// A language by its own name; the choice of Windows says which one that is.
 pub fn language(st: &State, l: smooth_core::config::Lang) -> String {
     let name = smooth_core::i18n::name(l.id(st.look.lang));
-    if l == Default::default() { format!("{}: {name}", tr("Like Windows")) } else { name.into() }
+    if l == Default::default() {
+        format!("{}: {name}", tr("Like Windows"))
+    } else {
+        name.into()
+    }
 }
 /// The islands of a part of the menu.
 fn islands(p: MenuPart) -> &'static [Island] {
@@ -74,7 +80,7 @@ fn islands(p: MenuPart) -> &'static [Island] {
     match p {
         MenuPart::Computer => &[System, Cpu, Memory, Disk, Network, Clean],
         MenuPart::Facts => &[Weather, Air, Charge, Ai, Github, ScreenTime],
-        MenuPart::Handy => &[Layout, Clip, Games, Shelf, Calculator, Snip, Wallpaper],
+        MenuPart::Handy => &[Layout, Clip, Games, Shelf, Calculator, Snip, Wallpaper, Timer, Alarm],
         _ => &[],
     }
 }
@@ -95,7 +101,8 @@ fn leads(st: &State, act: &Act) -> Option<String> {
     let Act::Open(What::Menu(Menu::Part(p))) = act else { return None };
     if let MenuPart::Screens(i) = p {
         let d = st.cfg.bar.home(*i).and_then(|h| st.displays.iter().find(|d| d.key == h));
-        return Some(d.map_or(tr("On all screens").into(), |d| screen_name(st, d)));
+        let main = st.displays.iter().find(|d| d.primary).filter(|_| !st.cfg.bar.all_screens);
+        return Some(d.or(main).map_or(tr("On all screens").into(), |d| screen_name(st, d)));
     }
     let all = islands(*p);
     let on = all.iter().filter(|i| st.cfg.bar.order.contains(i)).count();
@@ -104,13 +111,17 @@ fn leads(st: &State, act: &Act) -> Option<String> {
 /// A screen in a few words: the first ones of its name.
 fn screen_name(st: &State, d: &smooth_platform::power::Display) -> String {
     let n = st.displays.iter().position(|x| x == d).unwrap_or(0) + 1;
-    if d.name.is_empty() { format!("{} {n}", tr("Screen")) } else { d.name.chars().take(22).collect() }
+    if d.name.is_empty() {
+        format!("{} {n}", tr("Screen"))
+    } else {
+        d.name.chars().take(22).collect()
+    }
 }
 /// What any island can be told: which screens it is on, and to hide until its edge is touched.
 fn about(st: &State, monitor: isize, i: Island) -> Vec<Option<Item>> {
     use std::rc::Rc;
     let mut v = vec![];
-    if !i.fixed() && st.displays.iter().filter(|d| st.has_bar(d)).count() > 1 {
+    if st.can_move(i) {
         v.push(Some(Item { glyph: g::SCREEN, label: tr("Screen").into(), act: Act::Open(What::Menu(Menu::Part(MenuPart::Screens(i)))), bad: false, on: None }));
     }
     let (nook, away) = (st.cfg.bar.nook(i), st.tucked_on(monitor));
@@ -127,11 +138,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, on: None });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, on: None });
     match m {
-        Menu::App(id) if id == SETTINGS => vec![
-            i(g::WINDOW, if st.settings_shown { tr("Put away") } else { tr("Open") }, Act::App(id.clone())),
-            None,
-            i(g::CLOSE, tr("Close"), Act::CloseApp(id.clone())),
-        ],
+        Menu::App(id) if id == SETTINGS => {
+            vec![i(g::WINDOW, if st.settings_shown { tr("Put away") } else { tr("Open") }, Act::App(id.clone())), None, i(g::CLOSE, tr("Close"), Act::CloseApp(id.clone()))]
+        }
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, monitor).len();
@@ -152,10 +161,23 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
-            v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
-            v.push(if super::start::start_pinned(st, id) { i(g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.clone(), false)) } else { i(g::PIN, tr("Pin to Start"), Act::StartPin(id.clone(), true)) });
+            v.push(if t.map_or_else(|| st.pins().contains(id), |t| t.pinned) {
+                i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone()))
+            } else {
+                i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone()))
+            });
+            v.push(if super::start::start_pinned(st, id) {
+                i(g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.clone(), false))
+            } else {
+                i(g::PIN, tr("Pin to Start"), Act::StartPin(id.clone(), true))
+            });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
-            v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
+            // It goes behind the three dots of the bar; the way back is the first thing in its menu there.
+            if st.cfg.bar.hidden_apps.contains(id) {
+                v.insert(0, i(g::UP, tr("Show again"), Act::ShowApp(id.clone())));
+            } else {
+                v.push(i(g::HIDE, tr("Move to “…”"), Act::HideApp(id.clone())));
+            }
             if open {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
@@ -174,11 +196,19 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![
                 i(g::PLAY, tr("Start the game"), Act::App(x.id.clone())),
                 None,
-                i(if x.pinned { g::UNPIN } else { g::PIN }, if x.pinned { tr("Unpin from the games") } else { tr("Pin among the games") }, Act::Set(Rc::new(move |c| Library::flip(&mut c.library.pinned, &pin)))),
+                i(
+                    if x.pinned { g::UNPIN } else { g::PIN },
+                    if x.pinned { tr("Unpin from the games") } else { tr("Pin among the games") },
+                    Act::Set(Rc::new(move |c| Library::flip(&mut c.library.pinned, &pin))),
+                ),
             ];
             let known = st.app(&x.id).is_some() || x.steam.is_some();
             if known {
-                v.push(if super::start::start_pinned(st, &x.id) { i(g::UNPIN, tr("Unpin from Start"), Act::StartPin(x.id.clone(), false)) } else { i(g::PIN, tr("Pin to Start"), Act::StartPin(x.id.clone(), true)) });
+                v.push(if super::start::start_pinned(st, &x.id) {
+                    i(g::UNPIN, tr("Unpin from Start"), Act::StartPin(x.id.clone(), false))
+                } else {
+                    i(g::PIN, tr("Pin to Start"), Act::StartPin(x.id.clone(), true))
+                });
             }
             // The bar has no icon for a link of another launcher.
             if known || !x.id.contains("://") {
@@ -219,7 +249,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             use smooth_core::config::Lang;
             let line = |l: Lang| {
                 let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| c.general.language = l));
-                Some(Item { glyph: g::CHECK, label: language(st, l), act, bad: false, on: Some(st.cfg.general.language == l) })
+                Some(Item { glyph: ONE, label: language(st, l), act, bad: false, on: Some(st.cfg.general.language == l) })
             };
             let mut v: Vec<_> = Lang::ALL.iter().map(|l| line(*l)).collect();
             v.insert(1, None);
@@ -231,13 +261,18 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let l = &st.cfg.library;
             let caption = |t: &str| Some(Item { glyph: CAPTION, label: t.into(), act: Act::None, bad: false, on: None });
             let tick = |label: &str, on: bool, act: Act| Some(Item { glyph: g::CHECK, label: label.into(), act, bad: false, on: Some(on) });
+            let one = |label: &str, on: bool, act: Act| Some(Item { glyph: ONE, label: label.into(), act, bad: false, on: Some(on) });
             let mut v = vec![caption(tr("Sort by"))];
             for (s, t) in [(GameSort::Recent, tr("Played last")), (GameSort::Name, tr("Title")), (GameSort::Hours, tr("Hours played")), (GameSort::Size, tr("Size on disk"))] {
-                v.push(tick(t, l.sort == s, Act::Set(Rc::new(move |c: &mut Config| {
-                    if c.library.sort != s {
-                        (c.library.sort, c.library.back) = (s, false);
-                    }
-                }))));
+                v.push(one(
+                    t,
+                    l.sort == s,
+                    Act::Set(Rc::new(move |c: &mut Config| {
+                        if c.library.sort != s {
+                            (c.library.sort, c.library.back) = (s, false);
+                        }
+                    })),
+                ));
             }
             v.push(None);
             let (first, last) = match l.sort {
@@ -247,17 +282,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 GameSort::Size => (tr("Largest first"), tr("Smallest first")),
             };
             for (t, back) in [(first, false), (last, true)] {
-                v.push(tick(t, l.back == back, Act::Set(Rc::new(move |c: &mut Config| c.library.back = back))));
+                v.push(one(t, l.back == back, Act::Set(Rc::new(move |c: &mut Config| c.library.back = back))));
             }
             v.push(None);
             v.push(caption(tr("From launchers and your own")));
             for (s, t) in [(GameSplit::Together, tr("All together")), (GameSplit::Side, tr("Side by side")), (GameSplit::Stacked, tr("One above the other"))] {
-                v.push(tick(t, l.split == s, Act::Set(Rc::new(move |c: &mut Config| c.library.split = s))));
+                v.push(one(t, l.split == s, Act::Set(Rc::new(move |c: &mut Config| c.library.split = s))));
             }
             v.push(None);
             v.push(tick(tr("Pinned games apart"), l.shelf, Act::Set(Rc::new(|c: &mut Config| c.library.shelf ^= true))));
             v.push(tick(tr("Show hidden games"), st.games_hidden, Act::GamesHidden));
-            v.push(i(g::SETTINGS, tr("Launchers…"), Act::SettingsAt(Page::Bar, tr("Games"))));
+            v.push(i(g::SETTINGS, tr("Launchers…"), Act::Open(What::Settings(Page::Games))));
             v
         }
         Menu::StartApp(id) => {
@@ -295,7 +330,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Glide Island"), Act::Open(What::Update)), None];
             }
             // The islands, in groups; each opens a list of its own to tick them off in.
             v.push(Some(Item { glyph: CAPTION, label: tr("Islands").into(), act: Act::None, bad: false, on: None }));
@@ -322,16 +357,14 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 MenuPart::Computer | MenuPart::Facts | MenuPart::Handy => {}
                 MenuPart::Graphics => v.extend(graphics(st).into_iter().map(|(name, id)| i(g::SCREEN, name, Act::Launch(id)))),
                 MenuPart::Tools => {
-                    v.extend([
-                        i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-                        i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-                    ]);
+                    v.extend([i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())), i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer)]);
                 }
                 MenuPart::Panel => {
                     use smooth_core::config::Stand;
                     let b = &st.cfg.bar;
                     let pinned = b.pinned();
-                    let stand = |label: &str, s: Stand| tick(label, b.stand == s, Act::Set(Rc::new(move |c| c.bar.stand = s)));
+                    let one = |label: &str, on: bool, act: Act| Some(Item { glyph: ONE, label: label.into(), act, bad: false, on: Some(on) });
+                    let stand = |label: &str, s: Stand| one(label, b.stand == s, Act::Set(Rc::new(move |c| c.bar.stand = s)));
                     v.extend([
                         Some(Item { glyph: CAPTION, label: tr("How the bar stands").into(), act: Act::None, bad: false, on: None }),
                         stand(tr("Separate islands"), Stand::Islands),
@@ -348,10 +381,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 }
                 MenuPart::Screens(n) => {
                     let (n, home) = (*n, st.cfg.bar.home(*n));
-                    v.push(tick(tr("On all screens"), home.is_none(), Act::Set(Rc::new(move |c| c.bar.house(n, None)))));
-                    for d in st.displays.iter().filter(|d| st.has_bar(d)) {
-                        let key = d.key.clone();
-                        v.push(tick(&screen_name(st, d), home == Some(d.key.as_str()), Act::Set(Rc::new(move |c| c.bar.house(n, Some(&key))))));
+                    let one = |label: &str, on: bool, act: Act| Some(Item { glyph: ONE, label: label.into(), act, bad: false, on: Some(on) });
+                    let doubled = st.cfg.bar.all_screens;
+                    if doubled {
+                        v.push(one(tr("On all screens"), home.is_none(), Act::Set(Rc::new(move |c| c.bar.house(n, None)))));
+                    }
+                    let known = home.is_some_and(|h| st.displays.iter().any(|d| d.key == h));
+                    for d in &st.displays {
+                        let on = if known { home == Some(d.key.as_str()) } else { !doubled && d.primary };
+                        v.push(one(&screen_name(st, d), on, Act::Set(Rc::new(st.send_to(n, &d.key)))));
                     }
                 }
                 MenuPart::Power => v.extend(items(st, monitor, &Menu::Power)),
@@ -362,9 +400,57 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             use std::rc::Rc;
             let n = *n;
             let mut v = vec![Some(Item { glyph: CAPTION, label: super::settings::island_name(n).into(), act: Act::None, bad: false, on: None })];
-            v.extend(about(st, monitor, n));
+            let apart = st.cfg.bar.order.contains(&n);
+            if Island::COUNTS.contains(&n) {
+                if n == Island::Alarm {
+                    if st.alarm.is_some() {
+                        v.push(i(g::CLOSE, tr("Turn off the alarm"), Act::AlarmStop));
+                    }
+                } else if let Some(t) = &st.timer {
+                    v.push(if t.paused.is_some() { i(g::PLAY, tr("Resume"), Act::TimerPause) } else { i(g::PAUSE, tr("Pause"), Act::TimerPause) });
+                    v.push(i(g::STOP, tr("End"), Act::TimerStop));
+                }
+                if st.counting(n) {
+                    v.push(None);
+                }
+                v.push(Some(Item {
+                    glyph: g::CHECK,
+                    label: tr("Show the icon").into(),
+                    act: Act::Set(Rc::new(|c: &mut Config| c.bar.count_icon ^= true)),
+                    bad: false,
+                    on: Some(st.cfg.bar.count_icon),
+                }));
+                v.push(if apart {
+                    i(g::PIN, tr("Back into the pill"), Act::Set(Rc::new(move |c: &mut Config| c.bar.order.retain(|i| *i != n))))
+                } else {
+                    i(g::POPOUT, tr("Keep it apart"), Act::Set(Rc::new(move |c: &mut Config| c.bar.pull_out(n))))
+                });
+            }
+            if n == Island::Status {
+                // Straight to what its icons stand for; the sound to the panel of old, which has all of it.
+                v.push(if st.net.wifi.is_some() { i(g::WIFI[4], tr("Wi-Fi"), Act::Open(What::Quick(Quick::Wifi))) } else { i(g::ETHERNET, tr("Network"), Act::Url("ms-settings:network".into())) });
+                if st.net.bluetooth.is_some() {
+                    v.push(i(g::BLUETOOTH, "Bluetooth", Act::Open(What::Quick(Quick::Bluetooth))));
+                }
+                v.push(i(g::VOLUME[3], tr("Sound"), Act::Url("mmsys.cpl".into())));
+                v.push(None);
+                if !st.cfg.bar.order.contains(&Island::Layout) && st.layout.as_ref().is_some_and(|l| l.count > 1) {
+                    v.push(i(g::LANGUAGE, tr("Language as its own island"), Act::Set(Rc::new(|c: &mut Config| c.bar.layout_apart(true)))));
+                }
+            }
+            if n == Island::Games {
+                v.push(i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(super::bar::GAMES.into())));
+                v.push(None);
+            }
+            if apart || n.fixed() {
+                v.extend(about(st, monitor, n));
+            }
+            // It never leaves the bar: without an island of its own it stands beside the clock, and the menu says so.
+            if n == Island::Layout {
+                v.push(i(g::PIN, tr("Keep beside the network and clock"), Act::Set(Rc::new(|c: &mut Config| c.bar.layout_apart(false)))));
+            }
             // The icons of the tray come and go with what is pinned there.
-            if !n.fixed() && n != Island::Tray {
+            if !n.fixed() && !matches!(n, Island::Tray | Island::Layout) && !Island::COUNTS.contains(&n) {
                 v.push(bad(g::CLOSE, tr("Remove from the bar"), Act::Set(Rc::new(move |c: &mut Config| c.bar.order.retain(|i| *i != n)))));
             }
             v.extend([None, i(g::TILES, tr("Islands"), Act::Open(What::Menu(Menu::Bar)))]);
@@ -378,7 +464,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                     c.word(Island::Clip, text);
                     c.bar.clip_name = name;
                 }));
-                Some(Item { glyph: g::CHECK, label: label.into(), act, bad: false, on: Some(on) })
+                Some(Item { glyph: ONE, label: label.into(), act, bad: false, on: Some(on) })
             };
             let mut v = vec![
                 Some(Item { glyph: CAPTION, label: tr("Show on the island").into(), act: Act::None, bad: false, on: None }),
@@ -415,7 +501,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let into = |glyph, p| i(glyph, part_name(p), Act::Open(What::Menu(Menu::Part(p))));
             let mut v = vec![
                 Some(Item { glyph: CAPTION, label: tr("Settings").into(), act: Act::None, bad: false, on: None }),
-                i(g::SETTINGS, tr("Smooth settings"), Act::Open(What::Settings(Page::General))),
+                i(g::SETTINGS, tr("Glide Island settings"), Act::Open(What::Settings(Page::General))),
                 i(g::TILES, tr("Windows settings"), Act::Url("ms-settings:".into())),
                 i(g::SLIDERS, tr("Control Panel"), Act::Url("control.exe".into())),
                 None,
@@ -444,12 +530,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
-        Menu::StartFolder(key) => vec![
-            i(g::FOLDER, tr("Open"), Act::StartFolder(Some(key.clone()))),
-            i(g::RENAME, tr("Rename"), Act::RenameFolder(key.clone())),
-            None,
-            i(g::APPS, tr("Ungroup"), Act::Ungroup(key.clone())),
-        ],
+        Menu::StartFolder(key) => {
+            vec![i(g::FOLDER, tr("Open"), Act::StartFolder(Some(key.clone()))), i(g::RENAME, tr("Rename"), Act::RenameFolder(key.clone())), None, i(g::APPS, tr("Ungroup"), Act::Ungroup(key.clone()))]
+        }
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
             let mut rows = vec![];
@@ -505,7 +588,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
         sh.measure(&i.label, 13.0, if bold { 600 } else { 400 }, None).0 + more - if i.glyph == QUESTION { 28.0 } else { 0.0 }
     });
     let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 52.0 + 2.0 * pad(), v.iter().map(height).sum::<f32>() + 2.0 * pad())
+    (w.ceil() + 28.0 + 2.0 * side() + 2.0 * pad(), v.iter().map(height).sum::<f32>() + 2.0 * pad())
 }
 
 /// The question before all settings are reset.
@@ -523,6 +606,10 @@ fn ask(ui: &mut Ui) {
     ui.button(row, None, tr("Reset"), Kind::Primary, Act::Reset);
 }
 
+/// The room beside what a line says.
+fn side() -> f32 {
+    super::clear(12.0, 11.0, 36.0)
+}
 pub fn draw(ui: &mut Ui, m: &Menu) {
     if *m == Menu::Reset {
         return ask(ui);
@@ -536,20 +623,29 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             continue;
         };
         if i.glyph == QUESTION {
-            ui.text(&i.label, r.inset(12.0, 0.0), 13.0, 600, c.text);
+            ui.text(&i.label, r.inset(side(), 0.0), 13.0, 600, c.text);
             continue;
         }
         if i.glyph == CAPTION {
-            ui.text(&i.label, rect(r.x + 12.0, r.y + 8.0, r.w - 24.0, r.h - 8.0), 11.5, 600, c.faint);
+            ui.text(&i.label, rect(r.x + side(), r.y + 8.0, r.w - 2.0 * side(), r.h - 8.0), 11.5, 600, c.faint);
             continue;
         }
         let (leads, back) = (leads(ui.st, &i.act), returns(m, &i.act));
+        // One of several: the chosen one is a filled row. A box to tick is only for what is on or off by itself.
+        let one = i.glyph == ONE;
+        if one && i.on == Some(true) {
+            ui.p.fill(r.inset(0.0, 1.0), 11.0, c.accent.alpha(0.24));
+        }
         let s = ui.spot(r, &i.label, 11.0, i.act);
         if let Some(on) = i.on {
-            s.role = Role::Toggle(on);
+            s.role = if one { Role::Radio(on) } else { Role::Toggle(on) };
         }
-        let mut q = r.inset(12.0, 0.0);
+        let mut q = r.inset(side(), 0.0);
         let col = if i.bad { c.bad } else { c.text };
+        if one {
+            ui.text(&i.label, q, 13.0, if i.on == Some(true) { 600 } else { 400 }, col);
+            continue;
+        }
         let place = q.cut_left(16.0);
         match i.on {
             // A box to tick, filled with the accent once ticked.

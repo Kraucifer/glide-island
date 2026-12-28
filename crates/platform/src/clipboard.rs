@@ -101,6 +101,21 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     }
 }
 
+/// The name under which the screenshot tool says that a picture is its own.
+const SHOT: PCWSTR = w!("SmoothScreenshot");
+/// Put a screenshot there, a PNG file, marked as one.
+pub fn write_shot(owner: isize, png: Vec<u8>) -> bool {
+    if !write(owner, &Clip::Png(png)) {
+        return false;
+    }
+    // Still ours: nothing is taken away from what was just put there.
+    Open::new(owner).is_some_and(|_open| put(unsafe { RegisterClipboardFormatW(SHOT) }, &[1]))
+}
+/// Is what is there now a screenshot from our own tool?
+pub fn holds_shot() -> bool {
+    unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(SHOT)) }.is_ok()
+}
+
 /// The text that is there now, for something the person has just asked to have picked up. It is
 /// told apart from whether the clipboard could be opened at all, and so is not for keeping:
 /// a private window marks everything copied from it as not to be remembered.
@@ -243,6 +258,17 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "writes to the clipboard: only in a window station of its own"]
+    fn a_screenshot_says_that_it_is_one() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let p = Pixels { w: 3, h: 1, bgra: [[1, 2, 3, 255]; 3].concat() };
+        let png = crate::image::png(&p).unwrap();
+        assert!(write(0, &Clip::Png(png.clone())) && !holds_shot());
+        assert!(write_shot(0, png.clone()) && holds_shot());
+        assert!(read(0) == Some(Clip::Png(png)));
+        assert!(write(0, &Clip::Text("a".into())) && !holds_shot());
+    }
     #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.

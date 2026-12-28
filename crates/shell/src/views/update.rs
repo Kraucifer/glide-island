@@ -1,5 +1,4 @@
 //! A new version: what is new in it, and the button that brings it.
-use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -56,12 +55,12 @@ pub fn draw(ui: &mut Ui) {
     let mut head = a.cut_top(HEAD);
     ui.icon_button(rect(head.right() - 26.0, head.y - 4.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
     head.cut_right(34.0);
-    mark(ui, head.cut_left(40.0).center(38.0, 38.0));
+    st.logo.draw(ui.p, head.cut_left(40.0).center(44.0, 44.0));
     head.cut_left(12.0);
     let own = Version::own();
     let newer = u.newer().is_some();
     let shown = u.release.as_ref().map_or(own, |r| r.version);
-    ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
+    ui.text(&format!("{} {shown}", crate::logo::NAME), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
         (_, true) => tr("You have {}").replace("{}", &own.to_string()),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),

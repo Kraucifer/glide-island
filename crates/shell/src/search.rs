@@ -111,6 +111,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
         }
     }
+    if words.len() > 1 && [tr("Alarm").to_lowercase().as_str(), "alarm", "будильник"].contains(&words[0].to_lowercase().as_str()) {
+        if let Some(m) = quickadd::clock(&words[1..].join(" ")) {
+            v.push(hit(&format!("{} {}", tr("Alarm"), st.clock(m)), "", IconRef::Glyph(g::BELL), tr("Command"), Act::Alarm(m), 990));
+        }
+    }
+    if words.len() > 1 && [tr("Maps").to_lowercase().as_str(), "maps", "map", "карта", "карты"].contains(&words[0].to_lowercase().as_str()) {
+        let find = words[1..].join(" ");
+        v.push(hit(&format!("{}: {find}", tr("Maps")), st.cfg.search.maps.name(), IconRef::Glyph(g::GLOBE), tr("Command"), Act::Maps(find), 950));
+    }
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
@@ -121,7 +130,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 14] = [
+        ("Maps", g::GLOBE, Act::Maps(String::new())),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -130,7 +140,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
-        ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
+        ("Screenshot", g::PICTURE, Act::Snip),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
@@ -195,6 +205,7 @@ mod tests {
         assert_eq!(first("2+2*3"), "8");
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("yt lofi beats"), "YouTube: lofi beats");
+        assert_eq!(first("maps karlin"), "Maps: karlin");
         assert_eq!(first("rust-lang.org"), "rust-lang.org");
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");

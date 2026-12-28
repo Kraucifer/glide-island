@@ -59,7 +59,7 @@ What is not listed here works as in the original and is described in its [README
 ## New tools
 
 - A screenshot tool with an editor: brush, marker, line, arrow, shapes, text, numbers, blur, layers, undo, text recognition on the computer, search by
-  picture.
+  picture. In its window, text can be chosen right in the picture with the mouse.
 - Shaking the mouse opens a magnifier, or makes the pointer larger.
 - Cleaning of temporary files, caches and crash reports. Cookies and the recycle bin are off and ask twice.
 - Shortcuts of your own.

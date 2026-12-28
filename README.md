@@ -52,7 +52,7 @@ A magnifier opens around the pointer. Or only the pointer grows, as on a Mac.
 <img src="docs/media/snip-en.webp" width="100%" alt="A part of the screen is chosen, and marks are drawn on it in the editor">
 
 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>: brush, marker, line, arrow, shapes, text, numbers, a brush that blurs, layers and undo. Text is recognised on
-your computer. A part of the picture can be searched for in Google or Yandex.
+your computer: point at it in the picture, drag over it and copy. A part of the picture can be searched for in Google or Yandex.
 
 ### Cleaning
 

@@ -90,6 +90,8 @@ enum Grab {
     Slide(Do),
     Press(Do),
     Words(usize),
+    /// Over the words of the picture itself: from which one, from where, and whether it has gone anywhere yet.
+    Pick(usize, Point, bool),
 }
 struct Typing {
     at: Point,
@@ -113,6 +115,8 @@ enum Job {
     Seek(Engine),
     /// Read this part of the picture.
     Read(Rect),
+    /// Read all of it without a word, so that its text can be chosen with the mouse.
+    Scan,
     CopyText(String),
     Paste,
     /// This part of the screen goes to the editor.
@@ -154,6 +158,9 @@ struct Snip {
     /// The colour in the open panel, as hue, saturation and value: grey and black have no hue of their own to keep.
     pick: (f32, f32, f32),
     reading: Option<Reading>,
+    /// The words of the whole picture, once they are read, and the first and the last that are chosen.
+    words: Option<Vec<Word>>,
+    picked: Option<(usize, usize)>,
     note: Option<String>,
     /// It is only said in passing: the tools stay where they are and can be used.
     passing: bool,
@@ -194,6 +201,8 @@ impl Snip {
             layers_from: 0,
             pick: (0.0, 1.0, 1.0),
             reading: None,
+            words: None,
+            picked: None,
             note: None,
             passing: false,
             grab: Grab::None,
@@ -331,6 +340,12 @@ impl Snip {
                 let d = *d;
                 self.slide(d);
             }
+            Grab::Pick(first, from, moved) => {
+                *moved |= (p.0 - from.0).hypot(p.1 - from.1) * k > MEANT;
+                if let (true, Some(i)) = (*moved, self.words.as_ref().and_then(|w| reading::nearest(w, p.0, p.1))) {
+                    self.picked = Some(((*first).min(i), (*first).max(i)));
+                }
+            }
             Grab::Words(first) => {
                 let first = *first;
                 if let Some(Reading::Done(w, a, b)) = &mut self.reading {
@@ -378,6 +393,7 @@ impl Snip {
         if self.pop.take().is_some() || self.on_panel(at) {
             return;
         }
+        self.picked = None;
         if self.typing.is_some() {
             return self.write();
         }
@@ -404,6 +420,9 @@ impl Snip {
                     return self.rewrite(i);
                 }
                 self.grab = Grab::Mark(i, p);
+            } else if let Some(i) = self.word_at(p) {
+                self.picked = twice.then_some((i, i));
+                self.grab = Grab::Pick(i, p, false);
             } else if inside && twice {
                 self.jobs.push(Job::Copy);
             } else if inside && !self.page().file {
@@ -499,6 +518,19 @@ impl Snip {
         let dot = look::dot(f, g);
         (self.tool == Tool::Move || (p.0 - dot.0).hypot(p.1 - dot.1) <= reach).then_some(g)
     }
+    /// The word of the picture at a point, or the one beside a gap in its line.
+    fn word_at(&self, p: Point) -> Option<usize> {
+        let (words, frame) = (self.words.as_ref()?, self.frame?);
+        let i = reading::nearest(words, p.0, p.1)?;
+        let r = words[i].at;
+        (frame.contains(p.0, p.1) && frame.contains(r.cx(), r.cy()) && r.inset(-0.4 * r.h, -0.25 * r.h).contains(p.0, p.1)).then_some(i)
+    }
+    /// The words that are chosen in the picture itself, as text.
+    fn picked_text(&self) -> Option<String> {
+        let ((a, b), words, frame) = (self.picked?, self.words.as_ref()?, self.frame?);
+        let some: Vec<Word> = words.get(a..=b)?.iter().filter(|w| frame.contains(w.at.cx(), w.at.cy())).cloned().collect();
+        (!some.is_empty()).then(|| reading::text(&some))
+    }
     fn cursor(&self) -> Cursor {
         let p = self.point();
         match (&self.grab, self.frame) {
@@ -506,7 +538,7 @@ impl Snip {
             (Grab::Shift(..) | Grab::Mark(..), _) => return Cursor::Move,
             (Grab::Slide(_) | Grab::Press(_), _) => return Cursor::Hand,
             (Grab::Draw(_) | Grab::Frame(..), _) | (_, None) => return Cursor::Cross,
-            (Grab::Words(_), _) => return Cursor::Text,
+            (Grab::Words(_) | Grab::Pick(..), _) => return Cursor::Text,
             _ => {}
         }
         let inside = self.frame.is_some_and(|f| f.contains(p.0, p.1));
@@ -533,7 +565,11 @@ impl Snip {
         } else if self.tool != Tool::Move {
             Cursor::Cross
         } else if self.page().file && self.sketch.at(p, 3.0 / self.page().k).is_none() {
-            Cursor::Arrow
+            if self.word_at(p).is_some() {
+                Cursor::Text
+            } else {
+                Cursor::Arrow
+            }
         } else {
             Cursor::Move
         }
@@ -547,6 +583,9 @@ impl Snip {
             // The list of layers stays open while they are being put in order.
             let order = d.layer().is_some() || matches!(d, Do::Undo | Do::Redo | Do::Delete);
             self.pop = self.pop.filter(|p| *p == Pop::Layers && order);
+        }
+        if matches!(d, Do::Tool(_) | Do::Layer(_) | Do::Read) {
+            self.picked = None;
         }
         match d {
             Do::Tool(t) => {
@@ -587,6 +626,12 @@ impl Snip {
             Do::Read => {
                 (self.chosen, self.tool) = (None, Tool::Move);
                 self.reading = match (self.reading.take(), self.frame) {
+                    // It has been read already.
+                    (None, Some(f)) if self.words.is_some() => {
+                        let words: Vec<Word> = self.words.iter().flatten().filter(|w| f.contains(w.at.cx(), w.at.cy())).cloned().collect();
+                        let last = words.len().saturating_sub(1);
+                        Some(Reading::Done(words, 0, last))
+                    }
                     (None, Some(f)) => {
                         self.jobs.push(Job::Read(f));
                         Some(Reading::Wait)
@@ -627,6 +672,9 @@ impl Snip {
     }
     /// The picture, or, where text was read, the words that are chosen.
     fn copy(&mut self) {
+        if let Some(t) = self.picked_text() {
+            return self.jobs.push(Job::CopyText(t));
+        }
         match &self.reading {
             Some(Reading::Done(w, a, b)) if !w.is_empty() => self.jobs.push(Job::CopyText(reading::text(&w[*a..=*b]))),
             Some(Reading::Wait) => {}
@@ -680,7 +728,7 @@ impl Snip {
         if self.pop.take().is_some() {
         } else if self.typing.is_some() {
             self.write();
-        } else if self.reading.take().is_some() || self.chosen.take().is_some() {
+        } else if self.reading.take().is_some() || self.picked.take().is_some() || self.chosen.take().is_some() {
         } else if self.page().file && !self.sketch.marks.is_empty() {
             // The window has its own way to be closed; a key pressed once too often shall not take the work along.
         } else {
@@ -727,6 +775,8 @@ impl Snip {
             VK_A if ctrl => {
                 if let Some(Reading::Done(w, a, b)) = &mut self.reading {
                     (*a, *b) = (0, w.len().saturating_sub(1));
+                } else if let Some(w) = self.words.as_ref().filter(|w| self.tool == Tool::Move && !w.is_empty()) {
+                    (self.chosen, self.picked) = (None, Some((0, w.len() - 1)));
                 }
             }
             VK_DELETE | VK_BACK => self.act(Do::Delete),
@@ -1062,6 +1112,45 @@ mod tests {
         assert!(s.jobs.is_empty() && s.reading.is_none());
         s.key(VK_ESCAPE.0, false, false);
         assert_eq!(s.jobs, [Job::Close]);
+    }
+    #[test]
+    fn choosing_text_in_the_picture_itself() {
+        let mut s = snip(true);
+        let word = |t: &str, x: f32, line: usize| Word { text: t.into(), at: rect(x, 200.0 + 40.0 * line as f32, 50.0, 20.0), line };
+        // The page shows the picture at a half, moved by 100 and 50.
+        let on = |x: f32, y: f32| (100.0 + x / 2.0, 50.0 + y / 2.0);
+        s.moved(0, on(225.0, 210.0), false);
+        assert_eq!(s.cursor(), Cursor::Arrow, "nothing has been read yet");
+        s.words = Some(vec![word("one", 200.0, 0), word("two", 260.0, 0), word("three", 200.0, 1)]);
+        assert_eq!(s.cursor(), Cursor::Text);
+        // A click alone chooses nothing; a drag does, over the end of a line too.
+        drag(&mut s, on(225.0, 210.0), on(225.0, 210.0));
+        assert_eq!(s.picked, None);
+        drag(&mut s, on(285.0, 210.0), on(225.0, 250.0));
+        s.key(VK_C.0, true, false);
+        assert_eq!(s.jobs, [Job::CopyText("two\nthree".into())]);
+        s.jobs.clear();
+        press(&mut s, Do::Copy);
+        assert_eq!(s.jobs, [Job::CopyText("two\nthree".into())]);
+        s.jobs.clear();
+        // Beside the text the choice ends, and what is copied is the picture again.
+        drag(&mut s, on(600.0, 400.0), on(600.0, 400.0));
+        s.key(VK_C.0, true, false);
+        assert_eq!((s.picked, s.jobs.as_slice()), (None, [Job::Copy].as_slice()));
+        s.jobs.clear();
+        // Twice on a word is that word; Escape lets go of it and leaves the window alone.
+        s.pressed(0, on(285.0, 210.0), false, true);
+        s.released();
+        assert_eq!(s.picked_text().as_deref(), Some("two"));
+        s.key(VK_ESCAPE.0, false, false);
+        assert!(s.picked.is_none() && s.jobs.is_empty());
+        // With a tool in hand the text is a picture like any other.
+        press(&mut s, Do::Tool(Tool::Box));
+        drag(&mut s, on(200.0, 200.0), on(400.0, 300.0));
+        assert!(s.picked.is_none() && s.sketch.marks.len() == 1);
+        // The button has no need to read it again.
+        press(&mut s, Do::Read);
+        assert!(s.jobs.is_empty() && matches!(&s.reading, Some(Reading::Done(w, 0, 2)) if w.len() == 3));
     }
     #[test]
     fn a_blurred_part_cannot_be_read_back() {

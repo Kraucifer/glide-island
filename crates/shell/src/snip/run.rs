@@ -29,6 +29,8 @@ const EDITOR: PCWSTR = w!("SmoothSnipEditor");
 const LEAST: (f32, f32) = (690.0, 420.0);
 /// The reading is done.
 const READ: u32 = WM_APP + 1;
+/// The words of the whole picture are there.
+const SCANNED: u32 = WM_APP + 3;
 /// Yandex has the picture, or does not want it.
 const SENT: u32 = WM_APP + 2;
 /// The colour of the interface, from the program that starts this one: it may come from the wallpaper.
@@ -187,7 +189,9 @@ fn editor(gfx: &Rc<Gfx>, pal: Palette, kit: Kit, pic: Pixels, m: &Monitor) -> Re
         let mut page = Page::editor(bitmap(pic), pal.solid, m.scale);
         page.fit(cw.max(1), ch.max(1), m.scale);
         let canvas = Canvas::new(gfx, id(h), cw.max(1), ch.max(1))?;
-        Ok((Snip::new(gfx.shared.clone(), pal, vec![page], kit), Window { h, canvas }))
+        let mut s = Snip::new(gfx.shared.clone(), pal, vec![page], kit);
+        s.jobs.push(Job::Scan);
+        Ok((s, Window { h, canvas }))
     }
 }
 fn inside(h: HWND) -> (u32, u32) {
@@ -272,7 +276,7 @@ pub fn run(picture: Option<&str>) -> Result<()> {
             let m = &monitors[on];
             s.moved(on, ((x - m.x) as f32 / m.scale, (y - m.y) as f32 / m.scale), false);
         }
-        let d = Desk { gfx, windows, s, monitors, one, kept: kit, read: None, sent: None, high: 0, until: None, linger: None };
+        let d = Desk { gfx, windows, s, monitors, one, kept: kit, read: None, scan: None, sent: None, high: 0, until: None, linger: None };
         d.show()?;
         DESK.set(Some(d));
         let done = stay();
@@ -323,6 +327,7 @@ struct Desk {
     /// The settings of the tools as they are in the file.
     kept: Kit,
     read: Option<Receiver<Vec<Word>>>,
+    scan: Option<Receiver<Vec<Word>>>,
     /// The address of what was found.
     sent: Option<Receiver<Option<String>>>,
     /// The first half of a character that comes in two.
@@ -487,6 +492,7 @@ impl Desk {
                     s.read(words);
                 }
             }
+            SCANNED => s.words = self.scan.take().and_then(|r| r.recv().ok()),
             SENT => {
                 s.note = None;
                 match self.sent.take().and_then(|r| r.recv().ok()).flatten() {
@@ -578,16 +584,10 @@ impl Desk {
                     self.s.type_text(&t);
                 }
             }
-            Job::Read(r) => {
-                let part = crop(&self.s.page().pic, r);
-                let (tx, rx) = channel();
-                self.read = Some(rx);
-                util::thread("read", move || {
-                    let mut words = ocr::read(&part).unwrap_or_default();
-                    words.iter_mut().for_each(|w| w.at = w.at.offset(r.x, r.y));
-                    let _ = tx.send(words);
-                    let _ = unsafe { PostMessageW(Some(hwnd(owner)), READ, WPARAM(0), LPARAM(0)) };
-                });
+            Job::Read(r) => self.read = Some(read(owner, crop(&self.s.page().pic, r), r, READ)),
+            Job::Scan => {
+                let room = self.s.page().room();
+                self.scan = Some(read(owner, crop(&self.s.page().pic, room), room, SCANNED));
             }
         }
         false
@@ -610,6 +610,17 @@ impl Desk {
 }
 
 /// Into the folder where Windows keeps its own, under a name that is free.
+/// Reads a part of the picture on a thread of its own, and tells the window with `done`.
+fn read(owner: isize, part: Pixels, r: Rect, done: u32) -> Receiver<Vec<Word>> {
+    let (tx, rx) = channel();
+    util::thread("read", move || {
+        let mut words = ocr::read(&part).unwrap_or_default();
+        words.iter_mut().for_each(|w| w.at = w.at.offset(r.x, r.y));
+        let _ = tx.send(words);
+        let _ = unsafe { PostMessageW(Some(hwnd(owner)), done, WPARAM(0), LPARAM(0)) };
+    });
+    rx
+}
 fn save(p: &Pixels) -> Option<PathBuf> {
     let dir = util::screenshots()?;
     let name = format!("{} {}", tr("Screenshot"), smooth_core::date::stamp(util::local_now()));
@@ -768,7 +779,7 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                     s.act(d);
                 }
             }
-            if how.contains("read") {
+            if how.contains("read") || how.contains("pick") {
                 s.act(Do::Read);
                 let r = whole(s.frame.unwrap_or_default(), s.page().room());
                 let part = crop(&s.page().pic, r);
@@ -776,6 +787,20 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                 util::thread("read", move || drop(tx.send(ocr::read(&part))));
                 let mut words = rx.recv().map_err(|_| Error::from(E_FAIL))??;
                 words.iter_mut().for_each(|w| w.at = w.at.offset(r.x, r.y));
+                if how.contains("pick") {
+                    // Text chosen with the mouse, without the button.
+                    s.act(Do::Tool(Tool::Move));
+                    let r = |i: usize| s.page().to_page(words[i].at).center_point();
+                    let (a, b, over) = (r(words.len() / 3), r(words.len() / 2), r(1));
+                    s.words = Some(words);
+                    if how.contains("over") {
+                        s.moved(0, over, false);
+                    } else {
+                        drag(&mut s, a, b);
+                    }
+                    println!("{:?} {:?}", s.cursor(), s.picked_text());
+                    return image::save_png(Path::new(out), &Pixels { w: m.w as u32, h: m.h as u32, bgra: gfx.offscreen(m.w as u32, m.h as u32, scale, |p| s.paint(p, 0))? });
+                }
                 s.read(words);
                 if let Some(Reading::Done(w, _, b)) = &mut s.reading {
                     *b = w.len() / 2;

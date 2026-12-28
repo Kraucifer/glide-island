@@ -102,6 +102,15 @@ impl Snip {
     pub fn on_panel(&self, at: Point) -> bool {
         self.board().panels.iter().any(|p| p.0.contains(at.0, at.1))
     }
+    /// What stands in the place of the tool's looks while it is about text, and whether it is a button.
+    fn says(&self) -> Option<(&'static str, bool)> {
+        match &self.reading {
+            Some(Reading::Wait) => Some((tr("Reading the text…"), false)),
+            Some(Reading::Done(w, ..)) if w.is_empty() => Some((tr("No text found here"), false)),
+            Some(Reading::Done(..)) => Some((tr("Copy the text"), true)),
+            None => self.picked.map(|_| (tr("Copy the text"), true)),
+        }
+    }
     pub fn board(&self) -> Board {
         let mut b = Board::default();
         let Some(frame) = self.frame else { return b };
@@ -165,12 +174,7 @@ impl Snip {
         // How the tool draws, or how the reading goes.
         let next_y = |h: f32| if down { bar.bottom() + GAP } else { bar.y - GAP - h };
         let mut last = bar;
-        if let Some(r) = &self.reading {
-            let (says, done) = match r {
-                Reading::Wait => (tr("Reading the text…"), false),
-                Reading::Done(w, ..) if w.is_empty() => (tr("No text found here"), false),
-                Reading::Done(..) => (tr("Copy the text"), true),
-            };
+        if let Some((says, done)) = self.says() {
             let w = self.fonts.measure(says, 13.0, 600, None).0.ceil() + 32.0;
             let r = rect(across(w + 12.0, bar.cx()), next_y(LOOKS), w + 12.0, LOOKS);
             b.panels.push((r, 14.0));
@@ -317,19 +321,24 @@ impl Snip {
         let c = self.pal.accent;
         p.stroke(f.inset(-1.5, -1.5), 0.0, 1.5, c);
         if let Some(Reading::Done(words, a, b)) = &self.reading {
-            for (i, w) in words.iter().enumerate() {
+            for i in 0..words.len() {
                 let on = i >= *a && i <= *b;
-                // As high as its line, whatever letters it has.
-                let line = words.iter().filter(|n| n.line == w.line).map(|n| n.at);
-                let (top, bottom) = line.fold((w.at.y, w.at.bottom()), |a, n| (a.0.min(n.y), a.1.max(n.bottom())));
-                let mut r = page.to_page(rect(w.at.x, top, w.at.w, bottom - top));
-                // Up to the next word, so that a line that is chosen is one stripe.
-                if let Some(next) = words.get(i + 1).filter(|n| on && i < *b && n.line == w.line && n.at.x > w.at.x) {
-                    r.w = (page.to_page(next.at).x - r.x).max(r.w);
-                }
+                let r = stripe(page, words, i, on && i < *b);
                 p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), if on { 0.0 } else { 3.0 }, c.alpha(if on { 0.42 } else { 0.14 }));
             }
             return;
+        }
+        // Text in the picture answers the pointer: its line lights up, and what is chosen is a stripe.
+        if let (Some(words), Some(f)) = (&self.words, self.frame) {
+            let (a, b) = self.picked.unwrap_or((1, 0));
+            let line = self.word_at(self.point()).filter(|_| matches!(self.grab, Grab::None) && self.cursor() == Cursor::Text && self.tool == Tool::Move).map(|i| words[i].line);
+            for (i, w) in words.iter().enumerate().filter(|(_, w)| f.contains(w.at.cx(), w.at.cy())) {
+                let on = i >= a && i <= b;
+                if on || line == Some(w.line) {
+                    let r = stripe(page, words, i, if on { i < b } else { i + 1 != a });
+                    p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), 0.0, c.alpha(if on { 0.42 } else { 0.14 }));
+                }
+            }
         }
         let choosing = self.frame.is_none() || matches!(self.grab, Grab::Pull(_) | Grab::Frame(..));
         if choosing {
@@ -458,16 +467,11 @@ impl Snip {
         for x in &b.places {
             self.paint_place(p, x, look);
         }
-        if let (Some(r), Some(reading)) = (b.says, &self.reading) {
-            let t = style(13.0, 600, Align::Center, c.dim);
-            match reading {
-                Reading::Wait => p.text(tr("Reading the text…"), r, t),
-                Reading::Done(w, ..) if w.is_empty() => p.text(tr("No text found here"), r, t),
-                Reading::Done(..) => {
-                    p.fill(r, 10.0, c.accent);
-                    p.text(tr("Copy the text"), r, TextStyle { color: c.on_accent, ..t });
-                }
+        if let (Some(r), Some((says, button))) = (b.says, self.says()) {
+            if button {
+                p.fill(r, 10.0, c.accent);
             }
+            p.text(says, r, style(13.0, 600, Align::Center, if button { c.on_accent } else { c.dim }));
         }
         if let (Some(Pop::Color), Some((r, _)), Some((_, s))) = (self.pop, b.panels.last(), look) {
             for (i, l) in ["R", "G", "B"].into_iter().enumerate() {
@@ -653,6 +657,18 @@ impl Snip {
     }
 }
 
+/// Where a word is on the page, as high as its line whatever letters it has. `on`: up to the next word of the line, so
+/// that what is chosen is one stripe.
+fn stripe(page: &Page, words: &[Word], i: usize, on: bool) -> Rect {
+    let w = &words[i];
+    let line = words.iter().filter(|n| n.line == w.line).map(|n| n.at);
+    let (top, bottom) = line.fold((w.at.y, w.at.bottom()), |a, n| (a.0.min(n.y), a.1.max(n.bottom())));
+    let mut r = page.to_page(rect(w.at.x, top, w.at.w, bottom - top));
+    if let Some(next) = words.get(i + 1).filter(|n| on && n.line == w.line && n.at.x > w.at.x) {
+        r.w = (page.to_page(next.at).x - r.x).max(r.w);
+    }
+    r
+}
 fn style(size: f32, weight: u16, align: Align, color: Color) -> TextStyle {
     TextStyle { size, weight, align, color, wrap: false }
 }

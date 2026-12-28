@@ -345,7 +345,7 @@ pub fn draw(ui: &mut Ui) {
         match gl {
             Some(gl) => ui.icon_button(b, gl, l, act).tip = Some(l.into()),
             None => {
-                st.logo.draw(ui.p, b.center(22.0, 22.0));
+                crate::logo::draw(st, ui.p, b.center(22.0, 22.0));
                 let label = l.to_string();
                 let spot = ui.spot(b, &label, 18.0, act);
                 spot.tip = Some(label);

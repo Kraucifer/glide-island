@@ -24,7 +24,6 @@ async function set(name) {
     const j = await (await fetch(`layers/${name}/layers.json`)).json();
     await Promise.all(Object.entries(j).filter(([k]) => k !== 'palette').map(async ([, v]) => {
         v.pic = await load(`layers/${name}/${v.file}`);
-        v.sprites = v.sprites.filter(s => !s.key.startsWith('logo:'));
         for (const s of v.sprites) s.pic = await load(`layers/${name}/${s.file}`);
     }));
     sets[name] = j;
@@ -353,11 +352,6 @@ async function ready() {
     if (Q.has('page')) return;
     await Promise.all(['violet', 'coral', 'mint', 'light'].map(set));
     pics.snip = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(i => load(`layers/snip${i}.png`)));
-    // The round sign of another program in the row of Start gives way to our own.
-    for (const l in sets) {
-        const v = sets[l].start, c = new OffscreenCanvas(v.pic.width, v.pic.height), x = c.getContext('2d'), k = v.pic.width / v.at[2]; x.drawImage(v.pic, 0, 0);
-        x.clearRect(462 * k, 504 * k, 36 * k, 36 * k); const own = sets[l]['bar/apps'].sprites.find(s => s.key.startsWith('start:')); x.drawImage(own.pic, 471 * k, 513 * k, 18 * k, 18 * k); v.pic = c;
-    }
 }
 const shot = async (t, type = 'image/jpeg', q = .93) => { draw(t); return cv.toDataURL(type, q).split(',')[1]; };
 /** The page as the desktop the screenshot is taken of. */

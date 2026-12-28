@@ -672,7 +672,6 @@ pub struct State {
     /// What is pinned in the Start menu of Windows, and those pins as Windows keeps them.
     pub start_menu_pins: Vec<String>,
     pub start_shortcuts: Vec<smooth_core::tasks::Shortcut>,
-    pub logo: crate::logo::Logo,
     /// The glass Start button, drawn ahead of time.
     pub start_glass: crate::mark::Glass,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -871,7 +870,6 @@ impl State {
             shortcuts: vec![],
             start_menu_pins: vec![],
             start_shortcuts: vec![],
-            logo: Default::default(),
             start_glass: Default::default(),
             icons: Default::default(),
             wanted: Default::default(),

@@ -174,7 +174,7 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
-    /// One piece of the app icon, animated independently.
+    /// One piece of the sign of the program, animated independently.
     Logo(crate::logo::Part),
     /// Our own settings among the apps.
     Gear,
@@ -484,7 +484,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         match Color::parse(&n.body) {
             _ if !n.aumid.is_empty() || n.face.is_some() => self.sender(n, r.center(size, size)),
             Some(picked) => self.p.fill(own, 9.0, picked),
-            None if n.app == smooth_core::APP => self.st.logo.draw(self.p, own),
+            None if n.app == smooth_core::APP => crate::logo::draw(self.st, self.p, own),
             None => self.p.icon(g::BELL, r, 20.0, self.c.dim),
         }
     }
@@ -528,7 +528,7 @@ pub fn draw_sprite(p: &Painter, st: &State, d: &Drawn, r: Rect) {
             p.icon(g::SETTINGS, q, q.h * 0.62, Color::WHITE);
         }
         Drawn::Mark => crate::mark::draw(st, st.cfg.bar.start_icon, p, r),
-        Drawn::Logo(part) => st.logo.draw_part(*part, p, r),
+        Drawn::Logo(part) => crate::logo::draw_part(st, *part, p, r),
     }
 }
 

@@ -141,7 +141,7 @@ target\release\glide-island.exe --try
 
 | | |
 |---|---|
-| Программа | `glide-island.exe`, один файл, 7,2 МБ |
+| Программа | `glide-island.exe`, один файл, 7,1 МБ |
 | Настройки и данные | `%LOCALAPPDATA%\Glide Island` или `Smooth`, если такая папка уже есть |
 
 | В папке данных | |

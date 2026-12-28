@@ -140,7 +140,7 @@ any way. No system file is touched and no administrator rights are needed.
 
 | | |
 |---|---|
-| The program | `glide-island.exe`, one file, 7.2 MB |
+| The program | `glide-island.exe`, one file, 7.1 MB |
 | Settings and data | `%LOCALAPPDATA%\Glide Island`, or `Smooth` if that folder is already there |
 
 | In the data folder | |

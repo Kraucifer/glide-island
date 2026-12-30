@@ -133,7 +133,7 @@ function bar(c, look, t, o = {}) {
     const [now, at] = list[i], was = i ? list[i - 1][0] : now, q = i ? spring(t - at, .5, .16) : 1;
     const size = n => n === 'none' ? [44, 44] : s[PILLS[n]].at.slice(2);
     const pw = mix(size(was)[0], size(now)[0], q), ph = mix(size(was)[1], size(now)[1], q);
-    const left = o.charge ? ['charge-color/charge', 'bar/status'] : ['bar/memory', 'bar/status'], gap = 12, apps = s['bar/apps'];
+    const left = o.charge ? ['charge-color/charge', 'bar/status', 'bar/clock'] : ['bar/memory', 'bar/status', 'bar/clock'], gap = 12, apps = s['bar/apps'];
     const widths = left.map(k => s[k].at[2]), all = widths.reduce((a, b) => a + b + gap, 0) + pw + gap + apps.at[2];
     let x = (W - all) / 2; const spots = {};
     const isle = (k, w, n) => {
@@ -146,7 +146,7 @@ function bar(c, look, t, o = {}) {
         const e = spring(t - (o.from ?? -9), .7, .14), y = BAR + 44 - ph + (1 - e) * 90, r = [x, y, pw, ph];
         if (!o.nopill) {
             glass(c, look, r, 22 + Math.max(0, ph - 44) / 2, clamp(e * 2)); round(c, r, 32); c.save(); c.clip();
-            const draw = (n, a) => { const v = s[PILLS[n]]; layer(c, v, x + (pw - v.at[2]) / 2, y + (ph - v.at[3]) / 2, a * clamp(e * 2)); if (n === 'music') waves(c, look, v, x + (pw - v.at[2]) / 2, y + (ph - v.at[3]) / 2, t, a); };
+            const draw = (n, a) => { const v = s[PILLS[n]]; layer(c, v, x + (pw - v.at[2]) / 2, y + (ph - v.at[3]) / 2, a * clamp(e * 2)); if (n === 'music' || n === 'code') waves(c, look, v, x + (pw - v.at[2]) / 2, y + (ph - v.at[3]) / 2, t, a); };
             if (now !== was) draw(was, 1 - clamp(q * 2.5)); draw(now, now === was ? 1 : clamp((q - .35) * 2)); c.restore();
         }
         spots.pill = r; x += pw + gap;
@@ -163,7 +163,7 @@ function bar(c, look, t, o = {}) {
 function waves(c, look, v, x, y, t, a) {
     if (!v.wave) return;
     // The program rolls a long title along by itself, so it is not in the layer.
-    c.save(); c.globalAlpha *= a; c.beginPath(); c.rect(x + 40, y, 98, 44); c.clip(); c.font = '600 12.5px "Segoe UI Variable Text","Segoe UI"'; c.textAlign = 'left'; c.fillStyle = rgba(sets[look].palette.text); c.fillText('Northern Lights', x + 51, y + 19); c.restore();
+    c.save(); c.globalAlpha *= a; c.beginPath(); c.rect(x + 40, y, 88, 44); c.clip(); c.font = '600 12.5px "Segoe UI Variable Text","Segoe UI"'; c.textAlign = 'left'; c.fillStyle = rgba(sets[look].palette.text); c.fillText('Northern Lights', x + 51, y + 19); c.restore();
     const [wx, wy, w, h] = v.wave.at; c.save(); c.globalAlpha *= a; c.fillStyle = rgba(v.wave.colour);
     for (let i = 0; i < 5; i++) { const k = .25 + .75 * Math.abs(Math.sin(t * (5 + i * 1.3) + i * 1.7) * Math.sin(t * 2.3 + i)); round(c, [x + wx + i * w / 5, y + wy + h / 2 * (1 - k), 2.8, h * k], 2); c.fill(); } c.restore();
 }
@@ -339,6 +339,58 @@ const SCENES = [
         const out = smooth((t - 4.6) / .4); if (out > 0) { g.fillStyle = `rgba(0,0,0,${out})`; g.fillRect(0, 0, OW, OH); }
     }],
 ];
+// ---- Scenes of the short film -------------------------------------------------------------------
+/** The six dots by which islands put together are moved. */
+function dots(c, x, on, a) {
+    c.save(); c.globalAlpha *= a; c.fillStyle = rgba(sets.violet.palette[on ? 'accent' : 'dim']);
+    for (let k = 0; k < 6; k++) { c.beginPath(); c.arc(x + (k % 2) * 4.5 - 2.25, BAR + 22 + (k >> 1) * 4.5 - 4.5, on ? 1.8 : 1.3, 0, 7); c.fill(); } c.restore();
+}
+const EXTRA = {
+    groups: t => {
+        const s = sets.violet, w = k => s[k].at[2], net = w('bar/status'), clock = w('bar/clock'), cpu = w('bar/cpu'), pill = w('bar/pill'), apps = w('bar/apps');
+        const all = net + clock + 6, x0 = (W - (all + cpu + pill + apps + 36)) / 2, mid = BAR + 22;
+        // One is dropped onto the other; then both are taken by the dots, over their neighbours, and let go.
+        const TAKE = 1.1, DROP = 2.1, HOLD = 3.0, LET = 5.0, one = spring(t - DROP, .45, .1), after = spring(t - LET, .5, .08);
+        const go = smooth((t - TAKE) / .75), far = smooth((t - HOLD - .1) / 1.5);
+        const gx = mix(x0 + 554 * far, x0 + cpu + pill + 24, after), gy = BAR - 26 * far * (1 - after);
+        world(t, [[0, ...WIDE], [.9, 800, 740, 1.28], [5.3, 800, 740, 1.28], [6.2, ...WIDE]], 'violet', c => {
+            const isle = (k, x, y = BAR) => { glass(c, 'violet', [x, y, w(k), 44], 22); layer(c, s[k], x, y); };
+            isle('bar/cpu', mix(x0 + all + 12, x0, after)); isle('bar/pill', mix(x0 + all + cpu + 24, x0 + cpu + 12, after)); waves(c, 'violet', s['bar/pill'], mix(x0 + all + cpu + 24, x0 + cpu + 12, after), BAR, t, 1); isle('bar/apps', x0 + all + cpu + pill + 36);
+            const centre = gx + all / 2, line = t > HOLD && t < LET ? (centre > x0 + all + cpu + 24 + pill / 2 ? x0 + all + cpu + pill + 30 : centre > x0 + all + 12 + cpu / 2 ? x0 + all + cpu + 18 : 0) : 0;
+            glass(c, 'violet', [gx, gy, mix(net, all, one), 44], 22);
+            layer(c, s['bar/status'], gx + 6 * one, gy);
+            const cx = mix(x0 + net + 12, x0 + net / 2 - clock / 2 + 20, go), cy = BAR - 18 * Math.sin(go * Math.PI / 2);
+            if (one < .02) {
+                if (go > .75) { c.lineWidth = 2; c.strokeStyle = rgba(s.palette.accent); round(c, [x0 - 1, BAR - 1, net + 2, 46], 23); c.stroke(); }
+                isle('bar/clock', cx, cy);
+            } else {
+                layer(c, s['bar/clock'], gx + 6 + net, gy, clamp(one * 1.5)); c.fillStyle = rgba(s.palette.text, .18 * clamp(one)); c.fillRect(gx + 6 + net, gy + 14, 1, 16);
+                c.save(); c.translate(0, gy - BAR); dots(c, gx + 9.5, t > HOLD && t < LET, clamp((t - HOLD + .45) * 5) * (1 - clamp((t - LET - .5) * 4))); c.restore();
+            }
+            if (line) { c.fillStyle = rgba(s.palette.accent); round(c, [line - 1.5, BAR + 4, 3, 36], 1.5); c.fill(); }
+            const hold = [x0 + 11, mid + 5];
+            if (t < DROP + .1) pointer(c, t, [[.3, 760, 640], [TAKE, x0 + net + 12 + clock / 2, mid, 1], [TAKE + .75, x0 + net / 2 + 20, mid - 18], [DROP, x0 + net / 2 + 20, mid - 18, 1], [DROP + .4, x0 + net / 2, mid - 30]]);
+            else if (t < HOLD + .1) pointer(c, t, [[DROP - .3, x0 + net / 2 + 20, mid - 18], [HOLD, ...hold, 1], [HOLD + .4, ...hold]]);
+            else if (t < LET) { c.save(); cursor(c, gx + 11, gy + 27, 1, .6); c.restore(); }
+            else pointer(c, t, [[LET - .4, x0 + 563, mid - 26], [LET, x0 + 563, mid - 26, 1], [LET + 1.1, x0 + 700, mid - 150]]);
+        });
+        words(t, .15, 2.3, say('Islands go together', 'Острова соединяются'), say('Drop one onto another', 'Перетащите один на другой'));
+        words(t, 2.75, 5.9, say('Move the whole group by its dots', 'Вся группа едет за точки'), say('A line shows its place, the others wait', 'Черта показывает место, соседи ждут'));
+    },
+    notes: t => {
+        world(t, [[0, ...WIDE], [1.4, ...WIDE], [4.4, 800, 500, 1.18]], 'violet', c => {
+            bar(c, 'violet', t); const [x, y] = seat('planner-reminders');
+            panel(c, 'violet', 'planner-reminders', x - 200, y - 40, t, .15, 9); panel(c, 'violet', 'planner-note', x + 230, y + 10, t, .7, 9);
+        });
+        words(t, .15, 4.2, say('Notes and reminders', 'Заметки и напоминания'), say('A reminder can even shut the computer down', 'Напоминание может даже выключить компьютер'));
+    },
+};
+/** Which part of a scene the short film shows, and how much faster. */
+const SHORT = [['intro', 0, 4.2, 1.15], ['island', 0, 9.4, 1.4], ['groups', 0, 6.3, 1], ['looks', 0, 7.6, 1.35], ['notes', 0, 4.4, 1], ['snip', 0, 8.4, 1.4], ['end', 0, 5, 1]];
+if (Q.has('short')) {
+    const full = Object.fromEntries(SCENES.map(s => [s[0], s[2]]));
+    SCENES.splice(0, SCENES.length, ...SHORT.map(([k, a, b, fast]) => [k, (b - a) / fast, t => (EXTRA[k] ?? full[k])(a + t * fast)]));
+}
 // The button on the page of cleaning.
 const CLEAN = [834, 142];
 const walls = {};

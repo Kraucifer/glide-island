@@ -53,4 +53,6 @@ node film/tour/make.mjs still film/out/a.jpg en 12.5,40     # single frames
 sh film/tour/cut.sh en                                      # the pictures of the README
 ```
 
+The short film, half a minute, is the same with `SHORT=1` before `node`.
+
 `en` can be `ru`. The scenes and their times are in `tour/tour.js`. All names, messages and devices in it are made up.

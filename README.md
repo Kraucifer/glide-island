@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/media/glide-island.webp" width="100%" alt="Glide Island: the bar, its island, the panels in four colours, the task manager, the magnifier, screenshots and cleaning"></p>
-<h1 align="center">Glide Island</h1>
+<h1 align="center"><img src="crates/shell/res/logo.svg" width="36" height="36" align="absmiddle" alt=""> Glide Island</h1>
 <p align="center">A living bar for Windows 11: glass islands, one that changes with what is going on, and the everyday tools behind them.</p>
-<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/media/tour-en.mp4">The whole tour, 73 seconds</a></p>
+<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/FEATURES.md">Everything it does, with pictures</a> · <a href="docs/media/short-en.mp4">A short film</a> · <a href="docs/media/tour-en.mp4">The whole tour</a></p>
 
 > [!NOTE]
 > **Glide Island is an unofficial modification of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek).**
@@ -71,6 +71,8 @@ A forecast with wind, pressure and sun, air quality, a rain map, and the charge 
 - **Games** from Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net, Riot and Rockstar, with covers, size and time played.
 - **Clipboard** with pictures, search and pins. Text that looks like a key can be shown as dots.
 - **Alt+Tab** with live windows and a filter.
+- **Notes and reminders** in a window of their own.
+- **Shut down, restart or open a program** when a timer, an alarm or a reminder comes to its end.
 - **Calendar** with to-dos and `.ics` calendars, a clock, a calculator, a colour picker.
 - **Keyboard layouts**: an island, a hint on <kbd>Win</kbd>+<kbd>Space</kbd>, search among the languages.
 - **AI limits** of Claude and Codex, GitHub activity, screen time.
@@ -117,7 +119,8 @@ Most of these can be handed back to Windows in the settings. *Settings → Short
 
 ## Getting it
 
-Needs Windows 11 on x64. There is no signed download yet, so build it: get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then
+Needs Windows 11 on x64. A test build is under [Releases](https://github.com/Kraucifer/glide-island/releases): one file, `glide-island.exe`. It is not signed, so Windows may warn
+about it. To build it yourself, get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then
 
 ```
 cargo build --release
@@ -140,7 +143,7 @@ any way. No system file is touched and no administrator rights are needed.
 
 | | |
 |---|---|
-| The program | `glide-island.exe`, one file, 7.1 MB |
+| The program | `glide-island.exe`, one file, about 10 MB |
 | Settings and data | `%LOCALAPPDATA%\Glide Island`, or `Smooth` if that folder is already there |
 
 | In the data folder | |
@@ -150,6 +153,7 @@ any way. No system file is touched and no administrator rights are needed.
 | `todos.json`, `events.json`, `calendars` | to-dos, your events, copies of calendars |
 | `stash.json`, `stash` | what you copied: texts and pictures |
 | `screen.json`, `games.json` | screen time, time in games |
+| `notes.json` | notes |
 | `timer.json`, `alarm.json`, `snip.json` | timer, alarm, the tools of the screenshot editor |
 | `batteries.txt`, `claude.json` | the last known charge, limits of Claude |
 | `crash.txt` | written only after a crash |
@@ -163,8 +167,8 @@ any way. No system file is touched and no administrator rights are needed.
 | `docs` | design notes, videos, the Russian texts |
 | `film` | the videos, drawn by code |
 
-**Languages.** English, Russian, Ukrainian, Polish, Spanish, German, French, Portuguese, Italian, Turkish and Uzbek. Czech, Hungarian, Vietnamese, Japanese,
-Korean and Chinese cover the parts that come from Smooth. The translations were made with AI and not checked by native speakers.
+**Languages.** English, Russian, Ukrainian, Polish, Spanish, German, French, Portuguese, Italian, Turkish, Uzbek, Czech, Hungarian,
+Vietnamese, Japanese, Korean, simplified and traditional Chinese. The translations were made with AI and not checked by native speakers.
 
 ## Privacy
 

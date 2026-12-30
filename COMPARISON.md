@@ -33,6 +33,8 @@ The price is that it is larger and younger: its file is 7.1 MB instead of 4.2 MB
 | Games | Steam games in search | Nine launchers, covers, sizes, time played |
 | Air quality and maps | No | IQAir, a rain map, Yandex Maps and Google Maps |
 | Alarm | No | Yes, with an island of its own |
+| Something at a set time | No | A timer, an alarm or a reminder can shut down or restart the computer, or open a program. A minute is left to cancel |
+| Notes and reminders | To-dos in the calendar | A window with notes and with reminders at a time |
 | Calculator and colour picker on the bar | Sums in search, the picker in quick settings | The same, and islands of their own |
 
 ## What is different
@@ -47,26 +49,22 @@ The price is that it is larger and younger: its file is 7.1 MB instead of 4.2 MB
 | Profiles of the look | No | Up to four |
 | Start | Pinned programs and search | Also folders, tiles or a list, size and place of the window, a menu with a terminal as administrator |
 | Keyboard layout | The language of the keyboard in the status row | An island of its own or beside the clock, a hint on Win+Space |
-| Notifications | In the pill | On the island, in a window of their own, or off |
+| Notifications | In the pill | Above the island, on it, in the corner, or off |
 | Shortcuts | On, or handed back to Windows | Any action on any keys |
 | Web search | Google, DuckDuckGo, Bing, Brave | The same and Yandex |
-| Languages | 16, all complete | 18: 11 complete, 7 more in part, where the texts of new functions are in English |
+| Languages | 16, all complete | 18, all complete |
 
 ## What Glide Island does not have yet
 
 New in Smooth 0.6.0 and not brought over:
 
-- the "Show desktop" button;
 - Win and Alt+Tab over full-screen games, Ctrl+Esc for Start;
 - limits of Claude from the Claude app: here Claude Code is needed;
 - pictures of minimized windows in Alt+Tab;
-- Chinese, Japanese and Korean typing right inside the field;
-- login codes are not written to the disk: here they can stay in the history of what was copied;
-- joining WPA3 networks;
 - a ready download with a checksum and a proof of its build: Glide Island still has to be built by yourself;
 - some of the fixes of 0.6.0.
 
-Brought over from 0.6.0: seven languages, Win+N, clearing the clipboard list, looking for Wi-Fi networks again, opening the player from its cover, live wallpapers while a
+Brought over from 0.6.0: seven languages, typing Chinese, Japanese and Korean right inside the field, WPA3 networks, "Show desktop", login codes that are not written to the disk, Win+N, clearing the clipboard list, looking for Wi-Fi networks again, opening the player from its cover, live wallpapers while a
 panel is open, the sound of notifications.
 
 ## In numbers

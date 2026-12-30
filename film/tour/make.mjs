@@ -2,6 +2,7 @@
 //   desk out.png          the page the screenshot is taken of
 //   still out.jpg en 12.5 one frame
 //   film out.mp4 en       the whole of it, or the seconds from…to
+// With SHORT=1 it is the short film: half a minute of the same scenes and two of its own.
 // The page is drawn by Edge without the graphics card, several at a time, and ffmpeg puts the frames together.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -31,7 +32,7 @@ let id = 0; const wait = new Map();
 ws.onmessage = m => { const d = JSON.parse(m.data), w = wait.get(d.id); if (w) { wait.delete(d.id); d.error ? w[1](new Error(d.error.message)) : w[0](d.result); } };
 const send = (method, params = {}, sessionId) => new Promise((ok, no) => { wait.set(++id, [ok, no]); ws.send(JSON.stringify({ id, method, params, sessionId })); });
 async function open(query) {
-    const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${server.address().port}/tour.html?${query}`, newWindow: true });
+    const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${server.address().port}/tour.html?${query}${process.env.SHORT ? '&short' : ''}`, newWindow: true });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const run = async expression => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
     for (let n = 0; !await run('typeof shot === "function"').catch(() => false); n++) {

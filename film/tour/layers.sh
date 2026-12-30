@@ -10,7 +10,7 @@ export SMOOTH_ROUND=capsule SMOOTH_AIR=airy
 layers() { name=$1; shift; "$app" --render layers "$(cygpath -w "$to/$name")" scale=3 $word "$@"; }
 pills="bar pill-music pill-toast pill-timer:590"
 layers violet accent=#8b7bff $pills charge-color home start quick calendar clips "search:t" "search:ti" "search:tim" "search:time" "search:timer" \
-    "search:timer " "search:timer 1" "search:timer 10" widget-system widget-system-find weather-big widget-charge-color settings-clean settings-look switcher:1 &
+    "search:timer " "search:timer 1" "search:timer 10" widget-system widget-system-find weather-big widget-charge-color settings-clean settings-look switcher:1 planner-note planner-reminders &
 layers coral accent=#ff7d5c $pills start quick calendar &
 layers mint accent=#2fd0b0 $pills start quick calendar &
 layers light light accent=#7a5af0 $pills start quick calendar &

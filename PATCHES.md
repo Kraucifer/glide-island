@@ -94,6 +94,8 @@ What is not listed here works as in the original and is described in its [README
 - The last row of Alt+Tab is centred (taken from Smooth).
 - Login codes are not written to the disk; a switch under *Settings → Privacy*.
 - Networks with WPA3.
+- Notifications are read only when something new was written, without making Windows write its list anew (taken from Smooth 0.7.1). A file of the
+  program that has not changed is not written again.
 - Limits of Claude are also read from `~/.claude.json`, and a limit that has run out shows at once.
 
 ## New tools

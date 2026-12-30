@@ -3,6 +3,7 @@ use crate::Post;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::Threading::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -30,6 +31,11 @@ fn children(path: &str) -> Vec<String> {
         let _ = RegCloseKey(k);
         out
     }
+}
+/// When Windows started, as a file time.
+pub fn boot() -> u64 {
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    ((now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64).saturating_sub(unsafe { GetTickCount64() } * 10_000)
 }
 fn using(what: &str) -> Vec<String> {
     let base = format!("{STORE}\\{what}");

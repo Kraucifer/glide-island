@@ -44,7 +44,11 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     write_atomic(path, serde_json::to_string_pretty(value)?.as_bytes())
 }
 
+/// What is there already is not written again: that would only wear the disk.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|b| b == bytes) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -433,6 +437,19 @@ impl ScreenTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_is_there_is_not_written_again() {
+        let p = std::env::temp_dir().join(format!("glide-same-{}.json", std::process::id()));
+        write_atomic(&p, b"one").unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(long_ago).unwrap();
+        let written = || std::fs::metadata(&p).unwrap().modified().unwrap();
+        write_atomic(&p, b"one").unwrap();
+        assert_eq!(written(), long_ago);
+        write_atomic(&p, b"two").unwrap();
+        assert!(written() > long_ago && std::fs::read(&p).unwrap() == b"two");
+        let _ = std::fs::remove_file(&p);
+    }
     #[test]
     fn a_timer_goes_on() {
         let t = KeptTimer { total: 600, left: 90_000, at: 1000, paused: false, focus: true, finish: Finish::default() };

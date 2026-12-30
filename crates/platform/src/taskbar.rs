@@ -41,6 +41,27 @@ pub fn explorer_bars() -> Vec<HWND> {
     out
 }
 
+/// Wait until Explorer has a taskbar, but not for longer than that.
+pub fn wait_for(time: Duration) -> bool {
+    let since = Instant::now();
+    loop {
+        if !explorer_bars().is_empty() {
+            return true;
+        }
+        if since.elapsed() > time {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Hide all windows, or bring back those that were hidden: a command of Explorer's own taskbar, which keeps track of
+/// them. Microsoft does not document its number.
+pub fn toggle_desktop() -> bool {
+    const SHOW_DESKTOP: usize = 407;
+    explorer_bars().first().is_some_and(|b| unsafe { PostMessageW(Some(*b), WM_COMMAND, WPARAM(SHOW_DESKTOP), LPARAM(0)).is_ok() })
+}
+
 fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() }
 }
@@ -98,10 +119,9 @@ pub fn hide() {
         RETURNED.store(false, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
-        if state.is_some() {
-            set_state(ABS_AUTOHIDE);
-            cover();
-        }
+        // Also when a copy before this one had hidden it: Explorer may have been started since.
+        set_state(ABS_AUTOHIDE);
+        cover();
     });
 }
 /// Hide what Explorer has shown again.

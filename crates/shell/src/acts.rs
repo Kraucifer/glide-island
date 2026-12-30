@@ -6,6 +6,7 @@ use crate::overlay::{grows_from, roams, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -14,6 +15,9 @@ use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
+
+/// How long an island that was hidden can be brought back with one click.
+pub const HIDDEN: Duration = Duration::from_secs(5);
 
 /// Where an action was started.
 #[derive(Clone, Copy)]
@@ -25,7 +29,29 @@ pub struct At {
     pub y: f32,
 }
 
+/// How many searches are remembered.
+const SEARCHES: usize = 30;
+/// The latest comes first, and nothing stands there twice.
+fn recall(list: &mut Vec<String>, q: &str) {
+    let q = q.trim();
+    if q.is_empty() {
+        return;
+    }
+    list.retain(|x| x.to_lowercase() != q.to_lowercase());
+    list.insert(0, q.chars().take(200).collect());
+    list.truncate(SEARCHES);
+}
+
 impl App {
+    /// Something found was opened. A program is remembered by its name, for a few letters of it say little later.
+    pub fn searched(&mut self, h: &Hit) {
+        if !self.st.cfg.search.history {
+            return;
+        }
+        let q = if matches!(h.act, Act::Launch(_)) { h.title.clone() } else { self.st.draft(Field::Search).to_string() };
+        recall(&mut self.st.searches, &q);
+        self.unsaved.searches = true;
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it, except a box ticked: there may be more.
         // A second list opens where the first was, and the first where it had been.
@@ -38,19 +64,29 @@ impl App {
                     && matches!((&p.what, &a), (What::Menu(Menu::Part(_) | Menu::Isle(_) | Menu::Charge | Menu::Clip), Act::Open(What::Menu(_))) | (_, Act::Open(What::Menu(Menu::Part(_)))))
             })
             .map(|p| (p.from.x, p.from.y));
-        if at.slot == Slot::Menu && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
+        // Its list is beside it already.
+        if at.slot == Slot::Menu && self.shown.side.as_ref().is_some_and(|p| matches!(&a, Act::Open(w) if *w == p.what)) {
+            return;
+        }
+        if matches!(at.slot, Slot::Menu | Slot::Side) && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
             self.close_menu();
         }
         match a {
-            Act::None | Act::Slide(_) | Act::Dial(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::MovePanel | Act::ResizeShelf => {}
+            Act::None | Act::Slide(_) | Act::Dial(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::MovePanel | Act::ResizeShelf | Act::ResizeApps(_) => {}
             // Only from the keyboard: the mouse drags it.
             Act::MoveShelf => self.set(|c| c.library.shelf_left ^= true),
-            Act::SettingsRow(p, group, name) => {
+            Act::SettingsPart(i) => {
+                self.st.settings_part = i;
+                self.jump = Some(0.0);
+                self.dirty |= topic::VIEW;
+            }
+            Act::SettingsRow(p, group, part, name) => {
                 self.st.settings_folded = false;
-                self.open(What::Settings(p), None, None);
+                self.open_page(p);
                 if group.is_some() {
                     self.st.settings_group = group;
                 }
+                self.st.settings_part = part;
                 self.st.settings_found = Some(name.clone());
                 self.seek_row = Some(name);
                 self.dirty |= topic::VIEW;
@@ -74,7 +110,7 @@ impl App {
                 if self.panel() == Some(&What::Settings(p)) {
                     self.glide = Some(y);
                 } else {
-                    self.open(What::Settings(p), None, None);
+                    self.open_page(p);
                     self.jump = Some(y);
                 }
                 self.st.settings_section = Some(i);
@@ -82,6 +118,25 @@ impl App {
             }
             Act::FoldSettings => {
                 self.st.settings_folded ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Category(p) => self.open_page(p),
+            Act::SettingsUp => {
+                let keys = self.focus.is_some();
+                self.settings_up(keys);
+            }
+            Act::TurnSettings => {
+                self.focus_turn = self.focus.is_some();
+                let looked = self.st.drafts.get(&Field::Settings).cloned();
+                let (to, page) = self.st.settings_turned();
+                self.set(|c| c.general.settings_nav = to);
+                if let Some(p) = page {
+                    self.open_page(p);
+                    // What is looked for is still looked for.
+                    if let Some(t) = looked {
+                        self.st.drafts.insert(Field::Settings, t);
+                    }
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::Record(a) => self.record(if self.st.recording == a { None } else { a }),
@@ -164,15 +219,17 @@ impl App {
                     self.close(true)
                 } else {
                     self.poke(&id, Poke::Hop(STEP));
+                    // As they were left: at the tiles, or in one of them.
+                    self.st.settings_into = self.st.settings_at.is_some() && !self.st.settings_home();
                     self.open(What::Settings(self.st.settings_at.unwrap_or(Page::General)), Some(at.monitor), None)
                 }
             }
             Act::CloseApp(id) if id == SETTINGS => self.close_settings(),
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
-            Act::Launch(id) => self.launch(id, false),
-            Act::Admin(id) => self.launch(id, true),
-            Act::NewWindow(id) => self.launch(id, false),
+            Act::Launch(id) => self.launch_on(id, false, at.monitor),
+            Act::Admin(id) => self.launch_on(id, true, at.monitor),
+            Act::NewWindow(id) => self.launch_on(id, false, at.monitor),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
@@ -214,10 +271,10 @@ impl App {
                     }
                 }),
                 None => {
-                    let mut v = crate::views::start::pinned(&self.st);
+                    let mut v = crate::views::start::loose(&self.st);
                     v.retain(|p| *p != id);
                     v.insert(0, id);
-                    self.set(|c| c.bar.start_pins = Some(v));
+                    self.set(|c| c.bar.set_loose(v));
                 }
             },
             Act::StartFolder(key) => self.open_start_folder(key),
@@ -237,6 +294,49 @@ impl App {
                 self.jump = crate::views::start::letter_y(&self.st, l);
                 self.dirty |= topic::SEARCH | topic::VIEW;
             }
+            Act::StartEdit(on) => {
+                if self.st.start_naming.is_some() {
+                    self.set_field(Some(Field::Search));
+                }
+                self.st.start_edit = on;
+                self.dirty |= topic::SEARCH | topic::VIEW;
+            }
+            Act::GroupAdd(app) => {
+                let pinned = crate::views::start::pinned(&self.st);
+                let mut key = None;
+                self.set(|c| {
+                    c.bar.start_pins.get_or_insert(pinned);
+                    let name = format!("{} {}", tr("Group"), c.bar.groups().len() + 1);
+                    key = c.bar.new_group(&name);
+                    if let Some((k, a)) = key.as_ref().zip(app) {
+                        c.bar.into_group(&a, k);
+                    }
+                });
+                if let Some(k) = key {
+                    (self.st.start_all, self.st.start_letters, self.st.start_edit) = (false, false, true);
+                    if self.st.start_folder.is_some() {
+                        self.open_start_folder(None);
+                    }
+                    self.name_group(k);
+                }
+            }
+            Act::GroupInto(app, key) => {
+                let pinned = crate::views::start::pinned(&self.st);
+                self.set(|c| {
+                    c.bar.start_pins.get_or_insert(pinned);
+                    c.bar.into_group(&app, &key);
+                });
+                self.dirty |= topic::SEARCH;
+            }
+            Act::GroupColor(key, n) => {
+                self.set(|c| {
+                    if let Some(f) = c.bar.folder_mut(&key) {
+                        f.color = n;
+                    }
+                });
+                self.dirty |= topic::SEARCH | topic::VIEW;
+            }
+            Act::RenameFolder(key) if self.st.cfg.bar.is_group(&key) => self.name_group(key),
             Act::RenameFolder(key) => {
                 self.open_start_folder(Some(key));
                 if self.st.start_folder.is_some() {
@@ -286,6 +386,8 @@ impl App {
                     jobs::uninstall(&self.link, a);
                 }
             }
+            Act::Hide(i) => self.hide_island(i),
+            Act::Unhide => self.unhide_island(),
             Act::HideApp(id) => self.set(|c| {
                 if !c.bar.hidden_apps.contains(&id) {
                     c.bar.hidden_apps.push(id);
@@ -295,6 +397,10 @@ impl App {
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
+            }
+            Act::ChooseMe => {
+                self.close(false);
+                jobs::choose_me(&self.link);
             }
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
@@ -352,7 +458,42 @@ impl App {
                         self.dirty |= topic::MEDIA;
                     }
                 }
+                if let Some(t) = &mut self.st.track {
+                    match c {
+                        media::Cmd::Shuffle(on) => t.shuffle = Some(on),
+                        media::Cmd::Repeat(r) => t.repeat = Some(r),
+                        media::Cmd::Seek(s) => (t.position, t.at) = (s, Instant::now()),
+                        _ => {}
+                    }
+                    self.dirty |= topic::MEDIA;
+                }
                 let _ = self.to.media.send(c);
+            }
+            Act::Like(on) => {
+                if let Some((service, windows)) = self.st.heart() {
+                    self.st.liked = Some(on);
+                    self.dirty |= topic::MEDIA;
+                    let _ = self.to.heart.send(smooth_platform::heart::Ask { service, windows, want: Some(on) });
+                }
+            }
+            Act::Lyrics => {
+                self.set(|c| c.home.lyrics ^= true);
+                self.dirty |= topic::MEDIA | topic::VIEW;
+                self.later(Tick::Song, 0);
+            }
+            Act::Stopwatch => {
+                self.st.stopwatch.get_or_insert_default().toggle(util::now_ms());
+                self.stopwatch_changed();
+            }
+            Act::Lap => {
+                if let Some(w) = &mut self.st.stopwatch {
+                    w.lap(util::now_ms());
+                }
+                self.stopwatch_changed();
+            }
+            Act::StopwatchEnd => {
+                self.st.stopwatch = None;
+                self.stopwatch_changed();
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -372,6 +513,34 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
+            Act::Planner(t) => {
+                self.planner_tab(t);
+                if !self.seen(&What::Planner) {
+                    self.open(What::Planner, Some(at.monitor), None);
+                }
+            }
+            Act::Jot(id) => self.open_jot(Some(id)),
+            Act::JotNew => self.open_jot(None),
+            Act::NoteOnBar(h) => self.note_on_bar(h),
+            Act::BarNoteOpen(i) => self.open_bar_note(i, at),
+            Act::NoteColor(i, n) => self.color_bar_note(i, n),
+            Act::NoteName(i) => self.name_bar_note(i, at),
+            Act::JotDelete(id) => self.delete_jot(id),
+            Act::JotBack => self.jot_back(),
+            Act::Finish(of, f) => self.set_finish(of, f),
+            Act::FinishPick(of) => {
+                let todo = if let For::Todo(i) = of { self.st.todos.get(i).map(|t| t.text.clone()) } else { None };
+                self.picking = (self.st.dial, todo);
+                crate::jobs::finish_program(&self.link, of);
+            }
+            Act::Stay => drop(self.stay()),
+            Act::Desktop => {
+                self.close(false);
+                // Automatic checks leave the windows of the user alone.
+                if !self.run.hands_off && !smooth_platform::taskbar::toggle_desktop() {
+                    self.say(tr("Show desktop"), tr("That did not work"));
+                }
+            }
             Act::Alarm(m) => self.alarm(m),
             Act::DialClose => self.close_dial(None),
             Act::AlarmStop => {
@@ -385,6 +554,7 @@ impl App {
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
+            Act::Only(o) => self.narrow(o),
             Act::Edit(p) => self.draw_on(p),
             Act::StashPin(id) => {
                 if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
@@ -401,17 +571,50 @@ impl App {
                 self.forget_pictures(gone);
             }
             Act::TodoDone(i) => {
-                if let Some(t) = self.st.todos.get_mut(i) {
-                    t.done ^= true;
-                }
-                self.todos_changed();
+                let now = util::local_now();
+                self.todo(i, |t| t.tick(now));
             }
-            Act::TodoDelete(i) => {
-                if i < self.st.todos.len() {
-                    self.st.todos.remove(i);
+            Act::TodoDelete(i) => self.delete_todo(i),
+            Act::TodoOpen(i) => {
+                if !self.seen(&What::Planner) {
+                    self.st.planner = PlannerTab::Reminders;
+                    self.open(What::Planner, Some(at.monitor), None);
                 }
-                self.todos_changed();
+                self.open_todo(i);
             }
+            Act::TodosIn(v) => self.show_todos(v),
+            Act::TodoFlag(i) => self.todo(i, |t| t.flag ^= true),
+            Act::TodoMove(i, l) => self.move_todo(i, l),
+            Act::TodoEvery(i, e) => self.todo(i, |t| t.every = e),
+            Act::TodoList(i, l) => self.todo(i, |t| t.list = l),
+            Act::StepDone(i, k) => self.todo(i, |t| t.steps.iter_mut().skip(k).take(1).for_each(|s| s.done ^= true)),
+            Act::StepDelete(i, k) => self.todo(i, |t| {
+                if k < t.steps.len() {
+                    t.steps.remove(k);
+                }
+            }),
+            Act::ShelfName(list, was) => self.name_shelf(list, was),
+            Act::ShelfDelete(list, name) => self.delete_shelf(list, &name),
+            Act::ToldDone => self.told_done(),
+            Act::Snooze => self.snooze(),
+            Act::JotsIn(f) => self.show_jots(f),
+            Act::JotFolder(id, f) => self.jot(id, |j| j.folder = f),
+            Act::JotPin(id) => self.jot(id, |j| j.pinned ^= true),
+            Act::JotLook(l) => self.jot_look(l),
+            Act::SearchAgain(q) => {
+                self.st.drafts.insert(Field::Search, TextBox::new(&q));
+                self.set_field(Some(Field::Search));
+                self.edited(Field::Search);
+            }
+            Act::SearchesClear => {
+                self.st.searches.clear();
+                self.unsaved.searches = true;
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
+            Act::JotList(c) => self.jot_list(c),
+            Act::JotCheck(n) => self.jot_check(n),
+            Act::JotPicture => crate::jobs::note_picture(&self.link, self.st.jot, None),
+            Act::JotPictureDelete(id, p) => self.drop_picture(id, p),
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
@@ -440,8 +643,12 @@ impl App {
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
-                        self.st.code = Some(Code { copied: true, until: Instant::now() + Duration::from_millis(1800), ..c });
-                        self.dirty |= topic::PILL;
+                        let until = Instant::now() + Duration::from_millis(1800);
+                        self.st.code = Some(Code { copied: true, until, ..c });
+                        if let Some(t) = self.st.toast.as_mut().filter(|t| t.to == To::Code) {
+                            t.until = until;
+                        }
+                        self.dirty |= topic::PILL | topic::NOTES;
                     }
                 }
             }
@@ -460,6 +667,7 @@ impl App {
             Act::Submit(f) => self.submit(f),
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
+                    self.searched(&h);
                     self.act(h.act, at);
                 }
             }
@@ -550,12 +758,11 @@ impl App {
             Act::ChargeShows(n) => self.set(move |c| match n {
                 0 => c.bar.charge_name ^= true,
                 1 => c.bar.charge_icon ^= true,
-                2 => c.bar.charge_percent ^= true,
-                _ => c.bar.order.retain(|i| *i != smooth_core::config::Island::Charge),
+                _ => c.bar.charge_percent ^= true,
             }),
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
+                self.hear(None);
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -704,6 +911,14 @@ impl App {
                     self.act(Act::Url(page), at);
                 }
             }
+            Act::Jump(t) => {
+                if !self.run.hands_off {
+                    smooth_platform::util::thread("jump", move || {
+                        smooth_platform::util::run(&t.exe, &t.args, false);
+                    });
+                }
+                self.close(false);
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -711,9 +926,14 @@ impl App {
                     util::open(&u);
                 });
             }
+            // The settings stay: they are a window, and may be what the picture is for.
             Act::Snip => {
-                self.close(false);
+                self.clear_way();
                 self.snip(Duration::from_millis(350));
+            }
+            Act::SnipIn(s) => {
+                self.clear_way();
+                self.later(Tick::Snip, s as u64 * 1000);
             }
             Act::Reveal(p) => {
                 self.expect();
@@ -789,7 +1009,7 @@ impl App {
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
-            return self.launch(id.to_string(), false);
+            return self.launch_on(id.to_string(), false, monitor);
         };
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
@@ -821,6 +1041,12 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
+    /// The same, with its window on that screen if the user wants it so. Games choose theirs themselves.
+    fn launch_on(&mut self, id: String, admin: bool, monitor: isize) {
+        let wanted = self.st.cfg.bar.open_here && !id.starts_with("steam:") && !id.contains("://");
+        self.landing = wanted.then(|| crate::app::Landing { known: self.st.wins.iter().map(|w| w.hwnd).collect(), id: id.clone(), monitor, since: Instant::now() });
+        self.launch(id, admin);
+    }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.step_back();
@@ -830,18 +1056,28 @@ impl App {
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
+        let finish = self.chosen_finish(false);
         self.close_dial(Some(false));
-        self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
+        self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus, finish });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
     }
+    /// What was chosen for the end while the wheels of it are open. One set in another way has no such end.
+    fn chosen_finish(&mut self, alarm: bool) -> smooth_core::store::Finish {
+        if self.st.dial.is_some_and(|d| d.alarm == alarm) {
+            std::mem::take(&mut self.st.finish)
+        } else {
+            Default::default()
+        }
+    }
     fn alarm(&mut self, minutes: i64) {
+        let finish = self.chosen_finish(true);
         self.close_dial(Some(true));
         let now = util::local_now();
-        self.st.alarm = Some(smooth_core::store::Alarm::next(now, minutes));
+        self.st.alarm = Some(smooth_core::store::Alarm { finish, ..smooth_core::store::Alarm::next(now, minutes) });
         self.alarm_changed();
         if self.panel() == Some(&What::Start) {
             self.close(true);
@@ -860,9 +1096,47 @@ impl App {
             self.show(&id);
         }
     }
+    /// Off the bar, with a few seconds to think better of it.
+    fn hide_island(&mut self, i: Island) {
+        let Some(at) = self.st.cfg.bar.order.iter().position(|o| *o == i) else { return };
+        self.set(move |c| c.bar.order.retain(|o| *o != i));
+        // What stops a shutdown or an alarm stays in sight.
+        if !self.st.cfg.alerts.hiding || self.st.leaving.is_some() || self.st.ringing.is_some() {
+            return;
+        }
+        self.st.hidden = Some((i, at, Instant::now() + HIDDEN));
+        self.tell_hidden();
+        crate::uia::announce(self, &self.st.toast.as_ref().map(|t| format!("{} {}", t.note.title, t.note.body)).unwrap_or_default());
+    }
+    /// Another second of the time to bring it back.
+    pub fn tell_hidden(&mut self) {
+        let Some((i, _, end)) = self.st.hidden else { return };
+        let left = end.saturating_duration_since(Instant::now());
+        // Something else is told by now, or it was dismissed.
+        let first = left.as_millis() + 500 > HIDDEN.as_millis();
+        if left.is_zero() || !first && self.st.toast.as_ref().is_none_or(|t| t.to != To::Hidden) {
+            return;
+        }
+        let title = tr("Hidden: {}").replace("{}", &self.st.isle_name(i));
+        let back = self.st.way_back(i);
+        self.tell(&title, &back, To::Hidden, left);
+        // Just past the full second, for the next number.
+        self.later(Tick::Hidden, (left.as_millis() as u64 - 1) % 1000 + 1);
+    }
+    /// Back to where it was among the others.
+    fn unhide_island(&mut self) {
+        self.dismiss(0);
+        let Some((i, at, _)) = self.st.hidden.take() else { return };
+        self.set(move |c| {
+            if !c.bar.order.contains(&i) {
+                c.bar.order.insert(at.min(c.bar.order.len()), i);
+            }
+        });
+    }
     fn dismiss(&mut self, id: u32) {
         if id == 0 {
             self.hush();
+            self.stay();
         }
         if id != 0 {
             let _ = self.to.notes.send(notify::Cmd::Remove(id));
@@ -892,7 +1166,7 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn todos_changed(&mut self) {
+    pub fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
@@ -911,7 +1185,29 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Language | Field::Processes => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Language | Field::Processes | Field::Jot => {}
+            Field::Jots => {
+                if let Some(id) = crate::views::planner::jots(&self.st).first().copied() {
+                    self.open_jot(Some(id));
+                }
+            }
+            Field::Remind => {
+                if self.add_reminder(&text) {
+                    clear(self);
+                }
+            }
+            Field::TodoText => self.commit_field(),
+            Field::TodoWhen => {
+                self.commit_field();
+                clear(self);
+            }
+            Field::Step => {
+                if let Some(i) = self.st.todo.filter(|_| !text.is_empty()) {
+                    self.todo(i, |t| t.steps.push(smooth_core::store::Step { text, done: false }));
+                    clear(self);
+                }
+            }
+            Field::Shelf => self.set_field(self.home_field()),
             Field::Settings => {
                 let first = self.front().and_then(|(n, slot)| self.screens[n].surface(slot)?.page.found());
                 if let Some(a) = first {
@@ -931,7 +1227,7 @@ impl App {
                 let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo::new(&e.title, day));
                         self.todos_changed();
                     }
                     (_, m) => {
@@ -951,7 +1247,7 @@ impl App {
                 let day = crate::views::calendar::day_for(self.st.day, today, e.day);
                 match e.minutes {
                     None => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo::new(&e.title, day));
                         self.todos_changed();
                     }
                     Some(m) => {
@@ -1039,8 +1335,24 @@ impl App {
         self.st.drafts.insert(Field::Folder, TextBox::new(&name.unwrap_or_default()));
         self.dirty |= topic::SEARCH | topic::EDIT | topic::VIEW;
     }
+    /// The name of a group of Start is typed right on its plate.
+    fn name_group(&mut self, key: String) {
+        let Some(name) = self.st.cfg.bar.folder(&key).map(|f| f.name.clone()) else { return };
+        // The name of another one is kept first.
+        if self.st.field == Some(Field::Folder) {
+            self.set_field(Some(Field::Search));
+        }
+        self.st.start_naming = Some(key);
+        self.st.drafts.insert(Field::Folder, TextBox::new(&name));
+        self.set_field(Some(Field::Folder));
+        if let Some(t) = self.st.drafts.get_mut(&Field::Folder) {
+            t.select_all();
+        }
+        self.dirty |= topic::SEARCH | topic::EDIT | topic::VIEW;
+    }
     fn commit_folder_name(&mut self, name: String) {
-        let Some(key) = self.st.start_folder.clone() else { return };
+        self.dirty |= topic::SEARCH;
+        let Some(key) = self.st.start_naming.take().or(self.st.start_folder.clone()) else { return };
         self.set(|c| {
             if let Some(f) = c.bar.folder_mut(&key) {
                 f.name = name;
@@ -1067,6 +1379,18 @@ impl App {
                 }
             }),
             Field::Folder => self.commit_folder_name(t),
+            Field::Shelf => self.shelf_named(&t),
+            Field::TodoText => {
+                if let Some(i) = self.st.todo.filter(|i| !t.is_empty() && self.st.todos.get(*i).is_some_and(|x| x.text != t)) {
+                    self.todo(i, |x| x.text = t);
+                }
+            }
+            Field::TodoWhen => {
+                let to = smooth_core::quickadd::when(&t, util::local_now());
+                if let (Some(i), Some((day, at))) = (self.st.todo, to) {
+                    self.todo(i, |x| x.move_to(day, at));
+                }
+            }
             Field::GameName => {
                 self.dirty |= topic::VIEW;
                 let Some(key) = self.st.game_rename.take().filter(|_| !t.is_empty()) else { return };
@@ -1104,8 +1428,27 @@ impl App {
     /// To-dos ticked off before today have done their duty.
     pub fn tidy(&mut self) {
         let today = self.st.today();
-        self.st.todos.retain(|t| !(t.done && t.day < today));
+        let n = self.st.todos.len();
+        // The done ones can be looked at for a while.
+        self.st.todos.retain(|t| !(t.done && t.day < today.add(-30)));
+        if self.st.todos.len() != n {
+            self.places_changed();
+        }
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_search_is_remembered_once_and_the_latest_comes_first() {
+        let mut v = vec![];
+        for q in ["steam", " figma ", "", "Steam"] {
+            super::recall(&mut v, q);
+        }
+        assert_eq!(v, ["Steam", "figma"]);
+        (0..100).for_each(|n| super::recall(&mut v, &n.to_string()));
+        assert_eq!((v.len(), v[0].as_str()), (super::SEARCHES, "99"));
     }
 }

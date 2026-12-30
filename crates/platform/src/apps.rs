@@ -306,7 +306,9 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     }
     unsafe {
         let it = item(id).ok()?;
-        if let Some(p) = drawn(&it, px) {
+        // An old icon goes no further than 48 pixels. Asked for more, the shell puts it on a square with a frame
+        // around it, so it is taken as it is.
+        if let Some(p) = drawn(&it, px).or_else(|| drawn(&it, 48).filter(|_| px > 48)) {
             return Some(image::trim(p));
         }
         let f: IShellItemImageFactory = it.cast().ok()?;

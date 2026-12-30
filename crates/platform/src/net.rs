@@ -82,6 +82,12 @@ fn status(n: &mut Net) {
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
 }
 
+/// A network and how it is locked.
+struct Entry {
+    wifi: Wifi,
+    auth: DOT11_AUTH_ALGORITHM,
+    cipher: DOT11_CIPHER_ALGORITHM,
+}
 struct Wlan {
     handle: HANDLE,
     interface: GUID,
@@ -107,13 +113,16 @@ impl Wlan {
         }
     }
     fn list(&self) -> std::result::Result<Vec<Wifi>, u32> {
+        self.entries().map(|v| v.into_iter().map(|e| e.wifi).collect())
+    }
+    fn entries(&self) -> std::result::Result<Vec<Entry>, u32> {
         unsafe {
             let mut l = std::ptr::null_mut();
             let r = WlanGetAvailableNetworkList(self.handle, &self.interface, 0, None, &mut l);
             if r != 0 || l.is_null() {
                 return Err(r);
             }
-            let mut out: Vec<Wifi> = vec![];
+            let mut out: Vec<Entry> = vec![];
             for n in std::slice::from_raw_parts((*l).Network.as_ptr(), (*l).dwNumberOfItems as usize) {
                 let s = &n.dot11Ssid;
                 let ssid = String::from_utf8_lossy(&s.ucSSID[..(s.uSSIDLength as usize).min(32)]).into_owned();
@@ -128,8 +137,14 @@ impl Wlan {
                     connected: n.dwFlags & 1 != 0,
                     profile: crate::util::text(&n.strProfileName),
                 };
-                match out.iter_mut().find(|o| o.ssid == w.ssid) {
-                    Some(o) => {
+                let (auth, cipher) = (n.dot11DefaultAuthAlgorithm, n.dot11DefaultCipherAlgorithm);
+                match out.iter_mut().find(|o| o.wifi.ssid == w.ssid) {
+                    Some(e) => {
+                        // Joined the way the stronger one is locked, and a locked one before an open one.
+                        if (w.secure, w.signal) > (e.wifi.secure, e.wifi.signal) {
+                            (e.auth, e.cipher) = (auth, cipher);
+                        }
+                        let o = &mut e.wifi;
                         o.signal = o.signal.max(w.signal);
                         o.known |= w.known;
                         // Two different ones can have the same name. Better to ask for a password in vain.
@@ -139,11 +154,11 @@ impl Wlan {
                         }
                         o.connected |= w.connected;
                     }
-                    None => out.push(w),
+                    None => out.push(Entry { wifi: w, auth, cipher }),
                 }
             }
             WlanFreeMemory(l as _);
-            out.sort_by_key(|w| (!w.connected, !w.known, std::cmp::Reverse(w.signal)));
+            out.sort_by_key(|e| (!e.wifi.connected, !e.wifi.known, std::cmp::Reverse(e.wifi.signal)));
             Ok(out)
         }
     }
@@ -153,31 +168,33 @@ impl Wlan {
             Err(e) => net.blocked = e == ERROR_ACCESS_DENIED.0,
         }
     }
-    /// `true` when a new password is being tried.
-    fn connect(&self, ssid: &str, password: Option<&str>) -> bool {
-        let list = self.list().unwrap_or_default();
+    /// `Some` when joining has begun; whether to forget the network if that fails: a wrong password must not stay,
+    /// or nobody would be asked for the right one. `None` when it cannot even be tried.
+    fn connect(&self, ssid: &str, password: Option<&str>) -> Option<bool> {
+        let all = self.entries().unwrap_or_default();
         // Gone since the list was shown.
-        let Some(w) = list.iter().find(|w| w.ssid == ssid) else { return false };
+        let e = all.iter().find(|e| e.wifi.ssid == ssid)?;
         let save = |xml: String, replace: bool| unsafe {
             let mut why = 0;
-            WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why);
+            WlanSetProfile(self.handle, &self.interface, 0, &HSTRING::from(xml), None, replace, None, &mut why) == 0
         };
         let name = match password {
-            Some(p) => {
-                save(profile(ssid, p), true);
+            Some(p) => save(profile(ssid, p, e.auth, e.cipher)?, true).then_some(ssid)?,
+            None if e.wifi.known => e.wifi.profile.as_str(),
+            None if !e.wifi.secure => {
+                // One that is there already will do as well.
+                save(profile(ssid, "", DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE)?, false);
                 ssid
             }
-            None if w.known => &w.profile,
-            None if !w.secure => {
-                save(profile(ssid, ""), false);
-                ssid
-            }
-            None => return false,
+            None => return None,
         };
         let name = HSTRING::from(name);
         let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
-        unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
-        password.is_some()
+        let begun = unsafe { WlanConnect(self.handle, &self.interface, &c, None) } == 0;
+        if !begun && password.is_some() {
+            self.forget(ssid);
+        }
+        begun.then_some(password.is_some())
     }
     fn forget(&self, profile: &str) {
         unsafe {
@@ -236,17 +253,27 @@ impl Scan {
     }
 }
 
-fn profile(ssid: &str, password: &str) -> String {
+/// How Windows is told to join a network; `None` for the kinds that need more than a password.
+fn profile(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: DOT11_CIPHER_ALGORITHM) -> Option<String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-    let security = if password.is_empty() {
-        "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string()
-    } else {
-        format!("<authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(password))
+    let old = if cipher == DOT11_CIPHER_ALGO_TKIP { "TKIP" } else { "AES" };
+    let (lock, code) = match auth {
+        DOT11_AUTH_ALGO_80211_OPEN => ("open", "none"),
+        DOT11_AUTH_ALGO_WPA3_SAE => ("WPA3SAE", "AES"),
+        DOT11_AUTH_ALGO_RSNA_PSK => ("WPA2PSK", old),
+        DOT11_AUTH_ALGO_WPA_PSK => ("WPAPSK", old),
+        _ => return None,
     };
+    let open = lock == "open";
+    if !open && password.is_empty() {
+        return None;
+    }
+    let key = if open { String::new() } else { format!("<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", esc(password)) };
+    let security = format!("<authEncryption><authentication>{lock}</authentication><encryption>{code}</encryption><useOneX>false</useOneX></authEncryption>{key}");
     // Anybody can put up an open network with the same name, so those are never joined unasked.
-    let mode = if password.is_empty() { "manual" } else { "auto" };
+    let mode = if open { "manual" } else { "auto" };
     let s = esc(ssid);
-    format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security>{security}</security></MSM></WLANProfile>")
+    Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security>{security}</security></MSM></WLANProfile>"))
 }
 
 fn paired() -> Vec<Bluetooth> {
@@ -332,8 +359,11 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
-                    if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
-                        later(&own, 1500, Cmd::Check(ssid, 10));
+                    match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
+                        Some(true) => later(&own, 1500, Cmd::Check(ssid, 10)),
+                        Some(false) => {}
+                        // Said at once, instead of waiting for what was never begun.
+                        None => net.failed = Some(ssid),
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
@@ -426,9 +456,26 @@ mod tests {
 
     #[test]
     fn names_cannot_break_the_profile() {
-        let p = super::profile("a<b>&\"c", "p&<w");
+        let p = profile("a<b>&\"c", "p&<w", DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP).unwrap();
         assert!(p.contains("<name>a&lt;b&gt;&amp;&quot;c</name>") && p.contains("<keyMaterial>p&amp;&lt;w</keyMaterial>"));
-        let open = super::profile("open", "");
+        let open = profile("open", "", DOT11_AUTH_ALGO_80211_OPEN, DOT11_CIPHER_ALGO_NONE).unwrap();
         assert!(!open.contains("sharedKey") && open.contains(">manual<") && p.contains(">auto<"));
+    }
+    #[test]
+    fn a_network_is_joined_the_way_it_is_locked() {
+        for (auth, cipher, lock, code) in [
+            (DOT11_AUTH_ALGO_WPA3_SAE, DOT11_CIPHER_ALGO_CCMP, "WPA3SAE", "AES"),
+            (DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_CCMP, "WPA2PSK", "AES"),
+            (DOT11_AUTH_ALGO_RSNA_PSK, DOT11_CIPHER_ALGO_TKIP, "WPA2PSK", "TKIP"),
+            (DOT11_AUTH_ALGO_WPA_PSK, DOT11_CIPHER_ALGO_TKIP, "WPAPSK", "TKIP"),
+        ] {
+            let p = profile("home", "secret", auth, cipher).unwrap();
+            assert!(p.contains(&format!("<authentication>{lock}</authentication><encryption>{code}</encryption>")) && p.contains("<keyMaterial>secret</keyMaterial>") && p.contains(">auto<"), "{p}");
+            assert!(profile("home", "", auth, cipher).is_none(), "never without a password");
+        }
+        // Those of companies ask for a name and a certificate too.
+        for auth in [DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT] {
+            assert!(profile("corp", "secret", auth, DOT11_CIPHER_ALGO_CCMP).is_none());
+        }
     }
 }

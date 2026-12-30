@@ -21,7 +21,6 @@ const TONGUES: [(&str, &str, &str); 18] = [
     ("tr", "Türkçe", include_str!("tr.txt")),
     ("uk", "Українська", include_str!("uk.txt")),
     ("uz", "O‘zbekcha", include_str!("uz.txt")),
-    // From here on the words come from Smooth itself: what only this mod has to say stays in English.
     ("cs", "Čeština", include_str!("cs.txt")),
     ("hu", "Magyar", include_str!("hu.txt")),
     ("vi", "Tiếng Việt", include_str!("vi.txt")),
@@ -32,7 +31,7 @@ const TONGUES: [(&str, &str, &str); 18] = [
 ];
 
 /// How many of them, from the first, have every word there is.
-const WHOLE: u8 = 11;
+const WHOLE: u8 = TONGUES.len() as u8;
 
 static LANG: AtomicU8 = AtomicU8::new(EN);
 
@@ -233,13 +232,27 @@ fn date_form() -> &'static str {
     }
 }
 fn fill(form: &str, d: crate::date::Date) -> String {
-    let i = (d.m.max(1) as usize - 1) % 12;
-    let month = match lang() {
+    fill_with(form, d, month_of(lang(), (d.m.max(1) as usize - 1) % 12))
+}
+fn fill_with(form: &str, d: crate::date::Date, month: &str) -> String {
+    form.replace("{w}", weekday(d.weekday())).replace("{d}", &d.d.to_string()).replace("{m}", month)
+}
+/// A month as it is in a date.
+fn month_of(l: u8, i: usize) -> &'static str {
+    match l {
         PL => MONTHS_PL[i],
         RU => MONTHS_RU[i],
         l => date_part(l, "months of", i).unwrap_or(MONTHS[i]),
-    };
-    form.replace("{w}", weekday(d.weekday())).replace("{d}", &d.d.to_string()).replace("{m}", month)
+    }
+}
+/// Its first three letters, or as many as tell it from the others. Those that are numbers are short already.
+fn month_short(l: u8, i: usize) -> &'static str {
+    let m = month_of(l, i);
+    if m.contains(|c: char| c.is_ascii_digit()) {
+        return m;
+    }
+    let ends = m.char_indices().map(|(at, _)| at).skip(3).chain([m.len()]);
+    ends.map(|e| &m[..e]).find(|s| (0..12).all(|k| k == i || !month_of(l, k).starts_with(s))).unwrap_or(m)
 }
 /// `Thursday, December 24` / `czwartek, 24 grudnia` / `четверг, 24 декабря` / `24 Aralık Perşembe`.
 pub fn long_date(d: crate::date::Date) -> String {
@@ -247,7 +260,21 @@ pub fn long_date(d: crate::date::Date) -> String {
 }
 /// The same without the day of the week: `December 24`.
 pub fn day_month(d: crate::date::Date) -> String {
-    fill(date_form().replace("{w}", "").trim_matches([',', ' ']), d)
+    fill(day_form().trim_matches([',', ' ']), d)
+}
+fn day_form() -> String {
+    date_form().replace("{w}", "")
+}
+/// The same in little room: `Dec 24`. Of a year other than `now` the month is enough: `Dec 2024`.
+pub fn day_short(d: crate::date::Date, now: crate::date::Date) -> String {
+    let m = month_short(lang(), (d.m.max(1) as usize - 1) % 12);
+    if d.y == now.y {
+        fill_with(day_form().trim_matches([',', ' ']), d, m)
+    } else if m.contains(|c: char| c.is_ascii_digit()) {
+        format!("{}/{}", d.m, d.y)
+    } else {
+        format!("{m} {}", d.y)
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +291,17 @@ mod tests {
         assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "czwartek, 24 grudnia");
         set_polish(false);
         assert_eq!(long_date(crate::date::Date::new(2026, 12, 24)), "Thursday, December 24");
+    }
+    #[test]
+    fn months_get_short() {
+        let all = |c: &str| (0..12).map(|i| month_short(find(c).unwrap(), i)).collect::<Vec<_>>().join(" ");
+        assert_eq!(all("ru"), "янв фев мар апр мая июн июл авг сен окт ноя дек");
+        assert_eq!(all("fr"), "jan fév mar avr mai juin juil aoû sep oct nov déc");
+        assert!(all("cs").contains("červn červe") && all("ja").starts_with("1月 2月"), "{}", all("cs"));
+        for l in 0..TONGUES.len() {
+            let v: std::collections::HashSet<_> = (0..12).map(|i| month_short(l as u8, i)).collect();
+            assert_eq!(v.len(), 12);
+        }
     }
     // Without switching the language, which other tests running at the same time rely on.
     #[test]

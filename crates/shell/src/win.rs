@@ -10,6 +10,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -18,6 +19,16 @@ pub enum Button {
     Left,
     Right,
     Middle,
+}
+
+/// What an input method is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ime {
+    /// Putting this together, with the caret so many characters into it.
+    Compose(String, usize),
+    /// This is what it came to.
+    Commit(String),
+    End,
 }
 
 /// What happened, in the order it happened. The first number is the window, points are desktop pixels.
@@ -32,6 +43,7 @@ pub enum Ev {
     Wheel(isize, i32, i32, i32),
     Key(u16),
     Char(char),
+    Ime(Ime),
     Active(isize, bool),
     /// The shell hook: code and window.
     Shell(u32, isize),
@@ -111,6 +123,8 @@ pub enum Pointer {
     Falling,
     /// Bottom left and top right.
     Rising,
+    /// Anywhere: over a handle.
+    All,
 }
 fn show_pointer(p: Pointer) {
     let id = match p {
@@ -120,6 +134,7 @@ fn show_pointer(p: Pointer) {
         Pointer::Along => IDC_SIZENS,
         Pointer::Falling => IDC_SIZENWSE,
         Pointer::Rising => IDC_SIZENESW,
+        Pointer::All => IDC_SIZEALL,
     };
     unsafe {
         if let Ok(c) = LoadCursorW(None, id) {
@@ -195,13 +210,40 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                push(Ev::Key(w.0 as u16));
+                // One that an input method took for itself is no shortcut of ours.
+                if w.0 as u16 != VK_PROCESSKEY.0 {
+                    push(Ev::Key(w.0 as u16));
+                }
                 // Alt+F4 must reach nobody, F10 must not open a menu.
                 if m == WM_KEYDOWN {
                     return LRESULT(0);
                 }
             }
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
+            // What is being put together is drawn in the field itself; only the list to choose from is a window.
+            WM_IME_SETCONTEXT => return DefWindowProcW(h, m, w, LPARAM(l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize))),
+            WM_IME_STARTCOMPOSITION => return LRESULT(0),
+            WM_IME_COMPOSITION => {
+                let (what, c) = (l.0 as u32, ImmGetContext(h));
+                if !c.is_invalid() {
+                    if let Some(s) = (what & GCS_RESULTSTR.0 != 0).then(|| composition(c, GCS_RESULTSTR)).flatten() {
+                        push(Ev::Ime(Ime::Commit(s)));
+                    }
+                    if let Some(s) = (what & GCS_COMPSTR.0 != 0).then(|| composition(c, GCS_COMPSTR)).flatten() {
+                        let at = characters(&s, ImmGetCompositionStringW(c, GCS_CURSORPOS, None, 0).max(0) as usize);
+                        push(Ev::Ime(Ime::Compose(s, at)));
+                    } else if what == 0 {
+                        push(Ev::Ime(Ime::Compose(String::new(), 0)));
+                    }
+                    let _ = ImmReleaseContext(h, c);
+                }
+                // Not passed on, or the same text would come once more as characters.
+                return LRESULT(0);
+            }
+            WM_IME_ENDCOMPOSITION => {
+                push(Ev::Ime(Ime::End));
+                return LRESULT(0);
+            }
             WM_CHAR => {
                 let u = w.0 as u16;
                 if (0xD800..0xDC00).contains(&u) {
@@ -316,6 +358,10 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
             // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
+        if above().is_some() {
+            raise(id(show));
+            raise(id(input));
+        }
         Ok((id(show), id(input)))
     }
 }
@@ -346,10 +392,23 @@ pub fn visible(h: isize, on: bool) {
     unsafe {
         let _ = ShowWindow(hwnd(h), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
+    if on && above().is_some() {
+        raise(h);
+    }
 }
+/// The lowest of the windows that lie over all of ours: those a screenshot is being chosen in, one on each screen, or
+/// else the magnifying glass, which goes over them too.
+fn above() -> Option<HWND> {
+    let last = |class: PCWSTR| {
+        let next = |after: Option<HWND>| unsafe { FindWindowExW(None, after, class, None) }.ok().filter(|h| !h.is_invalid());
+        std::iter::successors(next(None), |h| next(Some(*h))).take(16).last()
+    };
+    last(crate::snip::run::CLASS).or_else(|| last(smooth_compose::loupe::CLASS))
+}
+/// In front of all, but for a screenshot being chosen and the magnifying glass.
 pub fn raise(h: isize) {
     unsafe {
-        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        let _ = SetWindowPos(hwnd(h), Some(above().unwrap_or(HWND_TOPMOST)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
 pub fn destroy(h: isize) {
@@ -390,9 +449,40 @@ pub fn focus(h: isize) {
 pub fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
+fn composition(c: HIMC, what: IME_COMPOSITION_STRING) -> Option<String> {
+    unsafe {
+        let bytes = ImmGetCompositionStringW(c, what, None, 0);
+        if bytes <= 0 {
+            return (bytes == 0).then(String::new);
+        }
+        let mut b = vec![0u16; bytes as usize / 2];
+        let got = ImmGetCompositionStringW(c, what, Some(b.as_mut_ptr() as _), bytes as u32);
+        b.truncate(usize::try_from(got).ok()? / 2);
+        Some(String::from_utf16_lossy(&b))
+    }
+}
+/// How many characters the first `units` of UTF-16 are.
+fn characters(s: &str, units: usize) -> usize {
+    let mut n = 0;
+    s.chars()
+        .take_while(|c| {
+            n += c.len_utf16();
+            n <= units
+        })
+        .count()
+}
+/// Give up what the input method is putting together.
+pub fn cancel_ime(h: isize) {
+    unsafe {
+        let c = ImmGetContext(hwnd(h));
+        if !c.is_invalid() {
+            let _ = ImmNotifyIME(c, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            let _ = ImmReleaseContext(hwnd(h), c);
+        }
+    }
+}
 /// Tell the input method where the caret is, so its window opens next to it.
 pub fn caret(h: isize, x: i32, y: i32, height: i32) {
-    use windows::Win32::UI::Input::Ime::*;
     unsafe {
         let c = ImmGetContext(hwnd(h));
         if !c.is_invalid() {

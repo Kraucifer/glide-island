@@ -2,7 +2,7 @@
 //! saved. It is a process of its own (`smooth --snip`), so the bar neither waits for it nor carries its memory. This
 //! file knows what happens; `look` says where things are and paints them; `run` has the windows and the rest of Windows.
 mod look;
-mod run;
+pub mod run;
 
 pub use run::{check, run, start};
 
@@ -115,8 +115,8 @@ enum Job {
     Seek(Engine),
     /// Read this part of the picture.
     Read(Rect),
-    /// Read all of it without a word, so that its text can be chosen with the mouse.
-    Scan,
+    /// Read this part without a word, so that its text can be chosen with the mouse.
+    Scan(Rect),
     CopyText(String),
     Paste,
     /// This part of the screen goes to the editor.
@@ -158,8 +158,11 @@ struct Snip {
     /// The colour in the open panel, as hue, saturation and value: grey and black have no hue of their own to keep.
     pick: (f32, f32, f32),
     reading: Option<Reading>,
-    /// The words of the whole picture, once they are read, and the first and the last that are chosen.
+    /// The words of the picture, once they are read, and the first and the last that are chosen.
     words: Option<Vec<Word>>,
+    /// The part of the screen they are from, and the page and the part that are being read.
+    seen: Option<Rect>,
+    scanning: Option<(usize, Rect)>,
     picked: Option<(usize, usize)>,
     note: Option<String>,
     /// It is only said in passing: the tools stay where they are and can be used.
@@ -167,6 +170,8 @@ struct Snip {
     grab: Grab,
     at: Point,
     over: Option<Do>,
+    /// The button that is being explained.
+    hint: Option<Do>,
     /// The caret of the text shows at the moment.
     blink: bool,
     blurs: RefCell<Blurs>,
@@ -190,6 +195,7 @@ impl Snip {
             on,
             frame,
             window: false,
+            // Nothing is drawn by accident, and text can be taken from anywhere.
             tool: Tool::Move,
             kit,
             sketch: Sketch::default(),
@@ -202,12 +208,15 @@ impl Snip {
             pick: (0.0, 1.0, 1.0),
             reading: None,
             words: None,
+            seen: None,
+            scanning: None,
             picked: None,
             note: None,
             passing: false,
             grab: Grab::None,
             at: (-1.0, -1.0),
             over: None,
+            hint: None,
             blink: true,
             blurs: Default::default(),
             jobs: vec![],
@@ -231,6 +240,36 @@ impl Snip {
         } else {
             self.frame = Some(f);
         }
+    }
+    /// Whether the text in this part of the picture is known. The editor reads its whole picture at once.
+    fn known(&self, f: Rect) -> bool {
+        let within = |r: Rect| f.x >= r.x && f.y >= r.y && f.right() <= r.right() && f.bottom() <= r.bottom();
+        self.words.is_some() && (self.page().file || self.seen.is_some_and(within))
+    }
+    /// Read what is in the frame on the screen, so that its text can be chosen; one part after the other.
+    fn scan(&mut self) {
+        let Some(f) = self.frame else { return };
+        if self.page().file || self.scanning.is_some() || !matches!(self.grab, Grab::None) || self.known(f) {
+            return;
+        }
+        self.scanning = Some((self.on, f));
+        self.jobs.push(Job::Scan(f));
+    }
+    /// It has been read.
+    fn scanned(&mut self, words: Vec<Word>) {
+        let part = self.scanning.take();
+        if !self.page().file {
+            // Another part may have been chosen since, even on another screen.
+            let Some((_, r)) = part.filter(|p| p.0 == self.on && self.frame.is_some()) else { return self.scan() };
+            self.seen = Some(r);
+        }
+        self.words = Some(words);
+        // The numbers of the words are others now.
+        self.picked = None;
+        if matches!(self.grab, Grab::Pick(..)) {
+            self.grab = Grab::None;
+        }
+        self.scan();
     }
     fn style(&self, t: Tool) -> Style {
         let s = self.kit.style(t);
@@ -303,7 +342,10 @@ impl Snip {
         let (p, room) = (self.point(), self.page().room());
         let k = self.page().k;
         match &mut self.grab {
-            Grab::None => self.over = self.spot_at(at),
+            Grab::None => {
+                self.over = self.spot_at(at);
+                self.hint = self.hint.filter(|h| Some(*h) == self.over);
+            }
             Grab::Press(_) => self.over = self.spot_at(at),
             Grab::Frame(from, moved) => *moved |= (p.0 - from.0).hypot(p.1 - from.1) * k > MEANT,
             Grab::Pull(g) => {
@@ -376,6 +418,7 @@ impl Snip {
             return;
         }
         self.moved(page, at, shift);
+        self.hint = None;
         let p = self.point();
         let Some(frame) = self.frame else {
             self.grab = Grab::Frame(p, false);
@@ -420,7 +463,8 @@ impl Snip {
                     return self.rewrite(i);
                 }
                 self.grab = Grab::Mark(i, p);
-            } else if let Some(i) = self.word_at(p) {
+            } else if let Some(i) = self.word_at(p).filter(|_| !twice || self.page().file) {
+                // On the screen twice still copies the picture, wherever it is.
                 self.picked = twice.then_some((i, i));
                 self.grab = Grab::Pick(i, p, false);
             } else if inside && twice {
@@ -429,7 +473,7 @@ impl Snip {
                 self.grab = Grab::Shift(p, frame);
             } else if self.sketch.marks.is_empty() && !self.page().file {
                 // Nothing would be lost: choose another part.
-                self.frame = None;
+                (self.frame, self.words, self.seen) = (None, None, None);
                 self.grab = Grab::Frame(p, false);
             }
             return;
@@ -485,15 +529,17 @@ impl Snip {
             _ => {}
         }
         self.over = self.spot_at(self.at);
+        self.scan();
     }
     /// Whether something is being said that takes the place of the tools.
     fn waits(&self) -> bool {
         self.note.is_some() && !self.passing
     }
-    /// The right button: back to choosing, or away.
-    fn back(&mut self) {
+    /// The right button on a tool says what it is for. It closes nothing: that is easily pressed by mistake.
+    fn explain(&mut self) {
         if matches!(self.grab, Grab::None) && !self.waits() {
-            self.escape();
+            let d = self.spot_at(self.at).filter(|d| look::help(*d).is_some());
+            self.hint = if self.hint == d { None } else { d };
         }
     }
     /// The wheel makes thicker or thinner what is drawn next.
@@ -518,12 +564,16 @@ impl Snip {
         let dot = look::dot(f, g);
         (self.tool == Tool::Move || (p.0 - dot.0).hypot(p.1 - dot.1) <= reach).then_some(g)
     }
-    /// The word of the picture at a point, or the one beside a gap in its line.
+    /// The word under the pointer, a little beyond its edges too. Only Move chooses text: any other tool draws over it.
     fn word_at(&self, p: Point) -> Option<usize> {
+        if self.tool != Tool::Move {
+            return None;
+        }
         let (words, frame) = (self.words.as_ref()?, self.frame?);
         let i = reading::nearest(words, p.0, p.1)?;
         let r = words[i].at;
-        (frame.contains(p.0, p.1) && frame.contains(r.cx(), r.cy()) && r.inset(-0.4 * r.h, -0.25 * r.h).contains(p.0, p.1)).then_some(i)
+        let area = r.inset(-0.4 * r.h, -0.25 * r.h);
+        (frame.contains(p.0, p.1) && frame.contains(r.cx(), r.cy()) && area.contains(p.0, p.1)).then_some(i)
     }
     /// The words that are chosen in the picture itself, as text.
     fn picked_text(&self) -> Option<String> {
@@ -564,12 +614,12 @@ impl Snip {
             Cursor::Text
         } else if self.tool != Tool::Move {
             Cursor::Cross
-        } else if self.page().file && self.sketch.at(p, 3.0 / self.page().k).is_none() {
-            if self.word_at(p).is_some() {
-                Cursor::Text
-            } else {
-                Cursor::Arrow
-            }
+        } else if self.sketch.at(p, 3.0 / self.page().k).is_some() {
+            Cursor::Move
+        } else if self.word_at(p).is_some() {
+            Cursor::Text
+        } else if self.page().file {
+            Cursor::Arrow
         } else {
             Cursor::Move
         }
@@ -627,7 +677,7 @@ impl Snip {
                 (self.chosen, self.tool) = (None, Tool::Move);
                 self.reading = match (self.reading.take(), self.frame) {
                     // It has been read already.
-                    (None, Some(f)) if self.words.is_some() => {
+                    (None, Some(f)) if self.known(f) => {
                         let words: Vec<Word> = self.words.iter().flatten().filter(|w| f.contains(w.at.cx(), w.at.cy())).cloned().collect();
                         let last = words.len().saturating_sub(1);
                         Some(Reading::Done(words, 0, last))
@@ -725,7 +775,7 @@ impl Snip {
     // The keyboard.
 
     fn escape(&mut self) {
-        if self.pop.take().is_some() {
+        if self.hint.take().is_some() || self.pop.take().is_some() {
         } else if self.typing.is_some() {
             self.write();
         } else if self.reading.take().is_some() || self.picked.take().is_some() || self.chosen.take().is_some() {
@@ -775,7 +825,7 @@ impl Snip {
             VK_A if ctrl => {
                 if let Some(Reading::Done(w, a, b)) = &mut self.reading {
                     (*a, *b) = (0, w.len().saturating_sub(1));
-                } else if let Some(w) = self.words.as_ref().filter(|w| self.tool == Tool::Move && !w.is_empty()) {
+                } else if let Some(w) = self.words.as_ref().filter(|w| self.tool == Tool::Move && !w.is_empty() && self.frame.is_some_and(|f| self.known(f))) {
                     (self.chosen, self.picked) = (None, Some((0, w.len() - 1)));
                 }
             }
@@ -793,6 +843,7 @@ impl Snip {
                     self.sketch.replace(i, self.sketch.marks[i].moved(dx, dy));
                 } else if self.tool == Tool::Move && !self.page().file && self.reading.is_none() {
                     self.frame = self.frame.map(|f| shift_by(f, (0.0, 0.0), (dx, dy), room));
+                    self.scan();
                 }
             }
             _ => {}
@@ -927,7 +978,76 @@ mod tests {
     fn framed() -> Snip {
         let mut s = snip(false);
         drag(&mut s, (80.0, 40.0), (480.0, 240.0));
+        // Its text is read at once.
+        assert_eq!(std::mem::take(&mut s.jobs), [Job::Scan(rect(100.0, 50.0, 500.0, 250.0))]);
         s
+    }
+    #[test]
+    fn only_move_chooses_text() {
+        let mut s = framed();
+        // Nothing is in hand at first; a tool has to be taken.
+        assert_eq!((s.tool, snip(true).tool), (Tool::Move, Tool::Move));
+        let word = |text: &str, x| Word { text: text.into(), at: rect(x, 100.0, 50.0, 20.0), line: 0 };
+        s.scanned(vec![word("one", 200.0), word("two", 260.0), word("three", 320.0)]);
+        let (first, second) = ((180.0, 88.0), (228.0, 88.0));
+        for (n, t) in [Tool::Brush, Tool::Marker, Tool::Blur, Tool::Line, Tool::Arrow, Tool::Box].into_iter().enumerate() {
+            s.act(Do::Tool(t));
+            s.moved(0, first, false);
+            assert_eq!((s.cursor(), s.word_at(s.point())), (Cursor::Cross, None), "{t:?}");
+            // Shapes have to have a height.
+            drag(&mut s, first, (second.0, second.1 + 12.0));
+            assert_eq!((s.picked, s.sketch.marks.len()), (None, n + 1), "{t:?}");
+            s.key(VK_A.0, true, false);
+            assert_eq!(s.picked, None, "{t:?}");
+        }
+        // Without a tool in hand it can be chosen again.
+        while !s.sketch.marks.is_empty() {
+            s.act(Do::Undo);
+        }
+        s.act(Do::Tool(Tool::Move));
+        s.moved(0, first, false);
+        assert_eq!(s.cursor(), Cursor::Text);
+        drag(&mut s, first, second);
+        assert_eq!(s.picked_text().as_deref(), Some("one two"));
+    }
+    #[test]
+    fn choosing_text_in_the_frame_on_the_screen() {
+        let mut s = framed();
+        s.act(Do::Tool(Tool::Move));
+        let k = s.pages[0].k;
+        let on = |x: f32, y: f32| (x * k, y * k);
+        let word = |t: &str, x: f32| Word { text: t.into(), at: rect(x, 100.0, 50.0, 20.0), line: 0 };
+        s.moved(0, on(225.0, 110.0), false);
+        assert_eq!(s.cursor(), Cursor::Move, "nothing has been read yet");
+        s.scanned(vec![word("one", 200.0), word("two", 260.0), word("far", 700.0)]);
+        assert_eq!((s.cursor(), s.jobs.len()), (Cursor::Text, 0));
+        // Over text a drag chooses it, and the frame stays.
+        let was = s.frame;
+        drag(&mut s, on(225.0, 110.0), on(285.0, 110.0));
+        assert_eq!((s.frame, s.picked_text().as_deref()), (was, Some("one two")));
+        s.key(VK_C.0, true, false);
+        assert_eq!(std::mem::take(&mut s.jobs), [Job::CopyText("one two".into())]);
+        // The button knows them already.
+        press(&mut s, Do::Read);
+        assert!(s.jobs.is_empty() && matches!(&s.reading, Some(Reading::Done(w, ..)) if w.len() == 2));
+        press(&mut s, Do::Read);
+        // Twice copies the picture, even on a word.
+        s.pressed(0, on(225.0, 110.0), false, true);
+        s.released();
+        assert_eq!(std::mem::take(&mut s.jobs), [Job::Copy]);
+        // Beside the text it moves the frame, and what is new in it is read, one part at a time.
+        drag(&mut s, on(400.0, 200.0), on(440.0, 200.0));
+        assert!(s.frame != was && s.picked.is_none());
+        assert!(matches!(s.jobs[..], [Job::Scan(r)] if Some(r) == s.frame));
+        s.jobs.clear();
+        drag(&mut s, on(400.0, 200.0), on(440.0, 200.0));
+        assert!(s.jobs.is_empty(), "the last part is still being read");
+        s.scanned(vec![word("two", 260.0)]);
+        assert!(matches!(s.jobs[..], [Job::Scan(r)] if Some(r) == s.frame));
+        // Another part: the old words are not in it.
+        s.jobs.clear();
+        s.pressed(0, on(20.0, 20.0), false, false);
+        assert!(s.frame.is_none() && s.words.is_none());
     }
     #[test]
     fn choosing_a_part() {
@@ -941,6 +1061,8 @@ mod tests {
         let mut s = framed();
         drag(&mut s, (480.0, 240.0), (400.0, 160.0));
         assert_eq!(s.frame, Some(rect(100.0, 50.0, 400.0, 150.0)), "by a corner");
+        assert!(s.sketch.marks.is_empty());
+        s.act(Do::Tool(Tool::Move));
         drag(&mut s, (200.0, 100.0), (0.0, 100.0));
         assert_eq!(s.frame, Some(rect(0.0, 50.0, 400.0, 150.0)), "moved, but not off the screen");
         // A picture from a file is there whole.
@@ -999,6 +1121,30 @@ mod tests {
         assert!(s.place_of(Do::Layer(0)).is_some() && s.place_of(Do::Layer(8)).is_none());
         s.wheel(true);
         assert!(s.place_of(Do::Layer(0)).is_none());
+    }
+    #[test]
+    fn the_right_button_explains_and_closes_nothing() {
+        let mut s = framed();
+        let frame = s.frame;
+        let at = |s: &Snip, d: Do| s.place_of(d).unwrap().center_point();
+        let brush = Do::Tool(Tool::Brush);
+        let p = at(&s, brush);
+        s.moved(0, p, false);
+        s.explain();
+        assert_eq!(s.hint, Some(brush));
+        // Escape takes only that away, and so does another button under the pointer.
+        s.key(VK_ESCAPE.0, false, false);
+        assert_eq!((s.hint, s.frame), (None, frame));
+        s.explain();
+        let p = at(&s, Do::Read);
+        s.moved(0, p, false);
+        assert_eq!(s.hint, None);
+        for p in [(300.0, 150.0), (5.0, 5.0)] {
+            s.moved(0, p, false);
+            (0..5).for_each(|_| s.explain());
+        }
+        assert!(s.hint.is_none() && s.frame == frame && !s.jobs.iter().any(|j| matches!(j, Job::Close)));
+        assert!(Tool::ALL.into_iter().all(|t| look::help(Do::Tool(t)).is_some()));
     }
     #[test]
     fn said_in_passing() {
@@ -1116,6 +1262,7 @@ mod tests {
     #[test]
     fn choosing_text_in_the_picture_itself() {
         let mut s = snip(true);
+        s.act(Do::Tool(Tool::Move));
         let word = |t: &str, x: f32, line: usize| Word { text: t.into(), at: rect(x, 200.0 + 40.0 * line as f32, 50.0, 20.0), line };
         // The page shows the picture at a half, moved by 100 and 50.
         let on = |x: f32, y: f32| (100.0 + x / 2.0, 50.0 + y / 2.0);

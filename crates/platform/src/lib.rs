@@ -12,8 +12,10 @@ pub mod clipboard;
 pub mod dongles;
 pub mod elgato;
 pub mod files;
+pub mod heart;
 pub mod hid;
 pub mod image;
+pub mod jumps;
 pub mod keyboard;
 pub mod keys;
 pub mod launchers;
@@ -32,6 +34,7 @@ pub mod util;
 pub mod wallpaper;
 pub mod web;
 pub mod wins;
+pub mod worn;
 
 use std::sync::Arc;
 

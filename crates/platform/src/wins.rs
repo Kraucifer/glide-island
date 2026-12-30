@@ -358,12 +358,14 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }
 
-/// The windows one can see, front to back, each as it looks, without the invisible edges.
+/// The class of the menus of Windows.
+const MENU: &str = "#32768";
+/// The windows one can see, front to back, each as it looks, without the invisible edges; open menus too.
 pub fn frames() -> Vec<Rect> {
     unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
             let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !cloaked(h) && !overlay_style(ex) && !matches!(class(h).as_str(), "Progman" | "WorkerW") {
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !cloaked(h) && !matches!(class(h).as_str(), "Progman" | "WorkerW") && (!overlay_style(ex) || class(h) == MENU) {
                 let mut r = RECT::default();
                 if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() && r.right - r.left > 40 && r.bottom - r.top > 24 {
                     (*(l.0 as *mut Vec<Rect>)).push(from(r));

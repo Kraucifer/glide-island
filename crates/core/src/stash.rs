@@ -167,6 +167,10 @@ impl StashItem {
         let t = t.trim();
         (t.len() == 7 && t.starts_with('#')).then(|| Color::parse(t)).flatten()
     }
+    /// A login code that was not pinned.
+    fn passing(&self) -> bool {
+        matches!(self.kind, StashKind::Code { .. }) && !self.pinned
+    }
     /// The beginning of a text in one line.
     pub fn line(&self) -> String {
         let t = match &self.kind {
@@ -302,6 +306,21 @@ impl Stash {
         let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
         self.items = keep;
         images(&gone)
+    }
+    /// Without the login codes, unless somebody pinned one. True if there were any.
+    pub fn forget_codes(&mut self) -> bool {
+        let n = self.items.len();
+        self.items.retain(|i| !i.passing());
+        self.items.len() < n
+    }
+    /// What goes to the disk when login codes are not to be written there.
+    pub fn lasting(&self) -> std::borrow::Cow<'_, Stash> {
+        if !self.items.iter().any(StashItem::passing) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut s = self.clone();
+        s.forget_codes();
+        std::borrow::Cow::Owned(s)
     }
     /// Pinned things survive.
     pub fn clear(&mut self) -> Vec<String> {
@@ -480,6 +499,20 @@ mod tests {
         ] {
             assert_eq!(is_shot(program, keys), is, "{program}");
         }
+    }
+    #[test]
+    fn login_codes_can_stay_off_the_disk() {
+        let code = |c: &str| StashKind::Code { code: c.into(), from: "Bank".into() };
+        let mut s = Stash::default();
+        s.push(text("a"), 1, None);
+        assert!(matches!(s.lasting(), std::borrow::Cow::Borrowed(_)));
+        s.push(code("111222"), 2, None);
+        s.push(code("333444"), 3, None);
+        s.items[0].pinned = true;
+        let kept = serde_json::to_string(&s.lasting()).unwrap();
+        assert!(!kept.contains("111222") && kept.contains("333444") && s.items.len() == 3, "{kept}");
+        assert_eq!(serde_json::from_str::<Stash>(&kept).unwrap().next, 3, "the next one gets a number of its own");
+        assert!(s.forget_codes() && !s.forget_codes() && s.items.len() == 2);
     }
     #[test]
     fn reads_what_older_versions_wrote() {

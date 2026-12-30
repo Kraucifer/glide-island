@@ -61,8 +61,28 @@ impl Thumbs {
         }
         self.tree.as_ref()
     }
-    /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
-    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+    pub fn count(&self) -> usize {
+        self.shown.len()
+    }
+    /// Take away the pictures of all the windows that are not among these.
+    pub fn keep(&mut self, list: &[(isize, Rect)]) {
+        let (stay, go): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shown).into_iter().partition(|p| list.iter().any(|l| l.0 == p.source));
+        self.shown = stay;
+        if go.is_empty() {
+            return;
+        }
+        for p in go {
+            self.drop_pic(p);
+        }
+        if let Some(t) = &self.tree {
+            unsafe {
+                let _ = t.dev.Commit();
+            }
+        }
+    }
+    /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place, with
+    /// corners as round as what is drawn under it; `scale`: pixels to a unit of the interface.
+    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32, scale: f32) {
         if self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1) {
             return;
         }
@@ -73,7 +93,7 @@ impl Thumbs {
             let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
             let pic = match old.iter().position(same) {
                 Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius),
+                None => self.add(*source, *at, crate::painter::corner(radius, at.w / scale, at.h / scale) * scale),
             };
             self.shown.extend(pic);
         }
@@ -179,7 +199,7 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetTop2(0.0)?;
         clip.SetRight2(size.0)?;
         clip.SetBottom2(size.1)?;
-        let q = radius / k;
+        let q = (radius / k).min(size.0 / 2.0).min(size.1 / 2.0);
         clip.SetTopLeftRadiusX2(q)?;
         clip.SetTopLeftRadiusY2(q)?;
         clip.SetTopRightRadiusX2(q)?;

@@ -9,7 +9,7 @@ use crate::win;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::{rect, Rect};
-use smooth_platform::{audio, util, wins};
+use smooth_platform::{util, wins};
 
 /// One of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,10 @@ impl App {
         self.close_menu();
         self.shown.panel = None;
         self.shown.tip = None;
+        self.st.tried[2] = true;
+        if self.guide.is_some() {
+            self.after(crate::app::Tick::Guide, 500);
+        }
         let soft = std::mem::take(&mut self.soft);
         self.cancel(crate::app::Tick::Unhover);
         self.focus = None;
@@ -96,7 +100,9 @@ impl App {
         };
         let (sx, sy) = self.last;
         let under = util::monitor_at(sx, sy);
-        let known = self.screens.iter().any(|s| s.m.id == under);
+        // At the seam of two screens it holds on to the edge before it goes over.
+        let kept = self.loose(id).and_then(|l| self.screen(l.monitor)).is_some_and(|s| crate::layout::held_by(&s.m, (sx, sy)).is_some());
+        let known = !kept && self.screens.iter().any(|s| s.m.id == under);
         let Some(l) = self.loose_mut(id) else { return };
         let moved = known && l.monitor != under;
         if moved {
@@ -108,7 +114,7 @@ impl App {
         let to = (px - (x0 - at.x), py - (y0 - at.y));
         let what = self.loose(id).map(|l| l.what.clone()).unwrap_or(What::Home);
         let size = crate::views::size(&self.st, &self.gfx.shared, s.ctx.apart(), &what);
-        let room = crate::layout::room(&self.st, s.ctx);
+        let room = crate::layout::room_at(&self.st, s.ctx, rect(to.0, to.1, size.0, size.1));
         let stuck = crate::layout::near(room, crate::layout::keep_in(room, rect(to.0, to.1, size.0, size.1)), crate::layout::SNAP);
         if let Some(l) = self.loose_mut(id) {
             (l.at, l.stuck) = (to, stuck);
@@ -125,7 +131,7 @@ impl App {
         let Some(s) = self.screen(l.monitor) else { return };
         let Some(size) = s.surface(Slot::Loose(id)).map(|f| (f.rect.w, f.rect.h)) else { return };
         let r = crate::layout::loose(&self.st, s.ctx, l, size);
-        let stuck = if stretched { crate::layout::near(crate::layout::room(&self.st, s.ctx), r, 2.0) } else { l.stuck };
+        let stuck = if stretched { crate::layout::near(crate::layout::room_at(&self.st, s.ctx, r), r, 2.0) } else { l.stuck };
         if let Some(l) = self.loose_mut(id) {
             (l.at, l.stuck) = ((r.x, r.y), stuck);
         }
@@ -136,7 +142,7 @@ impl App {
         let Some(what) = self.loose(id).map(|l| l.what.clone()) else { return };
         let Some((least, most)) = crate::views::stretches(&self.st, &what) else { return };
         let ctx = self.screens[n].ctx;
-        let (room, top) = (crate::layout::room(&self.st, ctx), crate::views::top(&what));
+        let (room, top) = (crate::layout::room_at(&self.st, ctx, at), crate::views::top(&what));
         let inner = crate::views::inside(&self.st, ctx.apart(), &what);
         let far = if what == What::Start { 24.0 } else { 90.0 };
         let most = (most.0.min(ctx.w - 24.0), most.1.min(inner.h - far) + top);
@@ -258,10 +264,10 @@ impl App {
             What::Quick(_) => {
                 self.forget_password();
                 self.st.mixer = false;
-                let _ = self.to.audio.send(audio::Cmd::Watch(false));
             }
             _ => {}
         }
+        self.hear(None);
     }
     /// A screen went away: what was on it moves to another one.
     pub fn rescue(&mut self) {

@@ -5,6 +5,7 @@ mod away;
 mod clips;
 mod connect;
 mod drop;
+mod flow;
 mod guard;
 mod icons;
 mod input;
@@ -14,12 +15,13 @@ mod layout;
 mod logo;
 mod loose;
 mod loupe;
-mod mark;
 mod overlay;
 mod pick;
+mod planner;
 mod policy;
 mod render;
 mod search;
+mod sign;
 mod snip;
 mod state;
 mod surface;
@@ -54,7 +56,20 @@ fn main() {
     let first = arg(0);
     if matches!(
         first,
-        "--render" | "--check-glass" | "--check-tasks" | "--check-charge" | "--check-icon" | "--check-snip" | "--check-text" | "--check-clean" | "--shot" | "--help" | "-h" | "/?" | "--version"
+        "--render"
+            | "--check-glass"
+            | "--check-tasks"
+            | "--check-charge"
+            | "--check-worn"
+            | "--check-icon"
+            | "--check-snip"
+            | "--check-text"
+            | "--check-clean"
+            | "--shot"
+            | "--help"
+            | "-h"
+            | "/?"
+            | "--version"
     ) {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
@@ -68,7 +83,10 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_lang(util::system_look().lang);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" => run(first == "--try", false),
+        // Signing in: a task comes first, and the entry for programs that start with Windows long after it.
+        install::EARLY if !install::autostart() => {}
+        install::EARLY | install::LATE => run(false, true),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -89,6 +107,7 @@ fn main() {
         }
         "--check-tasks" => render::check_tasks(),
         "--check-charge" => render::check_charge(),
+        "--check-worn" => render::check_worn(arg(1)),
         "--check-icon" => render::check_icon(arg(1), arg(2)),
         "--snip" => {
             keep_crashes("snip-crash.txt");
@@ -164,9 +183,13 @@ fn keep_crashes(name: &'static str) {
     }));
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, signing_in: bool) {
     let since = Instant::now();
     while !guard::alone() {
+        // The task was faster, and nobody asked for the settings.
+        if signing_in {
+            return;
+        }
         // The other copy may be about to end. Then this one takes its place.
         match win::call(win::Call::Show) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
@@ -176,13 +199,25 @@ fn run(trial: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens, signing_in: signing_in.then_some(since) };
+    if signing_in {
+        // Before Windows has a taskbar there is nothing to take over, and a tray of ours would be in its way.
+        util::thread("fonts", || {
+            let _ = smooth_compose::Gfx::fonts();
+        });
+        taskbar::wait_for(Duration::from_secs(60));
+        let _ =
+            std::fs::write(util::data_dir().join("startup.txt"), format!("started {}\nwaited for the taskbar {} ms\n", util::now() - since.elapsed().as_secs() as i64, since.elapsed().as_millis()));
+    }
     if !trial {
-        // A copy that did not end properly may have left the taskbar hidden.
-        taskbar::give_back(PATIENCE);
+        // A copy that did not end properly may have left the taskbar hidden. At signing in it is about to be hidden anyway.
+        if !signing_in {
+            taskbar::give_back(PATIENCE);
+        }
         guard::start();
         if !how.hands_off && var("SMOOTH_HOME").is_none() {
             install::adopt_autostart();
+            install::hurry_autostart();
         }
     }
     keep_crashes("crash.txt");

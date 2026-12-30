@@ -27,15 +27,21 @@ fn tray_label(st: &State, i: usize) -> String {
     }
 }
 
+/// What a dragged icon of the tray goes by, before its key.
+pub const TRAY: &str = "tray-pin:";
+
 pub(super) fn toggle_pin(key: String) -> Act {
     Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     let tip = tray_label(ui.st, i);
+    let key = format!("{TRAY}{}", ui.st.tray[i].pin_key);
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
+    // It can be pulled onto the bar, along it and off it.
+    s.drag = Some(key);
     ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
@@ -46,7 +52,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 fn brightness_never_controls_a_different_screen() {
     let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
     let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
+    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
@@ -401,9 +407,10 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Tray => {
             for i in tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
-                let key = st.tray[i].pin_key.clone();
+                let pin = st.tray_pin(&st.tray[i].pin_key);
+                let on = pin.is_some();
+                let key = pin.unwrap_or_else(|| st.tray[i].pin_key.clone());
                 let label = tray_label(st, i);
-                let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
                 let pad = super::clear(12.0, 13.0, r.h);
                 ui.toggle(r, pad, 13.0, on, &label, toggle_pin(key));
@@ -548,7 +555,7 @@ mod tests {
     fn mixer_keeps_volume_and_tray_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
         let mut st = State::new(Default::default(), look);
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
         let closed = size(&st, ctx, Quick::Main);
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);

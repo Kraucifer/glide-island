@@ -615,7 +615,51 @@ fn whereabouts(place: &str) -> String {
     let (a, b): (String, String) = (place.chars().take(40).collect(), place.chars().skip(n - 58).collect());
     format!("{a}…{b}")
 }
-/// The lines under the name: hours, size, and what is still to be downloaded. What is not known is left out.
+/// The day a game was started last, with the year only when it is another one.
+fn last_day(utc: i64, today: i64) -> String {
+    use smooth_core::date::{Date, DAY};
+    if utc <= 0 {
+        return String::new();
+    }
+    let (day, now) = (Date::from_days(utc.div_euclid(DAY)), Date::from_days(today.div_euclid(DAY)));
+    match now.days() - day.days() {
+        i64::MIN..=0 => tr("Today").into(),
+        1 => tr("Yesterday").into(),
+        _ if day.y == now.y => smooth_core::i18n::day_month(day),
+        _ => format!("{} {}", smooth_core::i18n::day_month(day), day.y),
+    }
+}
+/// The same in little room, after something else.
+fn last_short(utc: i64, today: i64) -> String {
+    use smooth_core::date::{Date, DAY};
+    if utc <= 0 {
+        return String::new();
+    }
+    let (day, now) = (Date::from_days(utc.div_euclid(DAY)), Date::from_days(today.div_euclid(DAY)));
+    match now.days() - day.days() {
+        i64::MIN..=1 => last_day(utc, today).to_lowercase(),
+        _ => smooth_core::i18n::day_short(day, now),
+    }
+}
+/// What stands under the name of a cover: the size when they are sorted by it, else the hours, and with those
+/// played last in front also when that was. Without room for both the day stays, as they are in its order.
+fn below(ui: &Ui, i: &Item, w: f32, sizes: bool) -> String {
+    if sizes {
+        return weight(i);
+    }
+    let h = hours(i.minutes);
+    if ui.st.cfg.library.sort != GameSort::Recent || i.played <= 0 {
+        return h;
+    }
+    let day = last_short(smooth_platform::util::to_local(i.played), smooth_platform::util::local_now());
+    let both = format!("{h} · {day}");
+    if !h.is_empty() && ui.p.shared().measure(&both, 11.0, 400, None).0 <= w {
+        both
+    } else {
+        smooth_core::i18n::capital(&day)
+    }
+}
+/// The lines under the name: hours, the last start, size, and what is still to be downloaded. What is not known is left out.
 fn facts(i: &Item) -> Vec<(char, String)> {
     let state = if !i.ready {
         tr("not downloaded yet")
@@ -624,7 +668,10 @@ fn facts(i: &Item) -> Vec<(char, String)> {
     } else {
         ""
     };
-    let all = [(g::CLOCK, hours(i.minutes)), (g::DISK, weight(i)), (g::DOWNLOAD, state.to_string())];
+    let last = if i.played > 0 { smooth_platform::util::to_local(i.played) } else { 0 };
+    let last = last_day(last, smooth_platform::util::local_now());
+    let last = if last.is_empty() { last } else { format!("{}: {last}", tr("Last played")) };
+    let all = [(g::CLOCK, hours(i.minutes)), (g::CALENDAR, last), (g::DISK, weight(i)), (g::DOWNLOAD, state.to_string())];
     all.into_iter().filter(|l| !l.1.is_empty()).collect()
 }
 fn path_height(sh: &smooth_compose::painter::Shared, i: &Item) -> f32 {
@@ -737,7 +784,7 @@ fn cover(ui: &mut Ui, i: &Item, r: Rect, (left, wide): (f32, f32), sizes: bool) 
         badge(near.right() - side - 22.0, g::DOWNLOAD);
     }
     ui.center(&i.name, rect(r.x, q.bottom() + 5.0 + 4.0 * t, r.w, 18.0), 12.0, 400, if i.ready { c.text } else { c.faint });
-    ui.center(&if sizes { weight(i) } else { hours(i.minutes) }, rect(r.x, q.bottom() + 22.0 + 4.0 * t, r.w, 16.0), 11.0, 400, c.faint);
+    ui.center(&below(ui, i, r.w, sizes), rect(r.x, q.bottom() + 22.0 + 4.0 * t, r.w, 16.0), 11.0, 400, c.faint);
 }
 fn line(ui: &mut Ui, i: &Item, r: Rect, sizes: bool) {
     let (st, c) = (ui.st, ui.c);
@@ -852,7 +899,7 @@ mod tests {
     #[test]
     fn pinned_games_stand_apart() {
         let mut st = example();
-        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
         // Without any there is no panel.
         let plain = size(&st, ctx);
         assert!(sides(&st, plain).0.is_none() && rolls(&st, plain).is_empty());
@@ -923,7 +970,7 @@ mod tests {
         assert!(rolls(&st, (680.0, 620.0)).is_empty());
         for split in [GameSplit::Side, GameSplit::Stacked] {
             st.cfg.library.split = split;
-            let all = size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false });
+            let all = size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 });
             let (a, own) = parts(&st, all);
             let own = own.unwrap();
             assert!(a.right() < own.x || a.bottom() < own.y, "{split:?}");
@@ -942,6 +989,17 @@ mod tests {
         assert!(tipped(&st, "game:gone").is_none() && tipped(&st, "Game b").is_none());
         let far = whereabouts(&format!(r"D:\{}\game.exe", "я".repeat(300)));
         assert!(far.chars().count() == 99 && far.starts_with(r"D:\") && far.ends_with(r"\game.exe"));
+    }
+    #[test]
+    fn the_last_start_has_a_year_only_when_it_is_another() {
+        let day = |y, m, d| smooth_core::date::Date::new(y, m, d).days() * smooth_core::date::DAY + 3600;
+        let now = day(2026, 12, 28);
+        assert_eq!(last_day(0, now), "");
+        assert_eq!([last_day(now - 60, now), last_day(day(2026, 12, 27), now)], ["Today", "Yesterday"]);
+        assert!(last_day(day(2026, 5, 14), now).contains("14") && !last_day(day(2026, 5, 14), now).contains("2026"));
+        assert!(last_day(day(2024, 5, 14), now).contains("2024"));
+        assert_eq!([last_short(0, now), last_short(now - 60, now), last_short(day(2026, 12, 27), now)], ["", "today", "yesterday"]);
+        assert_eq!([last_short(day(2026, 11, 1), now), last_short(day(2024, 9, 4), now)], ["Nov 1", "Sep 2024"]);
     }
     #[test]
     fn hours_are_short() {

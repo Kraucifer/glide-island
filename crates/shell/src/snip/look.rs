@@ -331,7 +331,7 @@ impl Snip {
         // Text in the picture answers the pointer: its line lights up, and what is chosen is a stripe.
         if let (Some(words), Some(f)) = (&self.words, self.frame) {
             let (a, b) = self.picked.unwrap_or((1, 0));
-            let line = self.word_at(self.point()).filter(|_| matches!(self.grab, Grab::None) && self.cursor() == Cursor::Text && self.tool == Tool::Move).map(|i| words[i].line);
+            let line = self.word_at(self.point()).filter(|_| matches!(self.grab, Grab::None) && self.cursor() == Cursor::Text).map(|i| words[i].line);
             for (i, w) in words.iter().enumerate().filter(|(_, w)| f.contains(w.at.cx(), w.at.cy())) {
                 let on = i >= a && i <= b;
                 if on || line == Some(w.line) {
@@ -482,6 +482,9 @@ impl Snip {
             p.text(&color(s.color).hex().to_uppercase(), rect(r.x + 176.0, r.y + 108.0, 158.0, 28.0), style(12.0, 600, Align::Right, c.dim));
         }
         // What the button under the pointer is called, where it covers nothing.
+        if let Some((x, says)) = self.hint.and_then(|d| Some((b.places.iter().find(|x| x.act == d)?, help(d)?))) {
+            return self.paint_help(p, &b, x, says);
+        }
         let tip = b.places.iter().find(|x| Some(x.act) == self.over && !x.tip.is_empty()).filter(|_| matches!(self.grab, Grab::None));
         if let Some(x) = tip {
             let w = p.measure(&x.tip, 12.0, 500) + 20.0;
@@ -494,6 +497,30 @@ impl Snip {
                 p.text(&x.tip, r, style(12.0, 500, Align::Center, c.text));
             }
         }
+    }
+
+    /// What a button is for: its name, and a line or two below.
+    fn paint_help(&self, p: &mut Painter, b: &Board, x: &Place, says: &str) {
+        let c = self.pal;
+        let (tw, th) = self.fonts.measure(says, 12.5, 400, Some(260.0));
+        let w = tw.max(p.measure(&x.tip, 13.0, 600)).ceil() + 2.0;
+        let (w, h) = (w + 28.0, th.ceil() + 20.0 + 24.0);
+        let page = self.page();
+        let top = b.panels.iter().map(|q| q.0.y).fold(f32::MAX, f32::min);
+        let foot = b.panels.iter().map(|q| q.0.bottom()).fold(0.0, f32::max);
+        // Clear of all the panels, or else over what is above the button.
+        let y = if top - h - 6.0 >= 2.0 {
+            top - h - 6.0
+        } else if foot + h + 6.0 <= page.h - 2.0 {
+            foot + 6.0
+        } else {
+            (x.r.y - h - 10.0).max(2.0)
+        };
+        let r = rect((x.r.cx() - w / 2.0).clamp(EDGE, (page.w - EDGE - w).max(EDGE)).round(), y.round(), w, h);
+        self.glass(p, r, 14.0);
+        let mut q = r.inset(14.0, 12.0);
+        p.text(&x.tip, q.cut_top(20.0), style(13.0, 600, Align::Left, c.text));
+        p.text(says, q, TextStyle { wrap: true, ..style(12.5, 400, Align::Left, c.dim) });
     }
 
     fn paint_place(&self, p: &mut Painter, x: &Place, look: Option<(Tool, Style)>) {
@@ -671,6 +698,27 @@ fn stripe(page: &Page, words: &[Word], i: usize, on: bool) -> Rect {
 }
 fn style(size: f32, weight: u16, align: Align, color: Color) -> TextStyle {
     TextStyle { size, weight, align, color, wrap: false }
+}
+/// What a button does, for those whose name does not say it all.
+pub fn help(d: Do) -> Option<&'static str> {
+    Some(match d {
+        Do::Tool(t) => match t {
+            Tool::Move => tr("Moves and selects what is drawn. It also selects text right in the picture."),
+            Tool::Brush => tr("Draws freely by hand. With Shift the line is straight."),
+            Tool::Marker => tr("Marks what matters with a see-through line. With Shift it is straight."),
+            Tool::Line => tr("A straight line from point to point. With Shift it keeps to even angles."),
+            Tool::Arrow => tr("Points at something: drag towards it. With Shift it keeps to even angles."),
+            Tool::Box => tr("A frame around what matters. With Shift it is a square."),
+            Tool::Oval => tr("An oval around what matters. With Shift it is a circle."),
+            Tool::Text => tr("Click the place for the words and type."),
+            Tool::Number => tr("Each click puts the next number: handy for steps."),
+            Tool::Blur => tr("Brush over what others should not see: names, passwords, faces."),
+        },
+        Do::Read => tr("Finds the text in the picture so that you can copy it."),
+        Do::Pop(Pop::Seek) => tr("Finds the same or a similar picture on the internet."),
+        Do::Pop(Pop::Layers) => tr("Everything drawn, as a list: select, reorder or delete."),
+        _ => return None,
+    })
 }
 fn tool_name(t: Tool) -> &'static str {
     match t {

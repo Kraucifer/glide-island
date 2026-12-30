@@ -104,6 +104,23 @@ pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a
     by_exe.all(|id| id == first).then_some(first)
 }
 
+/// Does the sound of the program `exe` belong to the player that calls itself `source`? Players tell a file name
+/// (`Spotify.exe`), a short name (`Chrome`), or, from the Store, `Name_publisher!App`, whose folder has both.
+pub fn plays(source: &str, exe: &str) -> bool {
+    if source.is_empty() || exe.is_empty() {
+        return false;
+    }
+    let (source, exe) = (source.to_lowercase(), exe.to_lowercase());
+    let file = exe.rsplit('\\').next().unwrap_or(&exe);
+    if source == exe || source == file || file.strip_suffix(".exe") == Some(&source) {
+        return true;
+    }
+    source
+        .split_once('!')
+        .and_then(|(family, _)| family.rsplit_once('_'))
+        .is_some_and(|(name, by)| exe.split('\\').any(|dir| dir.strip_prefix(name).is_some_and(|rest| rest.starts_with('_')) && dir.ends_with(&format!("__{by}"))))
+}
+
 /// Something pinned to the Windows taskbar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shortcut {
@@ -240,6 +257,16 @@ mod tests {
         assert_eq!(media_owner("", [("task", "", "")].into_iter()), None);
     }
 
+    #[test]
+    fn whose_sound() {
+        let store = r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.250.1.0_x64__zpdnekdrzrea0\Spotify.exe";
+        assert!(plays("Spotify.exe", r"C:\Users\a\AppData\Roaming\Spotify\Spotify.exe"));
+        assert!(plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", store));
+        assert!(plays("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe") && plays("MSEdge", r"C:\Edge\msedge.exe"));
+        assert!(!plays("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", r"C:\Edge\msedge.exe"));
+        assert!(!plays("Spotify.exe", r"C:\Edge\msedge.exe") && !plays("", store) && !plays("Spotify.exe", ""));
+        assert!(!plays("Other.App_zpdnekdrzrea0!App", store), "another program of the same publisher");
+    }
     #[test]
     fn whose_window() {
         let apps = [

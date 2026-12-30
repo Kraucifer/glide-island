@@ -87,6 +87,76 @@ pub struct Shared {
 /// The size of a line of text, by its text, size and weight.
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
 
+/// How a range of characters of a page looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub from: usize,
+    pub to: usize,
+    pub size: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+}
+/// A page of text as it is laid out. Positions count characters.
+pub struct Leaf {
+    l: Option<IDWriteTextLayout>,
+    /// Where each character begins in UTF-16, and the end.
+    units: Vec<u32>,
+    line: f32,
+}
+impl Leaf {
+    fn unit(&self, at: usize) -> u32 {
+        self.units[at.min(self.units.len() - 1)]
+    }
+    fn range(&self, from: usize, to: usize) -> DWRITE_TEXT_RANGE {
+        let a = self.unit(from);
+        DWRITE_TEXT_RANGE { startPosition: a, length: self.unit(to).saturating_sub(a) }
+    }
+    pub fn height(&self) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        self.l.as_ref().map_or(0.0, |l| if unsafe { l.GetMetrics(&mut m) }.is_ok() { m.height } else { 0.0 })
+    }
+    /// Where a character is: its left edge, and the top and height of its line.
+    pub fn spot(&self, at: usize) -> (f32, f32, f32) {
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        match &self.l {
+            Some(l) if unsafe { l.HitTestTextPosition(self.unit(at), false, &mut x, &mut y, &mut m) }.is_ok() => (x, y, m.height),
+            _ => (0.0, 0.0, self.line),
+        }
+    }
+    /// Which character is at a point.
+    pub fn near(&self, (x, y): (f32, f32)) -> usize {
+        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+        let Some(l) = &self.l else { return 0 };
+        if unsafe { l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m) }.is_err() {
+            return 0;
+        }
+        let unit = m.textPosition + if trail.as_bool() { m.length } else { 0 };
+        let at = self.units[1..].iter().take_while(|u| **u <= unit).count();
+        // Past the end of a line means its end, not the beginning of the next one.
+        if trail.as_bool() && at > 0 && self.spot(at).1 > m.top + 1.0 {
+            at - 1
+        } else {
+            at
+        }
+    }
+    /// The boxes that cover these characters, line by line.
+    pub fn boxes(&self, (from, to): (usize, usize)) -> Vec<Rect> {
+        let Some(l) = &self.l else { return vec![] };
+        let at = self.range(from, to);
+        let (mut m, mut n) = (vec![DWRITE_HIT_TEST_METRICS::default(); 16], 0);
+        for _ in 0..2 {
+            if unsafe { l.HitTestTextRange(at.startPosition, at.length, 0.0, 0.0, Some(&mut m), &mut n) }.is_ok() {
+                m.truncate(n as usize);
+                return m.iter().map(|m| rect(m.left, m.top, m.width, m.height)).collect();
+            }
+            m.resize(n as usize, DWRITE_HIT_TEST_METRICS::default());
+        }
+        vec![]
+    }
+}
+
 impl Shared {
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
         unsafe {
@@ -173,6 +243,28 @@ impl Shared {
             w.insert(key, out);
         }
         out
+    }
+    /// A text broken into lines of a width, parts of it with a look of their own.
+    pub fn leaf(&self, text: &str, size: f32, w: f32, looks: &[Look]) -> Leaf {
+        let mut units = vec![0];
+        units.extend(text.chars().scan(0, |n, c| {
+            *n += c.len_utf16() as u32;
+            Some(*n)
+        }));
+        let leaf = Leaf { l: self.layout(text, size, 400, Some(w)).ok(), units, line: size * 1.4 };
+        if let Some(l) = &leaf.l {
+            for k in looks {
+                let at = leaf.range(k.from, k.to);
+                unsafe {
+                    let _ = k.size.map(|s| l.SetFontSize(s, at));
+                    let _ = k.bold.then(|| l.SetFontWeight(DWRITE_FONT_WEIGHT(600), at));
+                    let _ = k.italic.then(|| l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, at));
+                    let _ = k.underline.then(|| l.SetUnderline(true, at));
+                    let _ = k.strike.then(|| l.SetStrikethrough(true, at));
+                }
+            }
+        }
+        leaf
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
@@ -511,6 +603,16 @@ impl<'a> Painter<'a> {
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
+    /// A page of text, some of it in another colour.
+    pub fn leaf(&self, leaf: &Leaf, (x, y): (f32, f32), col: Color, others: &[(usize, usize)], other: Color) {
+        let (Some(l), Some(b), Some(o)) = (&leaf.l, self.brush(col), self.brush(other)) else { return };
+        unsafe {
+            for (from, to) in others {
+                let _ = l.SetDrawingEffect(&o, leaf.range(*from, *to));
+            }
+            self.dc.DrawTextLayout(v2(x, y), l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        }
+    }
     /// One line that fades out at its end instead of ending with an ellipsis, when it does not fit.
     pub fn text_fade(&self, s: &str, a: Rect, t: TextStyle) {
         if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
@@ -643,6 +745,160 @@ impl<'a> Painter<'a> {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None), extent: Default::default() };
         if let Some(img) = self.upload(&b) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
+        }
+    }
+}
+
+/// A shape of curves, ready to be painted.
+pub struct Outline(ID2D1PathGeometry1);
+/// Colours that change along a line, from one point to another.
+pub struct Blend<'a> {
+    pub stops: &'a [(f32, Color)],
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+}
+/// A blurred copy of a picture in one colour, that lies under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub down: f32,
+    pub blur: f32,
+    pub color: Color,
+}
+
+impl Painter<'_> {
+    /// Closed figures, each a point and then three for every curve.
+    pub fn outline(&self, figures: &[Vec<(f32, f32)>]) -> Option<Outline> {
+        let v = |p: &(f32, f32)| v2(p.0, p.1);
+        self.path(|s| unsafe {
+            s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            for f in figures.iter().filter(|f| f.len() > 3) {
+                s.BeginFigure(v(&f[0]), D2D1_FIGURE_BEGIN_FILLED);
+                let curves: Vec<_> = f[1..].as_chunks::<3>().0.iter().map(|[a, b, c]| D2D1_BEZIER_SEGMENT { point1: v(a), point2: v(b), point3: v(c) }).collect();
+                s.AddBeziers(&curves);
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+        })
+        .map(Outline)
+    }
+    pub fn fill_outline(&self, o: &Outline, b: &Blend) {
+        if let Some(b) = self.gradient(b.stops, b.from, b.to) {
+            unsafe { self.dc.FillGeometry(&o.0, &b, None) }
+        }
+    }
+    /// Its edge, `width` wide, half of it outside.
+    pub fn stroke_outline(&self, o: &Outline, b: &Blend, width: f32) {
+        if let Some(b) = self.gradient(b.stops, b.from, b.to) {
+            unsafe { self.dc.DrawGeometry(&o.0, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// Only what lies inside the shape is seen of what is drawn.
+    pub fn within(&self, o: &Outline, draw: impl FnOnce()) {
+        self.masked(&o.0, draw)
+    }
+    /// Only what lies outside a rounded box is seen of what is drawn.
+    pub fn outside(&self, a: Rect, radius: f32, draw: impl FnOnce()) {
+        let far = 4.0 * a.w.max(a.h);
+        let group = unsafe {
+            let hole = self.gfx.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius });
+            let all = self.gfx.factory.CreateRectangleGeometry(&r(a.inset(-far, -far)));
+            match (hole, all) {
+                (Ok(h), Ok(a)) => match (h.cast(), a.cast()) {
+                    (Ok(h), Ok(a)) => self.gfx.factory.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(h), Some(a)]).ok(),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if let Some(g) = group {
+            self.masked(&g, draw)
+        }
+    }
+    /// A rounded box with colours that change along any line.
+    pub fn fill_blend(&self, a: Rect, radius: f32, b: &Blend) {
+        let q = corner(radius, a.w, a.h).min(a.w / 2.0).min(a.h / 2.0);
+        if let Some(b) = self.gradient(b.stops, b.from, b.to) {
+            unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
+        }
+    }
+    fn masked(&self, g: &impl Interface, draw: impl FnOnce()) {
+        let Ok(g) = g.cast::<ID2D1Geometry>() else { return };
+        unsafe {
+            let all = D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX };
+            let mut l = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: all,
+                geometricMask: std::mem::ManuallyDrop::new(Some(g)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dc.PushLayer(&l, None);
+            std::mem::ManuallyDrop::drop(&mut l.geometricMask);
+            draw();
+            self.dc.PopLayer();
+        }
+    }
+    /// Lay blurred copies of what is drawn under it, each made of the picture with those before it. All of it
+    /// lies inside `area`. Without `whole` only the copies are painted.
+    pub fn lit(&self, area: Rect, shades: &[Shade], whole: bool, draw: impl Fn(&Painter)) {
+        let done = !shades.is_empty() && self.shaded(area, shades, whole, &draw).is_ok();
+        if !done && whole {
+            draw(self);
+        }
+    }
+    fn shaded(&self, area: Rect, shades: &[Shade], whole: bool, draw: &impl Fn(&Painter)) -> Result<()> {
+        // In whole pixels of the surface.
+        let (x, y) = ((self.base.M31 + area.x * self.scale).floor(), (self.base.M32 + area.y * self.scale).floor());
+        let (w, h) = ((area.w * self.scale).ceil() as u32 + 1, (area.h * self.scale).ceil() as u32 + 1);
+        unsafe {
+            let dc = self.gfx.context()?;
+            let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let sheet = |paint: &dyn Fn()| -> Result<ID2D1Bitmap1> {
+                let b = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props)?;
+                dc.SetTarget(&b);
+                dc.BeginDraw();
+                dc.SetTransform(&Matrix3x2::identity());
+                dc.Clear(None);
+                paint();
+                dc.EndDraw(None, None)?;
+                dc.SetTarget(None);
+                Ok(b)
+            };
+            let base = Matrix3x2 { M31: self.base.M31 - x, M32: self.base.M32 - y, ..self.base };
+            let mut all = sheet(&|| {
+                dc.SetTransform(&base);
+                let mut p = Painter::new(&dc, self.gfx, base, self.scale, self.size);
+                p.seen = area;
+                draw(&p)
+            })?;
+            let put = |dc: &ID2D1DeviceContext, i: &ID2D1Image, at: Vector2| dc.DrawImage(i, Some(&at), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            let mut copies = vec![];
+            for (n, s) in shades.iter().enumerate() {
+                let e = self.dc.CreateEffect(&CLSID_D2D1Shadow)?;
+                e.SetInput(0, &all, true);
+                let c = [s.color.r, s.color.g, s.color.b, s.color.a].map(f32::to_ne_bytes).concat();
+                e.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(s.blur * self.scale).to_ne_bytes())?;
+                e.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &c)?;
+                let (copy, at) = (e.GetOutput()?, v2(0.0, s.down * self.scale));
+                if whole || n + 1 < shades.len() {
+                    let under: ID2D1Image = all.cast()?;
+                    all = sheet(&|| {
+                        put(&dc, &copy, at);
+                        put(&dc, &under, v2(0.0, 0.0));
+                    })?;
+                }
+                copies.push((copy, at));
+            }
+            self.dc.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: x, M32: y });
+            if whole {
+                put(self.dc, &all.cast()?, v2(0.0, 0.0));
+            } else {
+                copies.iter().rev().for_each(|(copy, at)| put(self.dc, copy, *at));
+            }
+            self.dc.SetTransform(&self.base);
+            Ok(())
         }
     }
 }

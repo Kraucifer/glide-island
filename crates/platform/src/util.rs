@@ -56,6 +56,10 @@ fn folder_in(base: &std::path::Path) -> PathBuf {
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
+/// The same in milliseconds.
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
 const EPOCH: i64 = 11_644_473_600;
 /// Seconds of local time for a moment in UTC, daylight saving included.
 pub fn to_local(utc: i64) -> i64 {
@@ -67,6 +71,18 @@ pub fn to_local(utc: i64) -> i64 {
             return utc;
         }
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+    }
+}
+/// A day in figures, the way it is written in the regional settings of Windows: 31.12.2026.
+pub fn short_date(y: i32, m: u8, d: u8) -> String {
+    use windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE};
+    let t = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, ..Default::default() };
+    let mut buf = [0u16; 80];
+    let n = unsafe { GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&t), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
+    if n > 1 {
+        String::from_utf16_lossy(&buf[..n as usize - 1])
+    } else {
+        format!("{d:02}.{m:02}.{y}")
     }
 }
 pub fn local_now() -> i64 {
@@ -324,6 +340,32 @@ pub fn user_name() -> String {
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+/// The picture of the Windows account, as a file; Windows keeps it in several sizes. Only looked up, never changed.
+pub fn account_picture() -> Option<String> {
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{}", user_sid()?);
+    ["Image240", "Image208", "Image192", "Image424", "Image448", "Image1080", "Image96"].iter().find_map(|n| {
+        let p = reg_text(HKEY_LOCAL_MACHINE, &key, n)?;
+        std::path::Path::new(&p).is_file().then_some(p)
+    })
+}
+fn user_sid() -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        // Aligned for the structure, and large enough for the longest SID after it.
+        let (mut b, mut n) = ([0u64; 16], 0u32);
+        let got = GetTokenInformation(token, TokenUser, Some(b.as_mut_ptr() as _), size_of_val(&b) as u32, &mut n);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW((*(b.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s).ok()?;
+        let out = text(s.as_wide());
+        let _ = LocalFree(Some(HLOCAL(s.0 as _)));
+        Some(out)
+    }
 }
 
 pub mod session {

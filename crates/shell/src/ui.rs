@@ -26,7 +26,13 @@ pub mod g {
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';
+    pub const SHUFFLE: char = '\u{E8B1}';
+    pub const REPEAT_ONE: char = '\u{E8ED}';
+    pub const HEART: char = '\u{EB51}';
+    pub const HEART_FULL: char = '\u{EB52}';
+    pub const WORDS: char = '\u{ED1E}';
     pub const BELL: char = '\u{EA8F}';
+    pub const NOTE: char = '\u{E70B}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
     pub const DOWNLOAD: char = '\u{E896}';
@@ -49,9 +55,14 @@ pub mod g {
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
+    /// A blank page: a file of any kind.
+    pub const PAGE: char = '\u{E7C3}';
+    /// A page with words on it: a document.
+    pub const ARTICLE: char = '\u{F000}';
+    pub const VIDEO: char = '\u{E714}';
+    pub const MUSIC: char = '\u{EC4F}';
     pub const GLOBE: char = '\u{E774}';
     pub const CALC: char = '\u{E8EF}';
-    pub const CROP: char = '\u{E7A8}';
     pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
@@ -100,6 +111,14 @@ pub mod g {
     pub const TASKBAR: char = '\u{E75B}';
     pub const RENAME: char = '\u{E8AC}';
     pub const MOUSE: char = '\u{E962}';
+    pub const FLAG: char = '\u{E7C1}';
+    pub const REPEAT: char = '\u{E8EE}';
+    pub const TAG: char = '\u{E8EC}';
+    pub const BULLETS: char = '\u{E8FD}';
+    pub const CHECKS: char = '\u{E9D5}';
+    pub const SNOOZE: char = '\u{EC92}';
+    /// Not a letter of the font: the sign of the program.
+    pub const LOGO: char = '\u{3}';
     pub const GAMEPAD: char = '\u{E7FC}';
     pub const PHONE: char = '\u{E8EA}';
     pub const LIST: char = '\u{EA37}';
@@ -107,6 +126,7 @@ pub mod g {
     /// A character and the letter A: languages.
     pub const LANGUAGE: char = '\u{E775}';
     pub const POPOUT: char = '\u{E8A7}';
+    pub const CUT: char = '\u{E8C6}';
     // The sections of the settings, in the list on the left.
     pub const THEME: char = '\u{E7A1}';
     pub const DROP: char = '\u{EB42}';
@@ -172,14 +192,20 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
-    /// The mark of Start.
-    Mark,
-    /// One piece of the sign of the program, animated independently.
-    Logo(crate::logo::Part),
+    /// The sign of Start, which flows from shape to shape.
+    Flow(Rc<crate::sign::Paints>, smooth_core::config::StartSign),
+    /// The sign of the program.
+    Logo,
     /// Our own settings among the apps.
     Gear,
     /// A sign of its own that glides from place to place: how large and of which colour.
     Glyph(char, f32, Color),
+}
+impl Drawn {
+    /// Whether it is a part of the Start button.
+    pub fn of_start(&self) -> bool {
+        matches!(self, Drawn::Flow(..))
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -188,8 +214,9 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Glyph(a, x, c), Drawn::Glyph(b, y, d)) => a == b && x == y && c == d,
-            (Drawn::Logo(a), Drawn::Logo(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) | (Drawn::Gear, Drawn::Gear) => true,
+            (Drawn::Logo, Drawn::Logo) => true,
+            (Drawn::Flow(a, x), Drawn::Flow(b, y)) => a == b && x == y,
+            (Drawn::Gear, Drawn::Gear) => true,
             _ => false,
         }
     }
@@ -220,6 +247,21 @@ pub struct Out {
 }
 
 impl Out {
+    /// Forget all whose middle is above or below this place.
+    pub fn keep(&mut self, a: Rect) {
+        let there = |r: &Rect| r.cy() >= a.y && r.cy() <= a.bottom();
+        let Out { spots, body: _, caret, ring, sprites, pill, rolled, wave, thumbs, marquee, edits, rows: _ } = self;
+        spots.retain(|s| there(&s.r));
+        sprites.retain(|s| there(&s.r));
+        thumbs.retain(|t| there(&t.1));
+        edits.retain(|e| there(&e.1));
+        caret.take_if(|r| !there(r));
+        ring.take_if(|r| !there(&r.0));
+        pill.take_if(|r| !there(&r.0));
+        rolled.take_if(|r| !there(&r.1));
+        wave.take_if(|r| !there(&r.0));
+        marquee.take_if(|r| !there(&r.0));
+    }
     /// Everything `dy` further down.
     pub fn shift(&mut self, dy: f32) {
         let Out { spots, body, caret, ring, sprites, pill, rolled, wave, thumbs, marquee, edits, rows: _ } = self;
@@ -250,6 +292,8 @@ pub struct Ctx {
     pub h: f32,
     /// The view is a window pulled away from the bar.
     pub loose: bool,
+    /// How much of its longest name the pill gives up, so that the programs have room.
+    pub slim: f32,
 }
 impl Ctx {
     /// For a window pulled away from the bar.
@@ -261,8 +305,6 @@ impl Ctx {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Primary,
-    /// The accent deep enough for white letters, whatever the accent.
-    White,
     Normal,
     Quiet,
 }
@@ -338,7 +380,6 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
         let (bg, fg) = match kind {
             Kind::Primary => (self.c.accent, self.c.on_accent),
-            Kind::White => (smooth_core::color::under_white(self.c.accent), Color::WHITE),
             Kind::Normal => (self.c.track, self.c.text),
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
@@ -435,14 +476,16 @@ impl<'a, 'p> Ui<'a, 'p> {
         let on = self.st.field == Some(f);
         let secret = f.secret();
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
-        let shown = mask(t.text.clone());
+        let shown = mask(if on { t.shown() } else { t.text.clone() });
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
-        let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
-        let caret = x(t.caret);
+        let x = |at: usize| self.p.measure(&shown.chars().take(at).collect::<String>(), size, 400);
+        let caret = x(if on { t.shown_caret() } else { t.caret });
+        // What an input method is still putting together is underlined.
+        let composed = t.composed_at().filter(|_| on).map(|(l, r)| (x(l), x(r)));
         let marked = t.selection();
-        let marked = (marked.0 != marked.1).then(|| (x(marked.0), x(marked.1)));
+        let marked = (marked.0 != marked.1 && composed.is_none()).then(|| (x(marked.0), x(marked.1)));
         // Keep the caret in view.
         let shift = (caret - a.w + 4.0).max(0.0);
         self.out.edits.push((f, rect(a.x - shift, a.y, a.w + shift, a.h), size));
@@ -453,9 +496,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         if !shown.is_empty() {
             self.text(&shown, rect(a.x - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.text);
         }
+        if let Some((l, r)) = composed {
+            self.p.fill(rect(a.x + l - shift, a.cy() + size * 0.65, r - l, 1.5), 0.75, self.c.accent);
+        }
         self.p.unclip();
         if on {
             self.out.caret = Some(rect(a.x + caret - shift, a.cy() - size * 0.7, 1.6, size * 1.4));
+        }
+    }
+    /// An icon of the font, or the sign of the program.
+    pub fn glyph(&self, glyph: char, r: Rect, size: f32, col: Color) {
+        if glyph == g::LOGO {
+            crate::logo::draw(self.st, self.p, r.center(size * 1.4, size * 1.4));
+        } else {
+            self.p.icon(glyph, r, size, col);
         }
     }
     /// Draw an app or file picture, or its first letter until it arrives.
@@ -477,10 +531,26 @@ impl<'a, 'p> Ui<'a, 'p> {
             },
         }
     }
+    /// Whoever uses this computer: their picture in a circle, or the first letter of their name.
+    pub fn me(&self, r: Rect) {
+        if let Some(b) = self.st.me() {
+            return self.p.image(&b, r, r.h / 2.0, 1.0);
+        }
+        let name = if self.st.user.is_empty() { &self.st.cfg.general.name } else { &self.st.user };
+        let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
+        self.p.fill(r, r.h / 2.0, self.c.accent);
+        self.center(&initial, r, r.h * 0.45, 600, self.c.on_accent);
+    }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
     /// Whoever a notification is from, `size` large; a colour that was picked shows itself.
     pub fn told_by(&mut self, n: &smooth_platform::notify::Note, r: Rect, size: f32) {
         let own = r.center(size - 4.0, size - 4.0);
+        if let Some((_, _, end)) = self.st.hidden.filter(|_| crate::views::bar::agreed(self.st)) {
+            // The seconds that are left to think better of it.
+            let left = (end.saturating_duration_since(std::time::Instant::now()).as_millis().div_ceil(1000) as f32).max(1.0);
+            self.p.ring(own.cx(), own.cy(), own.w.min(own.h) / 2.0 - 1.5, 3.0, left / crate::acts::HIDDEN.as_secs_f32(), self.c.accent, self.c.track);
+            return self.center(&left.to_string(), own, 14.0, 600, self.c.text);
+        }
         match Color::parse(&n.body) {
             _ if !n.aumid.is_empty() || n.face.is_some() => self.sender(n, r.center(size, size)),
             Some(picked) => self.p.fill(own, 9.0, picked),
@@ -527,8 +597,8 @@ pub fn draw_sprite(p: &Painter, st: &State, d: &Drawn, r: Rect) {
             p.fill_gradient(q, q.h * 0.28, &[(0.0, c.accent.mix(Color::WHITE, 0.18)), (1.0, c.accent.mix(Color::BLACK, 0.22))], false);
             p.icon(g::SETTINGS, q, q.h * 0.62, Color::WHITE);
         }
-        Drawn::Mark => crate::mark::draw(st, st.cfg.bar.start_icon, p, r),
-        Drawn::Logo(part) => crate::logo::draw_part(st, *part, p, r),
+        Drawn::Flow(paints, sign) => crate::sign::draw(p, paints, &crate::sign::still(*sign, paints.look(), false), r, true),
+        Drawn::Logo => crate::logo::draw(st, p, r),
     }
 }
 

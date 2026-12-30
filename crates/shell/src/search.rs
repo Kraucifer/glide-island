@@ -4,6 +4,7 @@ use crate::ui::g;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
+use smooth_platform::files::Only;
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -94,6 +95,37 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// The name and the sign of what the search can be narrowed to.
+pub fn only_name(o: Only) -> (&'static str, char) {
+    match o {
+        Only::All => (tr("All"), g::SEARCH),
+        Only::Apps => (tr("Apps"), g::GRID),
+        Only::Files => (tr("Files"), g::PAGE),
+        Only::Folders => (tr("Folders"), g::FOLDER),
+        Only::Documents => (tr("Documents"), g::ARTICLE),
+        Only::Pictures => (tr("Pictures"), g::PICTURE),
+        Only::Videos => (tr("Videos"), g::VIDEO),
+        Only::Music => (tr("Music"), g::MUSIC),
+    }
+}
+/// The kind after this one, or before it, round and round.
+pub fn next_only(o: Only, back: bool) -> Only {
+    let (n, i) = (Only::ALL.len(), Only::ALL.iter().position(|x| *x == o).unwrap_or(0));
+    Only::ALL[(i + if back { n - 1 } else { 1 }) % n]
+}
+/// Whether there is anything to ask the index for. One letter is too little, unless one kind is meant.
+pub fn wants_files(st: &State, q: &str) -> bool {
+    st.cfg.search.files && st.only != Only::Apps && q.chars().count() >= if st.only == Only::All { 2 } else { 1 }
+}
+fn meant(only: Only, h: &Hit) -> bool {
+    match (&h.act, &h.icon) {
+        _ if only == Only::All => true,
+        (Act::Launch(_), _) => only == Only::Apps,
+        (_, IconRef::File(p)) => only.takes(p, h.kind == tr("Folder")),
+        _ => false,
+    }
+}
+
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -130,7 +162,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 14] = [
+    let commands: [(&'static str, char, Act); 17] = [
+        ("Notes", g::NOTE, Act::Planner(PlannerTab::Notes)),
+        ("Reminders", g::BELL, Act::Planner(PlannerTab::Reminders)),
+        ("Show desktop", g::SCREEN, Act::Desktop),
         ("Maps", g::GLOBE, Act::Maps(String::new())),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -172,17 +207,18 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let e = st.cfg.search.engine;
     v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    v.retain(|h| meant(st.only, h));
     sort(&mut v);
     v
 }
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
-/// Recompute search results after the app list changed, keeping file hits that arrived earlier.
+/// Recompute search results after the app list or the kind changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !v.is_empty() {
-        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
+    if !query.trim().is_empty() {
+        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_)) && meant(st.only, h)).cloned());
         sort(&mut v);
     }
     v
@@ -255,6 +291,48 @@ mod tests {
         assert!(all.len() > 300);
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
+    }
+    #[test]
+    fn a_kind_leaves_out_all_others() {
+        let mut st = state();
+        let file = |name: &str, folder| file_hit(&smooth_platform::files::Hit { name: name.into(), path: format!(r"C:\Trip\{name}"), folder });
+        let mut all = results(&st, "not");
+        all.extend([file("note.jpg", false), file("note.mp4", false), file("note.pdf", false), file("note.mp3", false), file("note.zip", false), file("note", true)]);
+        let mut found = |only: Only| {
+            st.only = only;
+            let mut v: Vec<_> = refresh(&st, "not", &all).into_iter().map(|h| h.title).collect();
+            v.sort();
+            v
+        };
+        assert!(found(Only::All).len() > 8);
+        assert_eq!(found(Only::Apps), ["Notepad", "Notion"]);
+        assert_eq!(found(Only::Pictures), ["note.jpg"]);
+        assert_eq!(found(Only::Videos), ["note.mp4"]);
+        assert_eq!(found(Only::Documents), ["note.pdf"]);
+        assert_eq!(found(Only::Music), ["note.mp3"]);
+        assert_eq!(found(Only::Folders), ["note"]);
+        assert_eq!(found(Only::Files).len(), 5);
+    }
+    #[test]
+    fn files_are_asked_for_when_they_are_meant() {
+        let mut st = state();
+        let mut wants = |only, q: &str| {
+            st.only = only;
+            wants_files(&st, q)
+        };
+        assert!(wants(Only::All, "ab") && !wants(Only::All, "a"));
+        assert!(wants(Only::Pictures, "a") && !wants(Only::Pictures, ""));
+        assert!(!wants(Only::Apps, "ab"));
+        st.cfg.search.files = false;
+        assert!(!wants_files(&st, "ab"));
+    }
+    #[test]
+    fn the_kinds_go_round_both_ways() {
+        for o in Only::ALL {
+            assert_eq!(next_only(next_only(o, false), true), o);
+        }
+        assert_eq!(next_only(Only::Music, false), Only::All);
+        assert_eq!(next_only(Only::All, true), Only::Music);
     }
     #[test]
     fn the_web_is_always_an_option() {

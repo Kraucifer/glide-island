@@ -156,6 +156,30 @@ pub struct Air {
     /// When it was measured, in UTC seconds.
     pub at: i64,
 }
+/// What is in the air around the town, as the model of Open-Meteo has it, in micrograms per cubic metre.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AirMore {
+    /// PM2.5, PM10, ozone, nitrogen dioxide, sulphur dioxide and carbon monoxide; none where the model has no number.
+    pub parts: [Option<f32>; 6],
+    /// The index of the US over the last 24 hours, on average.
+    pub day: Option<u32>,
+}
+impl AirMore {
+    pub const NAMES: [&str; 6] = ["PM2.5", "PM10", "O\u{2083}", "NO\u{2082}", "SO\u{2082}", "CO"];
+    /// What the WHO advises to stay under within a day, or within 8 hours for ozone (2021).
+    pub const NORMS: [f32; 6] = [15.0, 45.0, 100.0, 25.0, 40.0, 4000.0];
+}
+pub fn air_more(json: &str) -> Option<AirMore> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let now = &v["current"];
+    let parts = ["pm2_5", "pm10", "ozone", "nitrogen_dioxide", "sulphur_dioxide", "carbon_monoxide"].map(|k| now[k].as_f64().map(|n| n as f32).filter(|n| n.is_finite() && *n >= 0.0));
+    // The hours come in the time of the town, and so does the one that is now.
+    let (hours, index) = (v["hourly"]["time"].as_array()?, v["hourly"]["us_aqi"].as_array()?);
+    let until = hours.iter().position(|h| h.as_str().is_some() && h.as_str() == now["time"].as_str()).map_or(0, |n| n + 1).min(index.len());
+    let last: Vec<f64> = index[until.saturating_sub(24)..until].iter().filter_map(Value::as_f64).collect();
+    let day = (last.len() >= 12).then(|| (last.iter().sum::<f64>() / last.len() as f64).round() as u32);
+    (day.is_some() || parts.iter().any(Option::is_some)).then_some(AirMore { parts, day })
+}
 /// Why there is nothing to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AirTrouble {
@@ -351,6 +375,31 @@ mod tests {
         );
         assert_eq!(t[1].region, "Ontario, Canada");
         assert!(towns("{}").is_empty() && towns("x").is_empty());
+    }
+    #[test]
+    fn reads_what_is_in_the_air() {
+        let hours: Vec<String> = (0..48).map(|h| format!("\"2026-12-{}T{:02}:00\"", 29 + h / 24, h % 24)).collect();
+        // Until now 10 in the hours before the last day, then 40; what is still to come does not count.
+        let index: Vec<String> = (0..48)
+            .map(|h| {
+                if h < 17 {
+                    "10"
+                } else if h <= 40 {
+                    "40"
+                } else {
+                    "300"
+                }
+                .to_string()
+            })
+            .collect();
+        let json = format!(
+            r#"{{"current":{{"time":"2026-12-30T16:00","pm2_5":4.0,"pm10":5.9,"ozone":52,"nitrogen_dioxide":14.2,"sulphur_dioxide":null}},"hourly":{{"time":[{}],"us_aqi":[{}]}}}}"#,
+            hours.join(","),
+            index.join(",")
+        );
+        let a = air_more(&json).unwrap();
+        assert_eq!((a.parts, a.day), ([Some(4.0), Some(5.9), Some(52.0), Some(14.2), None, None], Some(40)));
+        assert!(air_more("{}").is_none() && air_more("<html>").is_none());
     }
     #[test]
     fn reads_the_air() {

@@ -23,7 +23,7 @@ use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: PCWSTR = w!("SmoothSnip");
+pub const CLASS: PCWSTR = w!("SmoothSnip");
 const EDITOR: PCWSTR = w!("SmoothSnipEditor");
 /// The smallest the editor gets, in units: all its panels fit.
 const LEAST: (f32, f32) = (690.0, 420.0);
@@ -35,17 +35,30 @@ const SCANNED: u32 = WM_APP + 3;
 const SENT: u32 = WM_APP + 2;
 /// The colour of the interface, from the program that starts this one: it may come from the wallpaper.
 const ACCENT: &str = "SMOOTH_ACCENT";
+/// What the bar has on the screens, front to back: all of it is in one window as large as the screen.
+const PLACES: &str = "SMOOTH_PLACES";
 /// Pages for the browser that hand a picture to a search.
 const SEEK: &str = "smooth-search-";
 /// Searches look at no more than this, along the longer side.
 const ENOUGH: u32 = 1600;
 
 /// Open the tool from the bar, over the screen or for a picture in a file.
-pub fn start(accent: Color, picture: Option<&str>) -> bool {
+pub fn start(accent: Color, picture: Option<&str>, places: &[Rect]) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     // It has to come to the front, and only who is there may let it.
     wins::let_forward();
-    std::process::Command::new(exe).arg("--snip").args(picture).env(ACCENT, accent.hex()).spawn().is_ok()
+    std::process::Command::new(exe).arg("--snip").args(picture).env(ACCENT, accent.hex()).env(PLACES, told(places)).spawn().is_ok()
+}
+
+fn told(places: &[Rect]) -> String {
+    places.iter().map(|r| format!("{} {} {} {}", r.x, r.y, r.w, r.h)).collect::<Vec<_>>().join(";")
+}
+fn places(s: &str) -> Vec<Rect> {
+    let one = |t: &str| {
+        let v: Vec<f32> = t.split(' ').filter_map(|n| n.parse().ok()).filter(|n: &f32| n.is_finite()).collect();
+        matches!(v[..], [_, _, w, h] if w > 0.0 && h > 0.0).then(|| rect(v[0], v[1], v[2], v[3]))
+    };
+    s.split(';').filter_map(one).collect()
 }
 
 thread_local! {
@@ -103,14 +116,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = ValidateRect(Some(h), None);
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_TIMER | WM_CLOSE | WM_DISPLAYCHANGE
-            | WM_CAPTURECHANGED | READ | SENT => {
+            | WM_CAPTURECHANGED | READ | SCANNED | SENT | WM_SYSKEYDOWN | WM_SYSKEYUP => {
                 QUEUE.with_borrow_mut(|q| {
                     if m == WM_MOUSEMOVE && q.back().is_some_and(|b| b.0 == h && b.1 == m) {
                         q.pop_back();
                     }
                     q.push_back((h, m, w, l));
                 });
-                if !matches!(m, WM_KEYDOWN | WM_KEYUP) {
+                // Alt by itself would open the menu of the window, which would take the next key.
+                if !matches!(m, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) || w.0 == VK_MENU.0 as usize {
                     return LRESULT(0);
                 }
             }
@@ -190,7 +204,7 @@ fn editor(gfx: &Rc<Gfx>, pal: Palette, kit: Kit, pic: Pixels, m: &Monitor) -> Re
         page.fit(cw.max(1), ch.max(1), m.scale);
         let canvas = Canvas::new(gfx, id(h), cw.max(1), ch.max(1))?;
         let mut s = Snip::new(gfx.shared.clone(), pal, vec![page], kit);
-        s.jobs.push(Job::Scan);
+        s.jobs.push(Job::Scan(s.page().room()));
         Ok((s, Window { h, canvas }))
     }
 }
@@ -238,7 +252,8 @@ pub fn run(picture: Option<&str>) -> Result<()> {
                 rx
             })
             .collect();
-        let frames = wins::frames();
+        let mut frames = std::env::var(PLACES).map(|s| places(&s)).unwrap_or_default();
+        frames.extend(wins::frames());
         let picture = picture.map(|p| image::load(p, 16_000)).transpose()?;
         clean();
         let sys = util::system_look();
@@ -343,7 +358,12 @@ impl Desk {
         self.paint()?;
         unsafe {
             for w in &self.windows {
-                let _ = ShowWindow(w.h, if self.editor() { SW_SHOWNORMAL } else { SW_SHOWNA });
+                if self.editor() {
+                    let _ = ShowWindow(w.h, SW_SHOWNORMAL);
+                } else {
+                    // Over all that came to the front since the screen was taken.
+                    let _ = SetWindowPos(w.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
             }
             let front = self.windows[self.s.on].h;
             wins::front(id(front));
@@ -449,6 +469,7 @@ impl Desk {
         let at = ((l.0 & 0xffff) as i16 as f32 / scale, (l.0 >> 16 & 0xffff) as i16 as f32 / scale);
         let s = &mut self.s;
         match m {
+            WM_SYSKEYDOWN | WM_SYSKEYUP | WM_KEYUP if w.0 == VK_MENU.0 as usize => {}
             WM_MOUSEMOVE => s.moved(n, at, shift),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 unsafe { SetCapture(h) };
@@ -461,7 +482,7 @@ impl Desk {
             }
             // Something else took the mouse in the middle of a drag.
             WM_CAPTURECHANGED if !matches!(s.grab, Grab::None) => s.released(),
-            WM_RBUTTONUP => s.back(),
+            WM_RBUTTONUP => s.explain(),
             WM_MOUSEWHEEL => s.wheel((w.0 >> 16) as i16 > 0),
             WM_KEYDOWN => s.key(w.0 as u16, ctrl, shift),
             // Let go, it is no longer straight.
@@ -492,7 +513,7 @@ impl Desk {
                     s.read(words);
                 }
             }
-            SCANNED => s.words = self.scan.take().and_then(|r| r.recv().ok()),
+            SCANNED => s.scanned(self.scan.take().and_then(|r| r.recv().ok()).unwrap_or_default()),
             SENT => {
                 s.note = None;
                 match self.sent.take().and_then(|r| r.recv().ok()).flatten() {
@@ -585,10 +606,7 @@ impl Desk {
                 }
             }
             Job::Read(r) => self.read = Some(read(owner, crop(&self.s.page().pic, r), r, READ)),
-            Job::Scan => {
-                let room = self.s.page().room();
-                self.scan = Some(read(owner, crop(&self.s.page().pic, room), room, SCANNED));
-            }
+            Job::Scan(r) => self.scan = Some(read(owner, crop(&self.s.page().pic, r), r, SCANNED)),
         }
         false
     }
@@ -796,7 +814,7 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                     let (a, b) = (find(0).unwrap_or(words.len() / 3), find(1).unwrap_or(words.len() / 2));
                     let (a, b, over) = (r(a), r(b), r(find(0).unwrap_or(1)));
                     println!("{a:?} {b:?}");
-                    s.words = Some(words);
+                    s.scanned(words);
                     if how.contains("over") {
                         s.moved(0, over, false);
                     } else {
@@ -811,6 +829,11 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                 }
             }
             s.moved(0, s.place_of(Do::Read).map_or((0.0, 0.0), |r| r.center_point()), false);
+            if how.contains("hint") {
+                let of = if how.contains("hint-blur") { Do::Tool(Tool::Blur) } else { Do::Tool(Tool::Move) };
+                s.moved(0, s.place_of(of).map_or((0.0, 0.0), |r| r.center_point()), false);
+                s.explain();
+            }
         }
         let bgra = if how.contains("result") {
             s.write();

@@ -252,6 +252,7 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     lifted: Cell<f32>,
+    little: Cell<bool>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
@@ -349,6 +350,7 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
+            little: Cell::new(false),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             skin,
@@ -799,46 +801,75 @@ impl Glass {
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
-    /// Fade and scale in from the point nearest its owner.
     /// Comes out of `from`, in the way chosen with `set_pop`.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
         self.show()?;
+        // Let go by now: the finger coming up would stop what starts here.
+        self.pressed.set(false);
         if time.is_zero() {
             return Ok(());
         }
         let r = &self.root;
         let at = |x: f32, y: f32| r.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 });
-        let size = r.Size()?;
+        let mine = self.target().rect;
+        let low = from.1 > mine.cy();
+        let edge = if low { mine.bottom() } else { mine.y };
+        let little = self.little.get();
+        let (way, calm) = pop(little);
+        let brisk = 140.0 / time.as_millis().max(1) as f32;
+        // A spring sets out from rest and lands without a jolt. The larger the glass, the slower it goes.
+        let spring = |zeta: f32| Some(Spring::new(if little { 25.0 } else { 18.0 } * brisk, if calm { zeta.max(1.0) } else { zeta }));
+        let of = |small: f32, large: f32| if little { small } else { large };
+        let shown = time.mul_f32(of(1.1, 1.5));
         // Scale.Y alone, and Offset.Y, are moved by some of the ways; each starts from where it should be.
+        put(r, h!("Scale.X"), 1.0)?;
         put(r, h!("Scale.Y"), 1.0)?;
-        match pop() {
-            Pop::Zoom => {
+        put(r, h!("Offset.Y"), self.lifted.get())?;
+        soften(r, Some(0.0), 1.0, shown)?;
+        match way {
+            Pop::Spring => {
                 at(from.0, from.1)?;
                 fade(r, Some(0.0), 1.0, time.mul_f32(0.8), Duration::ZERO)?;
-                scale(r, Some(0.55), 1.0, Some(Spring::new(30.0 * 140.0 / time.as_millis().max(1) as f32, 0.74)), Duration::ZERO)
+                scale(r, Some(0.4), 1.0, Some(Spring::new(24.0 * brisk, 0.66)), Duration::ZERO)
+            }
+            Pop::Zoom => {
+                at(from.0, from.1)?;
+                scale(r, Some(of(0.82, 0.74)), 1.0, spring(0.8), Duration::ZERO)
             }
             Pop::Fade => {
-                at(size.X / 2.0, size.Y / 2.0)?;
-                fade(r, Some(0.0), 1.0, time.mul_f32(1.5), Duration::ZERO)?;
-                zoom(r, Some(0.985), 1.0, time.mul_f32(1.5))
+                at(mine.cx(), mine.cy())?;
+                scale(r, Some(0.97), 1.0, spring(1.0), Duration::ZERO)
             }
             Pop::Slide => {
                 at(from.0, from.1)?;
                 // Rises from the side it came from: up from the bar at the bottom, down from it at the top.
-                let dy = if from.1 > size.Y / 2.0 { 18.0 } else { -18.0 };
-                let y = r.Offset()?.Y;
-                fade(r, Some(0.0), 1.0, time, Duration::ZERO)?;
-                zoom(r, Some(1.0), 1.0, time)?;
-                slide(r, y + dy, y, time.mul_f32(1.6))
+                let far = (mine.h * 0.2).clamp(12.0, of(22.0, 72.0));
+                let y = self.lifted.get();
+                go(r, h!("Offset.Y"), Some(y + if low { far } else { -far }), y, spring(0.95), Duration::ZERO)
             }
             Pop::Lamp => {
-                // Unfolds out of the edge nearest to what opened it: narrow and flat at first.
-                at(from.0, if from.1 > size.Y / 2.0 { size.Y } else { 0.0 })?;
-                fade(r, Some(0.0), 1.0, time, Duration::ZERO)?;
-                stretch(r, h!("Scale.X"), 0.35, time.mul_f32(1.9))?;
-                stretch(r, h!("Scale.Y"), 0.05, time.mul_f32(1.4))
+                // Unfolds out of the edge nearest to what opened it: narrower and flat at first.
+                at(from.0, edge)?;
+                go(r, h!("Scale.X"), Some(of(0.86, 0.6)), 1.0, spring(1.0), Duration::ZERO)?;
+                go(r, h!("Scale.Y"), Some(of(0.45, 0.25)), 1.0, spring(0.9), Duration::ZERO)
+            }
+            Pop::Jelly => {
+                // Tall and thin, then low and wide, until it has calmed down. Who asks for jelly gets some, calm or not.
+                at(mine.cx(), edge)?;
+                let sway = |omega: f32, zeta: f32| Some(Spring::new(of(1.2, 1.0) * omega * brisk, if calm { zeta + 0.2 } else { zeta }));
+                go(r, h!("Scale.X"), Some(of(0.92, 0.88)), 1.0, sway(20.0, 0.42), Duration::ZERO)?;
+                go(r, h!("Scale.Y"), Some(of(0.8, 0.7)), 1.0, sway(16.0, 0.48), Duration::ZERO)
+            }
+            Pop::Curtain => {
+                // Opens to both sides from its middle.
+                at(mine.cx(), mine.cy())?;
+                go(r, h!("Scale.X"), Some(of(0.6, 0.4)), 1.0, spring(1.0), Duration::ZERO)
             }
         }
+    }
+    /// A menu or a tip: it comes out the way chosen for those, and not as far.
+    pub fn little(&self, on: bool) {
+        self.little.set(on);
     }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
@@ -847,17 +878,29 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         let r = &self.root;
-        fade(r, None, 0.0, time, Duration::ZERO)?;
-        match pop() {
-            Pop::Zoom => zoom(r, None, 0.88, time),
-            Pop::Fade => zoom(r, None, 0.99, time),
-            Pop::Slide => {
-                let y = r.Offset()?.Y;
-                let size = r.Size()?;
-                slide(r, y, y + if r.CenterPoint()?.Y > size.Y / 2.0 { 12.0 } else { -12.0 }, time)
+        soften(r, None, 0.0, time)?;
+        match pop(self.little.get()).0 {
+            Pop::Spring => {
+                fade(r, None, 0.0, time, Duration::ZERO)?;
+                zoom(r, None, 0.88, time)
             }
-            Pop::Lamp => stretch_to(r, h!("Scale.Y"), 0.1, time),
+            Pop::Zoom => zoom(r, None, 0.93, time),
+            Pop::Fade => zoom(r, None, 0.985, time),
+            Pop::Slide => {
+                let y = self.lifted.get();
+                let far = if self.little.get() { 10.0 } else { 24.0 };
+                slide(r, y, y + if r.CenterPoint()?.Y > self.target().rect.cy() { far } else { -far }, time)
+            }
+            Pop::Lamp | Pop::Jelly => stretch_to(r, h!("Scale.Y"), 0.75, time),
+            Pop::Curtain => stretch_to(r, h!("Scale.X"), 0.75, time),
         }
+    }
+    /// Another shape was put in its place at once: it only fades in.
+    pub fn renew(&self, time: Duration) -> Result<()> {
+        if self.visible() && !time.is_zero() {
+            fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
@@ -925,19 +968,46 @@ pub enum Pop {
     Slide,
     /// Unfolds from the edge, narrow and flat at first: the magic lamp of KDE and macOS.
     Lamp,
+    /// Swings between tall and wide like jelly.
+    Jelly,
+    /// Opens to both sides from the middle.
+    Curtain,
+    /// Jumps out from small, past its size and back.
+    Spring,
 }
-static POP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// The way every panel comes out from now on.
-pub fn set_pop(p: Pop) {
-    POP.store(p as u8, std::sync::atomic::Ordering::Relaxed);
+/// The way of panels, the way of menus and tips, and whether springs are not to swing.
+static POPS: [std::sync::atomic::AtomicU8; 3] = [const { std::sync::atomic::AtomicU8::new(0) }; 3];
+/// The way every panel comes out from now on, and every menu and tip. `calm`: without going past their size.
+pub fn set_pop(panels: Pop, little: Pop, calm: bool) {
+    for (to, v) in POPS.iter().zip([panels as u8, little as u8, calm as u8]) {
+        to.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
 }
-fn pop() -> Pop {
-    match POP.load(std::sync::atomic::Ordering::Relaxed) {
+fn pop(little: bool) -> (Pop, bool) {
+    let [panels, small, calm] = [0, 1, 2].map(|i: usize| POPS[i].load(std::sync::atomic::Ordering::Relaxed));
+    let way = match if little { small } else { panels } {
         1 => Pop::Fade,
         2 => Pop::Slide,
         3 => Pop::Lamp,
+        4 => Pop::Jelly,
+        5 => Pop::Curtain,
+        6 => Pop::Spring,
         _ => Pop::Zoom,
+    };
+    (way, calm != 0)
+}
+/// Fade evenly, without the quick start of `fade`: a whole panel would seem to flash.
+fn soften(v: &impl Interface, from: Option<f32>, to: f32, time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    if let Some(f) = from {
+        a.InsertKeyFrame(0.0, f)?;
     }
+    let even = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.33, Y: 0.0 }, Vector2 { X: 0.4, Y: 1.0 })?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &even)?;
+    a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+    v.StartAnimation(h!("Opacity"), &a)
 }
 /// Up or down, from `from` to `to`, settling softly.
 fn slide(v: &impl Interface, from: f32, to: f32, time: Duration) -> Result<()> {
@@ -948,16 +1018,6 @@ fn slide(v: &impl Interface, from: f32, to: f32, time: Duration) -> Result<()> {
     a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
     a.SetDuration(span(time.max(Duration::from_millis(1))))?;
     v.StartAnimation(h!("Offset.Y"), &a)
-}
-/// One side of the size, from `from` to full, with a soft landing.
-fn stretch(v: &impl Interface, side: &HSTRING, from: f32, time: Duration) -> Result<()> {
-    let v: Visual = v.cast()?;
-    let c = v.Compositor()?;
-    let a = c.CreateScalarKeyFrameAnimation()?;
-    a.InsertKeyFrame(0.0, from)?;
-    a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease(&c)?)?;
-    a.SetDuration(span(time.max(Duration::from_millis(1))))?;
-    v.StartAnimation(side, &a)
 }
 fn stretch_to(v: &impl Interface, side: &HSTRING, to: f32, time: Duration) -> Result<()> {
     let v: Visual = v.cast()?;

@@ -1,5 +1,6 @@
 //! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" → a title, a day and maybe a time.
 use crate::date::Date;
+use crate::store::{Every, Todo};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -90,7 +91,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         if day == today {
             let hit = match low.as_str() {
                 "today" | "dzisiaj" | "dziś" | "dzis" | "сегодня" => Some(today),
-                "tomorrow" | "jutro" | "завтра" => Some(today.add(1)),
+                "tomorrow" | "jutro" | "завтра" | "morgen" | "demain" | "mañana" | "amanhã" | "domani" | "yarın" | "ertaga" | "zítra" | "holnap" => Some(today.add(1)),
                 "pojutrze" | "послезавтра" => Some(today.add(2)),
                 _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
@@ -107,6 +108,95 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
     }
     let title = words.join(" ").trim_matches([',', ' ']).to_string();
     (!title.is_empty()).then_some(Entry { title, day, minutes })
+}
+
+/// How often: "every day", "каждую пятницу", "по будням". Gives the text without it; the name of a day stays in it.
+pub fn every(text: &str) -> (String, Every) {
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let low: Vec<String> = toks.iter().map(|t| t.trim_matches([',', ';']).to_lowercase()).collect();
+    for i in 0..low.len() {
+        let one = match low[i].as_str() {
+            "daily" | "ежедневно" | "codziennie" | "щодня" | "täglich" => Every::Day,
+            "weekdays" => Every::Workday,
+            "weekly" | "еженедельно" | "щотижня" | "wöchentlich" => Every::Week,
+            "monthly" | "ежемесячно" | "щомісяця" | "monatlich" => Every::Month,
+            "yearly" | "ежегодно" | "щороку" | "jährlich" => Every::Year,
+            _ => Every::Never,
+        };
+        let two = match (low[i].as_str(), low.get(i + 1).map(String::as_str)) {
+            ("по", Some("будням")) | ("w", Some("dni")) => Every::Workday,
+            ("every" | "каждый" | "каждую" | "каждое" | "co" | "каждые" | "кожен" | "кожну" | "jeden" | "jede", Some(what)) => match what {
+                "day" | "день" | "dzień" | "tag" => Every::Day,
+                "weekday" | "workday" => Every::Workday,
+                "week" | "неделю" | "tydzień" | "тиждень" | "woche" => Every::Week,
+                "month" | "месяц" | "miesiąc" | "місяць" | "monat" => Every::Month,
+                "year" | "год" | "rok" | "рік" | "jahr" => Every::Year,
+                d if DAYS.iter().any(|n| n.contains(&d)) => {
+                    let rest = [&toks[..i], &toks[i + 1..]].concat().join(" ");
+                    return (rest, Every::Week);
+                }
+                _ => Every::Never,
+            },
+            _ => Every::Never,
+        };
+        let (n, e) = if two != Every::Never { (2, two) } else { (1, one) };
+        if e != Every::Never {
+            return ([&toks[..i], &toks[i + n..]].concat().join(" "), e);
+        }
+    }
+    (text.to_string(), Every::Never)
+}
+
+/// Only a time, with nothing else said: "tomorrow 15:00".
+pub fn when(text: &str, now: i64) -> Option<(Date, Option<i64>)> {
+    // With one word in front that means nothing, whatever is left over is not a time.
+    let (rest, day, at) = remind(&format!("· {text}"), now)?;
+    (rest == "·" && !text.trim().is_empty()).then_some((day, at))
+}
+
+/// A whole reminder out of a line: with how often it comes, and a flag for a `!` at the end.
+pub fn todo(text: &str, now: i64) -> Option<Todo> {
+    let bare = text.trim().trim_end_matches('!');
+    let flag = bare.len() < text.trim().len();
+    let (rest, every) = every(bare);
+    let (what, day, at) = remind(&rest, now)?;
+    let mut t = at.map_or_else(|| Todo::new(&what, day), |at| Todo::remind(&what, at));
+    (t.every, t.flag) = (every, flag);
+    // "On workdays", written down on a Saturday.
+    if every == Every::Workday && t.day.weekday() > 4 {
+        t.roll(now);
+    }
+    Some(t)
+}
+
+/// Something to remind of: what, on which day, and at which second of local time when a time was named. "In 20 min"
+/// counts from now, and a time that is over today means tomorrow.
+pub fn remind(text: &str, now: i64) -> Option<(String, Date, Option<i64>)> {
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    for (i, t) in toks.iter().enumerate() {
+        if !["in", "через", "za", "en", "dans", "em", "tra", "fra"].contains(&t.to_lowercase().as_str()) {
+            continue;
+        }
+        // The longest that makes sense: "1 h 30 min" before "1 h".
+        for n in (1..=4).rev() {
+            let Some(part) = toks.get(i + 1..=i + n) else { continue };
+            let part = part.join(" ");
+            // A bare number may be anything; "in an hour" has none.
+            let part = if part.contains(|c: char| c.is_ascii_digit()) { part } else { format!("1 {part}") };
+            if !part.contains(char::is_alphabetic) {
+                continue;
+            }
+            if let Some(s) = duration(&part) {
+                let title = [&toks[..i], &toks[i + n + 1..]].concat().join(" ").trim_matches([',', ' ']).to_string();
+                let at = now + s;
+                return (!title.is_empty()).then(|| (title, Date::of(at), Some(at)));
+            }
+        }
+    }
+    let today = Date::of(now);
+    let e = parse(text, today)?;
+    let at = e.minutes.map(|m| e.day.at(m)).map(|at| if at <= now && e.day == today { at + 86400 } else { at });
+    Some((e.title, at.map_or(e.day, Date::of), at))
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
@@ -132,9 +222,15 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "ч" | "час" | "часа" | "часов" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" | "м" | "мин" | "минута" | "минуты" | "минут" => 60,
-            "s" | "sec" | "secs" | "sek" | "с" | "сек" | "секунд" | "секунды" => 1,
+            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "ч" | "час" | "часа" | "часов" | "г" | "год" | "sa" | "saat" | "soat" | "std" | "ó" | "óra" | "giờ" | "時間" | "시간" | "小时" | "小時" => {
+                3600
+            }
+            "m" | "min" | "mins" | "minutes" | "minut" | "м" | "мин" | "минута" | "минуты" | "минут" | "хв" | "dk" | "daq" | "perc" | "phút" | "分" | "分钟" | "分鐘" | "분" => {
+                60
+            }
+            "s" | "sec" | "secs" | "sek" | "с" | "сек" | "секунд" | "секунды" | "sn" | "son" | "mp" | "giây" | "秒" | "초" => 1,
+            // "1h 30": what comes after whole hours are minutes.
+            "" if total > 0 && total % 3600 == 0 && num.len() < 3 => 60,
             _ => return None,
         };
         let secs = (num.replace(',', ".").parse::<f64>().ok()? * k as f64).round();
@@ -186,12 +282,50 @@ mod tests {
         assert_eq!(p("  "), None);
     }
     #[test]
+    fn how_often() {
+        let now = Date::new(2026, 12, 24).at(12 * 60); // Thursday
+        let r = |s: &str| todo(s, now).map(|t| (t.text.clone(), t.every, t.day.days() - Date::of(now).days(), t.at.map(crate::date::minutes), t.flag));
+        assert_eq!(r("Зарядка каждый день 8:00"), Some(("Зарядка".into(), Every::Day, 1, Some(480), false)));
+        assert_eq!(r("Bins every friday 7pm!"), Some(("Bins".into(), Every::Week, 1, Some(1140), true)));
+        assert_eq!(r("отчёт по будням 18:00"), Some(("отчёт".into(), Every::Workday, 0, Some(1080), false)));
+        assert_eq!(r("Rent monthly #home"), Some(("Rent #home".into(), Every::Month, 0, None, false)));
+        assert_eq!(r("Weekly"), None);
+        assert_eq!(r("Read every page"), Some(("Read every page".into(), Every::Never, 0, None, false)));
+        let d = Date::of(now);
+        assert_eq!(when("tomorrow 15:00", now), Some((d.add(1), Some(d.add(1).at(900)))));
+        assert_eq!(when("завтра", now), Some((d.add(1), None)));
+        assert_eq!((when("blah", now), when("", now), when("milk 15:00", now)), (None, None, None));
+        let sat = Date::new(2026, 12, 26);
+        assert_eq!(todo("Bus weekdays 8:00", sat.at(60)).unwrap().day, sat.add(2));
+    }
+    #[test]
+    fn reminders() {
+        let t = Date::new(2026, 12, 24); // Thursday
+        let now = t.at(12 * 60);
+        let r = |s: &str| remind(s, now);
+        assert_eq!(r("Call the bank in 20 min"), Some(("Call the bank".into(), t, Some(now + 1200))));
+        assert_eq!(r("Через 1 ч 30 мин выключить духовку"), Some(("выключить духовку".into(), t, Some(now + 5400))));
+        assert_eq!(r("чай через час"), Some(("чай".into(), t, Some(now + 3600))));
+        assert_eq!(r("Walk in 13h"), Some(("Walk".into(), t.add(1), Some(now + 13 * 3600))));
+        assert_eq!(r("Позвонить завтра в 9:00"), Some(("Позвонить".into(), t.add(1), Some(t.add(1).at(540)))));
+        assert_eq!(r("Позвонить 9:00"), Some(("Позвонить".into(), t.add(1), Some(t.add(1).at(540)))), "nine has passed today");
+        assert_eq!(r("Bank anrufen morgen 15:00"), Some(("Bank anrufen".into(), t.add(1), Some(t.add(1).at(900)))));
+        assert_eq!(r("Tea 15:00"), Some(("Tea".into(), t, Some(t.at(900)))));
+        assert_eq!(r("Live in 3 rooms"), Some(("Live in 3 rooms".into(), t, None)));
+        assert_eq!((r("in 5 min"), r("")), (None, None));
+    }
+    #[test]
     fn durations() {
         for (s, v) in [
             ("25", 1500),
             ("10m", 600),
             ("1h 30m", 5400),
-            ("1h30", 0),
+            ("1h30", 5400),
+            ("1 ч 30", 5400),
+            ("1時間30分", 5400),
+            ("1시간 30분", 5400),
+            ("1h 5m 30", 0),
+            ("10m 30", 0),
             ("90s", 90),
             ("1:30", 90),
             ("5 min", 300),

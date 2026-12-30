@@ -56,15 +56,20 @@ fn list() -> Vec<HKL> {
 }
 
 pub fn current() -> Option<Layout> {
+    typing().1
+}
+/// The thread that gets the keys, and what it types with.
+fn typing() -> (u32, Option<Layout>) {
     unsafe {
         let w = typed_into();
         let thread = if w.0.is_null() { 0 } else { GetWindowThreadProcessId(w, None) };
         let hkl = GetKeyboardLayout(thread);
-        if hkl.0.is_null() {
-            return None;
-        }
-        Some(describe(hkl.0 as isize, LOCALE_SNATIVELANGUAGENAME, list().len()))
+        (thread, (!hkl.0.is_null()).then(|| describe(hkl.0 as isize, LOCALE_SNATIVELANGUAGENAME, list().len())))
     }
+}
+/// Another program may well type with another layout. That is no news, only a change within one is.
+fn switched(was: &(u32, Option<Layout>), now: &(u32, Option<Layout>)) -> bool {
+    was.0 != 0 && was.0 == now.0 && matches!((&was.1, &now.1), (Some(a), Some(b)) if a.hkl != b.hkl)
 }
 
 fn capital(s: String) -> String {
@@ -150,16 +155,17 @@ pub fn windows_keys() -> Vec<&'static str> {
 }
 
 /// Reports the layout whenever it changes. Windows says nothing when another program switches
-/// it, so it is looked at a few times a second: three cheap calls.
-pub fn watch(post: Post<Option<Layout>>) {
+/// it, so it is looked at a few times a second: three cheap calls. Also whether somebody switched it,
+/// and not only went to a program that types with another one.
+pub fn watch(post: Post<(Option<Layout>, bool)>) {
     crate::util::thread("keyboard", move || {
-        let mut was = None;
+        let mut was = (0, None);
         loop {
-            let now = current();
-            if now != was {
-                post(now.clone());
-                was = now;
+            let now = typing();
+            if now.1 != was.1 {
+                post((now.1.clone(), switched(&was, &now)));
             }
+            was = now;
             std::thread::sleep(Duration::from_millis(250));
         }
     });
@@ -307,6 +313,15 @@ pub fn download_pack(tag: &str, said: [&str; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_switch_is_news() {
+        let at = |thread, hkl, count| (thread, Some(Layout { hkl, count, ..Default::default() }));
+        assert!(switched(&at(7, 1, 2), &at(7, 2, 2)));
+        assert!(!switched(&at(7, 1, 2), &at(8, 2, 2)), "another program");
+        assert!(!switched(&at(7, 1, 2), &at(7, 1, 3)), "one more to choose from");
+        assert!(!switched(&(0, None), &at(7, 1, 2)), "the first look");
+        assert!(!switched(&at(7, 1, 2), &(7, None)));
+    }
     #[test]
     fn layouts_are_found_by_any_of_their_names() {
         let hay = "немецкий (германия)\ndeutsch (deutschland)\ngerman (germany)\nнемецкая\ngerman\nde\ndeu\nde-de";

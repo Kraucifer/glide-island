@@ -72,6 +72,12 @@ impl App {
         if !self.st.cfg.feeds.clipboard {
             return;
         }
+        // One copied out of the list stays a code, which is kept in another way than a text.
+        if let StashKind::Text(t) = &c.kind {
+            if self.st.stash.items.iter().any(|i| matches!(&i.kind, StashKind::Code { code, .. } if code == t)) {
+                return;
+            }
+        }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
         let front = wins::foreground();
@@ -380,18 +386,35 @@ impl App {
         self.drop_shot();
         let own = self.st.cfg.general.snip.then_some(self.st.pal.accent);
         util::thread("edit", move || {
-            if !own.is_some_and(|accent| crate::snip::start(accent, Some(&path))) {
+            if !own.is_some_and(|accent| crate::snip::start(accent, Some(&path), &[])) {
                 apps::draw_on(&path);
             }
         });
+    }
+    /// Close what is open for a screenshot, but for the settings.
+    pub fn clear_way(&mut self) {
+        if matches!(self.panel(), Some(What::Settings(_))) {
+            self.close_menu();
+            self.shown.tip = None;
+            self.dirty |= topic::VIEW;
+        } else {
+            self.close(false);
+        }
     }
     /// Take a screenshot, after a moment in which our own panel leaves the picture.
     pub fn snip(&mut self, after: Duration) {
         self.expect();
         let own = self.st.cfg.general.snip.then_some(self.st.pal.accent);
+        // Menus and panels that are open can be chosen as windows are.
+        let places: Vec<_> = if after.is_zero() || self.st.settings_shown { self.screens.iter().flat_map(|s| s.places()).collect() } else { vec![] };
+        // Glass that looks at the screen keeps the bar out of every picture of it. It gets its look back in a moment.
+        // Every screen, not only up to the first that did.
+        if self.screens.iter_mut().filter_map(|s| s.look_away().then_some(())).count() > 0 {
+            self.later(Tick::Restyle, 2500);
+        }
         util::thread("snip", move || {
             std::thread::sleep(after);
-            if !own.is_some_and(|accent| crate::snip::start(accent, None)) {
+            if !own.is_some_and(|accent| crate::snip::start(accent, None, &places)) {
                 util::open("ms-screenclip:");
             }
         });
@@ -425,7 +448,7 @@ impl App {
                     p.stroke(a, 12.0, 1.0, st.pal.line);
                 }
                 None => {
-                    let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h, loose: false });
+                    let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h, loose: false, slim: 0.0 });
                     let c = ui.c;
                     ui.p.fill(a, 13.0, if c.dark { smooth_core::color::rgb(0x26262b) } else { smooth_core::color::rgb(0xf6f6f8) });
                     let mut r = a.inset(7.0, 7.0);

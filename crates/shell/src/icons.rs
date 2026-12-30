@@ -9,6 +9,16 @@ pub static SIZE: AtomicI32 = AtomicI32::new(64);
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
 
+/// The picture of whoever uses this computer: their own file and the one of the Windows account, see `me_key`.
+pub const ME: &str = "me:";
+/// Both files, the first that can be read is shown. No path has a `|` in it.
+pub fn me_key(own: &str, account: &str) -> String {
+    format!("{ME}{own}|{account}")
+}
+fn first_of<T>(both: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    both.split('|').filter(|p| !p.is_empty()).find_map(read)
+}
+
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
@@ -72,6 +82,9 @@ pub fn load(key: &str) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
+    if let Some(both) = key.strip_prefix(ME) {
+        return first_of(both, |p| image::load(p, 240).ok());
+    }
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }
@@ -81,4 +94,35 @@ pub fn load(key: &str) -> Option<Pixels> {
         return image::load(key, 96).ok();
     }
     apps::icon(key, SIZE.load(Relaxed)).or_else(|| apps::sender_icon(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_own_picture_then_the_one_of_windows_then_the_letter() {
+        let shown = |own: &str, account: &str, there: &[&str]| first_of(me_key(own, account).strip_prefix(ME).unwrap(), |p| there.contains(&p).then(|| p.to_string()));
+        let (own, account) = (r"C:\own.png", r"C:\account.jpg");
+        assert_eq!(shown(own, account, &[own, account]).as_deref(), Some(own));
+        assert_eq!(shown("", account, &[own, account]).as_deref(), Some(account), "nothing chosen");
+        assert_eq!(shown(own, account, &[account]).as_deref(), Some(account), "the chosen file is gone");
+        assert_eq!(shown(own, "", &[own]).as_deref(), Some(own));
+        // Nothing to show: the letter stays.
+        assert_eq!(shown(own, account, &[]), None);
+        assert_eq!(shown("", "", &[]), None);
+    }
+    #[test]
+    fn a_missing_file_gives_way_to_the_next() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let dir = std::env::temp_dir().join(format!("smooth-me-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (gone, broken, good) = (dir.join("gone.png"), dir.join("broken.png"), dir.join("good.png"));
+        std::fs::write(&broken, b"not a picture").unwrap();
+        image::save_png(&good, &Pixels { w: 2, h: 1, bgra: vec![255; 8] }).unwrap();
+        let size = |own: &std::path::Path, account: &std::path::Path| load(&me_key(&own.to_string_lossy(), &account.to_string_lossy())).map(|p| (p.w, p.h));
+        assert_eq!(size(&gone, &good), Some((2, 1)));
+        assert_eq!(size(&broken, &good), Some((2, 1)));
+        assert_eq!(size(&gone, &broken), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

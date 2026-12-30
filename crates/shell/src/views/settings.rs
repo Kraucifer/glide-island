@@ -8,6 +8,7 @@ use smooth_core::feeds::AirTrouble;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::shortcut::{Action, Clash};
+use smooth_core::sign::{Ground, Material, SignLook};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -15,6 +16,8 @@ use std::rc::Rc;
 pub const W: f32 = 904.0;
 pub const H: f32 = 680.0;
 const NAV: f32 = 240.0;
+/// The list of the sections of a category opened from its tile.
+const PARTS: f32 = 208.0;
 /// The room beside what a row says; all rows the same, high or low, so that their words begin on one line.
 fn row_pad() -> f32 {
     super::clear(16.0, ROW_RADIUS, 60.0)
@@ -60,18 +63,44 @@ pub fn draw(ui: &mut Ui, p: Page) {
     // First, so that everything on it lies above.
     ui.spot(rect(a.x, a.y, a.w, TITLE), tr("Move"), 0.0, Act::MoveSettings).glow = None;
     window_buttons(ui, a);
-    let side = a.cut_left(NAV);
-    ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    let (tiled, home) = (ui.st.settings_tiled(), ui.st.settings_home());
+    let buttons = a.right() - 12.0 - 3.0 * BUTTON.0;
+    let side = a.cut_left(if tiled { 0.0 } else { NAV });
+    if !tiled {
+        ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    }
     let mut a = a.inset(super::room(24.0), super::air(16.0));
     let mut head = a.cut_top(42.0);
     if a.w > COLUMN {
         a = rect(a.x + ((a.w - COLUMN) / 2.0).floor(), a.y, COLUMN, a.h);
         head = rect(a.x, head.y, a.w, head.h);
     }
-    head.cut_right(3.0 * BUTTON.0);
     let found = (!query(ui.st).is_empty()).then(|| search(ui, a.w));
-    ui.text(if found.is_some() { tr("Search") } else { page(p).1 }, head, 20.0, 600, c.text);
+    if tiled {
+        head.w = head.w.min(buttons - 12.0 - head.x);
+        above(ui, &mut head);
+    } else {
+        head.cut_right(3.0 * BUTTON.0);
+    }
+    let parted = tiled && !home && found.is_none();
+    // Before the page is measured: how wide the page is tells how high its rows are.
+    let list = if parted { a.cut_left(PARTS) } else { a };
+    if parted {
+        a.cut_left(super::room(20.0));
+    }
+    let title = match found {
+        Some(_) => tr("Search"),
+        None if home => tr("Settings"),
+        None => page(p).1,
+    };
+    ui.text(title, head, 20.0, 600, c.text);
     a.cut_top(8.0);
+    if home && found.is_none() {
+        // The tiles have no heading over them to keep them off the search.
+        a.cut_top(8.0);
+        ui.out.body = Some((a, tiles_high(a.w, a.h)));
+        return;
+    }
     // Measure the page by laying it out without painting; its sections become the branches of its item on the left.
     let (h, marks, hits) = {
         let mut l = List::new(ui, rect(0.0, 0.0, a.w, 1e5), true, p);
@@ -81,9 +110,162 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
         (1e5 - l.a.h, l.marks, l.hits)
     };
+    if parted {
+        let (part, (y, end)) = section_of(ui.st, &marks, h);
+        ui.out.rows = hits.into_iter().filter(|r| (y..end).contains(&r.y)).map(|r| (r.title, r.y - y)).collect();
+        parts(ui, rect(list.x, a.y, list.w, a.h), p, &marks, part);
+        ui.out.body = Some((a, end - y + 12.0));
+        return;
+    }
     ui.out.rows = hits.into_iter().map(|h| (h.title, h.y)).collect();
-    nav(ui, side, p, &marks, (h + 12.0 - a.h).max(0.0), a.h);
+    if !tiled {
+        nav(ui, side, p, &marks, (h + 12.0 - a.h).max(0.0), a.h);
+    }
     ui.out.body = Some((a, h + 12.0));
+}
+
+/// Which section of a category is open, and from where to where it goes on the whole page of `h`. What comes before
+/// the first one belongs to that.
+fn section_of(st: &State, marks: &[(char, String, f32)], h: f32) -> (usize, (f32, f32)) {
+    let i = st.settings_part.min(marks.len().saturating_sub(1));
+    let from = if i == 0 { 0.0 } else { marks[i].2 };
+    (i, (from, marks.get(i + 1).map_or(h, |m| m.2)))
+}
+/// The sections of a category on the left, each opened by itself.
+fn parts(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], open: usize) {
+    let c = ui.c;
+    let mut list = side;
+    let step = ((list.h - 8.0) / marks.len().max(1) as f32).floor().clamp(24.0, 42.0);
+    for (i, (glyph, label, _)) in marks.iter().enumerate() {
+        let r = list.cut_top(step).inset(0.0, 1.0);
+        let on = i == open;
+        if on {
+            ui.p.fill(r, 12.0, c.accent.alpha(0.24));
+        }
+        ui.spot(r, label, 12.0, Act::SettingsPart(i)).role = Role::Radio(on);
+        let mut q = r.inset(super::clear(12.0, 12.0, r.h), 0.0);
+        ui.glyph(*glyph, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
+        q.cut_left(10.0);
+        let weight = if on { 600 } else { 400 };
+        let size = ui.fitted(label, q.w, 13.0, weight, 0.86);
+        ui.text(label, q, size, weight, c.text);
+    }
+    // A page without sections is one of its own.
+    if marks.is_empty() {
+        let r = list.cut_top(42.0).inset(0.0, 1.0);
+        ui.p.fill(r, 12.0, c.accent.alpha(0.24));
+        let mut q = r.inset(super::clear(12.0, 12.0, r.h), 0.0);
+        ui.p.icon(page(p).0, q.cut_left(18.0), 15.0, c.accent);
+        q.cut_left(10.0);
+        ui.text(page(p).1, q, 13.0, 600, c.text);
+    }
+}
+
+/// The top of the settings with tiles: the way back, where there is one, the way to the list and the search. The name goes between them.
+fn above(ui: &mut Ui, head: &mut Rect) {
+    let c = ui.c;
+    let find = head.cut_right((head.w * 0.42).min(260.0));
+    ui.field(rect(find.x, find.cy() - 17.0, find.w, 34.0), Field::Settings, tr("Find a setting"), Some(g::SEARCH), 13.0);
+    head.cut_right(4.0);
+    turn(ui, head.cut_right(34.0).center(34.0, 34.0));
+    head.cut_right(8.0);
+    if ui.st.settings_above().is_some() {
+        let r = head.cut_left(34.0).center(34.0, 34.0);
+        ui.p.fill(r, 17.0, c.card);
+        ui.p.icon(g::BACK, r, 14.0, c.text);
+        ui.spot(r, tr("Back"), 17.0, Act::SettingsUp);
+        head.cut_left(14.0);
+    }
+}
+
+/// Between the tiles.
+const TILE_GAP: f32 = 10.0;
+const TILE_RADIUS: f32 = 18.0;
+/// The least height of a tile: the icon and three lines.
+const TILE_LEAST: f32 = 128.0;
+/// How many tiles stand side by side, and how many rows of them there are.
+fn tiles_grid(w: f32) -> (usize, usize) {
+    let n = ((w + TILE_GAP) / (180.0 + TILE_GAP)).floor().clamp(2.0, 4.0) as usize;
+    (n, Page::ALL.len().div_ceil(n))
+}
+/// The height of all tiles in a place this wide and high: they fill it, within reason, or else are scrolled.
+fn tiles_high(w: f32, view: f32) -> f32 {
+    let rows = tiles_grid(w).1 as f32;
+    let gaps = (rows - 1.0) * TILE_GAP + 12.0;
+    ((view - gaps) / rows).floor().clamp(TILE_LEAST, 136.0) * rows + gaps
+}
+/// A tile for each category: its name and what is in it.
+fn tiles(ui: &mut Ui) {
+    let (c, a) = (ui.c, ui.p.area());
+    let (across, rows) = tiles_grid(a.w);
+    let h = (a.h - 12.0 + TILE_GAP) / rows as f32 - TILE_GAP;
+    let w = (a.w - (across as f32 - 1.0) * TILE_GAP) / across as f32;
+    let pad = super::clear(18.0, TILE_RADIUS, h);
+    for (i, p) in Page::ALL.into_iter().enumerate() {
+        let r = rect(a.x + (i % across) as f32 * (w + TILE_GAP), a.y + (i / across) as f32 * (h + TILE_GAP), w, h);
+        let (glyph, name) = page(p);
+        ui.p.fill(r, TILE_RADIUS, c.card);
+        let q = r.inset(pad, pad.min(20.0));
+        ui.p.icon(glyph, rect(q.x, q.y, 24.0, 24.0), 20.0, c.accent);
+        // Three lines at most: the name on one, or on two where that is too short, and under it what is inside.
+        let line = |size: f32, weight: u16| ui.p.height("A", size, weight, q.w).ceil();
+        let style = |size: f32, weight: u16, color| smooth_compose::TextStyle { size, weight, align: smooth_compose::Align::Left, color, wrap: true };
+        let (big, small) = (line(14.0, 600), line(12.0, 400));
+        let long = ui.p.height(name, 14.0, 600, q.w) > big * 1.5;
+        let (named, told) = if long { (2.0 * big, small) } else { (big, 2.0 * small) };
+        let y = q.bottom() - big - 2.0 * small - 2.0 - if long { big - small } else { 0.0 };
+        ui.p.text(name, rect(q.x, y, q.w, named + 1.0), style(14.0, 600, c.text));
+        let sub = inside(p);
+        ui.p.text(&sub, rect(q.x, y + named + 2.0, q.w, told + 1.0), style(12.0, 400, c.faint));
+        let cut = ui.p.height(&sub, 12.0, 400, q.w) > told + 1.0;
+        if p == Page::About && ui.st.update.newer().is_some() {
+            ui.p.circle(q.right() - 4.0, q.y + 12.0, 4.0, c.accent);
+        }
+        let s = ui.spot(r, name, TILE_RADIUS, Act::Category(p));
+        (s.tip, s.detail) = (cut.then(|| sub.clone()), sub);
+    }
+}
+/// What is inside a category, in a few of its own words.
+fn inside(p: Page) -> String {
+    let v: &[&str] = match p {
+        Page::General => &[tr("Language"), tr("Size"), tr("Clock"), tr("Pointer")],
+        Page::Look => &[tr("Theme"), tr("Glass"), tr("Roundness"), tr("Shadow"), tr("Motion")],
+        Page::Bar => &[tr("Position"), tr("Islands"), tr("Apps"), tr("Tray icons")],
+        Page::Games => &[tr("Pinned games"), tr("Launchers")],
+        Page::Home => &[tr("Dynamic island"), tr("Buttons at the top"), tr("Focus")],
+        Page::Start => &[tr("Start button"), tr("Icons in Start")],
+        Page::Search => &[tr("Web"), tr("Files"), tr("Maps")],
+        Page::Devices => &[tr("Mouse"), tr("Keyboard"), tr("Gamepad")],
+        Page::Layout => &[tr("Windows language packs"), tr("Switching")],
+        Page::Alerts => &[tr("Do not disturb"), tr("Login code"), tr("Agents")],
+        Page::Keys => &[tr("Your shortcuts"), tr("Taken over from Windows")],
+        Page::Ai => &[tr("Where the numbers come from"), tr("Notifications")],
+        Page::Feeds => &[tr("Weather"), tr("Air quality"), tr("Calendars"), "GitHub"],
+        Page::Clean => &[tr("Temporary files"), tr("Browser cache")],
+        Page::Privacy => &[tr("What stays here"), tr("What goes online")],
+        Page::About => &[tr("Version"), tr("Authors")],
+    };
+    v.iter().enumerate().map(|(i, s)| if i == 0 { s.to_string() } else { amid(s) }).collect::<Vec<_>>().join(", ")
+}
+/// A name in the middle of a list: with a small letter, except for names of their own and in German.
+fn amid(s: &str) -> String {
+    let mut c = s.chars();
+    let (Some(first), next) = (c.next(), c.clone().next()) else { return String::new() };
+    let code = smooth_core::i18n::code();
+    if code == "de" || next.is_some_and(char::is_uppercase) || ["Windows", "GitHub"].iter().any(|n| s.starts_with(n)) {
+        return s.into();
+    }
+    let small = match first {
+        'I' if code == "tr" => "ı".into(),
+        'İ' => "i".into(),
+        f => f.to_lowercase().to_string(),
+    };
+    small + c.as_str()
+}
+/// From the tiles to the list or back.
+fn turn(ui: &mut Ui, r: Rect) {
+    let (glyph, name) = if ui.st.settings_tiled() { (g::LIST, tr("Show as a list")) } else { (g::GRID, tr("Show as tiles")) };
+    ui.icon_button(r, glyph, name, Act::TurnSettings).tip = Some(name.into());
 }
 
 /// A button of the window: as wide and as high as this.
@@ -107,6 +289,8 @@ struct Hit {
     page: Page,
     /// The group it is folded into.
     group: Option<u8>,
+    /// Which section of the page it is in.
+    part: usize,
     section: String,
     title: String,
     sub: String,
@@ -157,7 +341,7 @@ fn results(l: &mut List, found: &[Hit]) {
         }
         if let Some(r) = l.card(&h.title, &path, 20.0) {
             l.ui.p.icon(g::RIGHT, rect(r.right() - row_pad() - 12.0, r.y, 12.0, r.h), 10.0, l.ui.c.faint);
-            l.ui.spot(r, &h.title, ROW_RADIUS, Act::SettingsRow(h.page, h.group, h.title.clone())).detail = path;
+            l.ui.spot(r, &h.title, ROW_RADIUS, Act::SettingsRow(h.page, h.group, h.part, h.title.clone())).detail = path;
         }
     }
 }
@@ -174,6 +358,7 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
     top.cut_left(8.0);
     crate::logo::reveal(ui, top.cut_left(28.0).center(32.0, 32.0));
     top.cut_left(8.0);
+    turn(ui, top.cut_right(34.0).center(34.0, 34.0));
     ui.text(crate::logo::NAME, top, 15.0, 600, c.text);
     ui.field(nav.cut_top(34.0), Field::Settings, tr("Find a setting"), Some(g::SEARCH), 13.0);
     nav.cut_top(10.0);
@@ -224,7 +409,7 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
             let here = i == lit;
             ui.spot(r, label, 10.0, Act::Section(p, i, *y)).role = Role::Radio(here);
             let mut q = rect(r.x + 40.0, r.y, r.w - 44.0, r.h);
-            ui.p.icon(*glyph, q.cut_left(16.0), 13.0, if here { c.accent } else { c.faint });
+            ui.glyph(*glyph, q.cut_left(16.0), 13.0, if here { c.accent } else { c.faint });
             q.cut_left(10.0);
             let size = ui.fitted(label, q.w, 12.5, if here { 600 } else { 400 }, 0.86);
             ui.text(label, q, size, if here { 600 } else { 400 }, if here { c.text } else { c.dim });
@@ -237,11 +422,30 @@ fn nav(ui: &mut Ui, side: Rect, p: Page, marks: &[(char, String, f32)], limit: f
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
     let found = (!query(ui.st).is_empty()).then(|| search(ui, a.w));
+    if ui.st.settings_home() && found.is_none() {
+        return tiles(ui);
+    }
+    if ui.st.settings_tiled() && found.is_none() {
+        return section(ui, a, p);
+    }
     let mut l = List::new(ui, a, false, p);
     match found {
         Some(f) => results(&mut l, &f),
         None => rows(&mut l, p),
     }
+}
+/// Only the open section of a page: the whole is laid out so that this one is in its place, and the rest is left out.
+fn section(ui: &mut Ui, a: Rect, p: Page) {
+    let mut l = List::new(ui, rect(0.0, 0.0, a.w, 1e5), true, p);
+    rows(&mut l, p);
+    let (h, marks) = (1e5 - l.a.h, l.marks);
+    let (y, end) = section_of(ui.st, &marks, h).1;
+    let seen = rect(a.x, a.y, a.w, end - y);
+    ui.p.clip(rect(a.x - 40.0, a.y - 4.0, a.w + 80.0, end - y + 4.0));
+    let mut l = List::new(ui, rect(a.x, a.y - y, a.w, h + 12.0), false, p);
+    rows(&mut l, p);
+    ui.p.unclip();
+    ui.out.keep(seen);
 }
 
 struct List<'u, 'a, 'p> {
@@ -266,7 +470,7 @@ const GROUPS: [&[Island]; 6] = [
     &[Island::System, Island::Cpu, Island::Memory, Island::Disk, Island::Network],
     &[Island::Weather, Island::Air],
     &[Island::Timer, Island::Alarm],
-    &[Island::Clip, Island::Snip, Island::Calculator, Island::Clean, Island::Wallpaper],
+    &[Island::Clip, Island::Snip, Island::Maps, Island::Calculator, Island::Clean, Island::Wallpaper],
     &[Island::Ai, Island::Github, Island::ScreenTime],
     &[Island::Charge, Island::Layout],
 ];
@@ -283,7 +487,7 @@ impl List<'_, '_, '_> {
     fn met(&mut self, title: &str, sub: &str) {
         if self.dry {
             let section = self.marks.last().map_or(String::new(), |m| m.1.clone());
-            self.hits.push(Hit { page: self.page, group: self.group, section, title: title.into(), sub: sub.into(), y: self.a.y });
+            self.hits.push(Hit { page: self.page, group: self.group, part: self.marks.len().saturating_sub(1), section, title: title.into(), sub: sub.into(), y: self.a.y });
         }
     }
     /// The card of a row. The one the search led to is lit.
@@ -342,7 +546,12 @@ impl List<'_, '_, '_> {
         self.a.cut_top(super::room(8.0));
         let r = self.a.cut_top(28.0);
         if !self.dry {
-            self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
+            let mut q = r.inset(4.0, 0.0);
+            if glyph == g::LOGO {
+                self.ui.glyph(glyph, q.cut_left(18.0), 15.0, self.ui.c.dim);
+                q.cut_left(8.0);
+            }
+            self.ui.text(s, q, 12.5, 600, self.ui.c.dim);
         }
     }
     /// A sign of its own after the name of the section just begun.
@@ -400,35 +609,35 @@ impl List<'_, '_, '_> {
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 44.0) {
+            let from = self.ui.out.spots.len();
             self.ui.toggle(r, row_pad(), ROW_RADIUS, on, title, act);
+            self.picture(from, title);
         }
     }
     /// An island: whether it is on the bar, and as its icon alone or with text.
     fn island(&mut self, title: &str, sub: &str, i: Island, on: bool, act: Act) {
         let worded = self.ui.st.cfg.worded(i).filter(|_| on);
-        // The text copied last can stay off the bar while its island still says what it is.
-        let mut names = vec![(tr("Icon"), false, false), (tr("With text"), true, false)];
-        if i == Island::Clip {
-            names.insert(1, (tr("Name"), true, true));
-        }
-        let short = i == Island::Clip && self.ui.st.cfg.bar.clip_name;
+        let names = [(tr("Icon"), false), (tr("With text"), true)];
         let w = if worded.is_some() { names.iter().map(|n| self.ui.p.measure(n.0, 12.5, 600)).fold(0.0, f32::max) * names.len() as f32 + 26.0 * names.len() as f32 } else { 0.0 };
         let Some(r) = self.card(title, sub, 44.0 + if w > 0.0 { w + 14.0 } else { 0.0 }) else { return };
         self.ui.toggle(r, row_pad(), ROW_RADIUS, on, title, act);
+        let tip = super::scene::isle_tip(self.ui.st, i);
+        if let Some(s) = self.ui.out.spots.last_mut() {
+            s.tip = tip.clone();
+        }
         if let Some(now) = worded {
-            let v = names.into_iter().map(|(l, text, name)| {
-                let act = Act::Set(Rc::new(move |c: &mut Config| {
-                    c.word(i, text);
-                    if i == Island::Clip {
-                        c.bar.clip_name = name;
-                    }
-                }));
-                (l.to_string(), now == text && (!text || short == name), act)
-            });
-            let v: Vec<_> = v.collect();
+            let v = names.map(|(l, text)| (l.to_string(), now == text, Act::Set(Rc::new(move |c: &mut Config| c.word(i, text)))));
             let from = self.ui.out.spots.len();
             self.ui.segments(rect(r.right() - row_pad() - 56.0 - w, r.cy() - 16.0, w, 32.0), &v);
-            self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+            self.ui.out.spots[from..].iter_mut().for_each(|s| (s.detail, s.tip) = (title.into(), tip.clone()));
+        }
+    }
+    /// What the controls drawn since `from` change is shown in a small picture beside the row.
+    fn picture(&mut self, from: usize, title: &str) {
+        let (st, page) = (self.ui.st, self.page);
+        for s in &mut self.ui.out.spots[from..] {
+            let choice = if s.label == title { "" } else { &s.label };
+            s.tip = super::scene::tip(st, page, title, choice);
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
@@ -441,6 +650,7 @@ impl List<'_, '_, '_> {
         self.ui.segments(r, &v);
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+        self.picture(from, title);
     }
     /// A choice with too many answers for the side of a row: they go under the title, across the whole card.
     fn choices(&mut self, title: &str, sub: &str, items: &[Pick]) {
@@ -462,6 +672,7 @@ impl List<'_, '_, '_> {
         let from = self.ui.out.spots.len();
         self.ui.segments(rect(q.x, r.bottom() - 48.0, q.w, 34.0), &v);
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+        self.picture(from, title);
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
@@ -615,24 +826,11 @@ fn profiles(l: &mut List) {
     let Some(i) = pr.on.filter(|i| *i < pr.saved.len()) else { return };
     let p = &pr.saved[i];
     l.field(tr("Name"), "", Field::ProfileName, &tr("Profile {}").replace("{}", &(i + 1).to_string()));
+    l.note(tr("What putting on the profile changes. A part that is off stays as it is now."));
     for part in Part::ALL {
         let (title, sub) = part_name(part);
         let has = p.has(part);
-        l.switch(
-            title,
-            sub,
-            has,
-            Act::Set(Rc::new(move |c: &mut Config| {
-                let now = c.clone();
-                if let Some(p) = c.profiles.saved.get_mut(i) {
-                    if has {
-                        p.drop_part(part)
-                    } else {
-                        p.keep(part, &now)
-                    }
-                }
-            })),
-        );
+        l.switch(title, sub, has, Act::Set(Rc::new(move |c: &mut Config| Profiles::change(c, i, part, !has))));
     }
     if !p.worn(&st.cfg) {
         let keep = Act::Set(Rc::new(move |c: &mut Config| {
@@ -658,7 +856,8 @@ pub fn preset_name(p: LiquidPreset) -> &'static str {
 
 pub fn island_name(i: Island) -> &'static str {
     match i {
-        Island::Status => tr("Clock and status"),
+        Island::Status => tr("Network and sound"),
+        Island::Clock => tr("Date and time"),
         Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
@@ -679,10 +878,12 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Shelf => tr("Pinned games"),
         Island::Calculator => tr("Calculator"),
         Island::Snip => tr("Screenshot"),
+        Island::Maps => tr("Maps"),
         Island::Clip => tr("Last copied text"),
         Island::Air => tr("Air quality"),
         Island::Timer => tr("Timer and focus"),
         Island::Alarm => tr("Alarm"),
+        _ => tr("Note"),
     }
 }
 
@@ -834,9 +1035,14 @@ fn rows(l: &mut List, p: Page) {
             l.section(g::SLIDERS, tr("Basics"));
             l.drop(tr("Language"), &super::menu::language(st, cfg.general.language), Act::Open(What::Menu(Menu::Language)));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
+            me(l);
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Auto") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+            l.toggle(tr("Date under the time"), tr("With the year, as in Windows"), cfg.general.date_below, |c| c.general.date_below ^= true);
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.pick(tr("Navigation in the settings"), "", picks!(cfg.general.settings_nav, general.settings_nav; tr("List") => SettingsNav::List, tr("Tiles") => SettingsNav::Tiles));
+            l.toggle(tr("Pictures beside the settings"), tr("Point at a row to see what it changes"), cfg.general.hints, |c| c.general.hints ^= true);
+            l.button(tr("Setup wizard"), tr("Appearance, bar and first steps"), tr("Open"), Act::Open(What::Welcome(0)));
             l.section(g::MOUSE, tr("Pointer"));
             let sub = match cfg.general.shake {
                 Shake::Glass => tr("A magnifier opens and follows the pointer. It closes when the mouse rests or you click"),
@@ -917,8 +1123,17 @@ fn rows(l: &mut List, p: Page) {
             l.choices(
                 tr("Panels appear"),
                 tr("How panels and pop-ups come out"),
-                picks!(cfg.look.appear, look.appear; tr("Like iOS") => Appear::Ios, tr("Fade") => Appear::Fade, tr("Slide") => Appear::Slide, tr("Lamp") => Appear::Lamp),
+                picks!(cfg.look.appear, look.appear; tr("Springy") => Appear::Spring, tr("Like iOS") => Appear::Ios, tr("Fade") => Appear::Fade, tr("Slide") => Appear::Slide, tr("Lamp") => Appear::Lamp, tr("Jelly") => Appear::Jelly, tr("Curtain") => Appear::Curtain),
             );
+            let from = l.ui.out.spots.len();
+            l.choices(
+                tr("Menus and tips appear"),
+                tr("Point at a choice and click it to see a tip come out that way"),
+                picks!(cfg.look.appear_small, look.appear_small; tr("Springy") => Appear::Spring, tr("Like iOS") => Appear::Ios, tr("Fade") => Appear::Fade, tr("Slide") => Appear::Slide, tr("Lamp") => Appear::Lamp, tr("Jelly") => Appear::Jelly, tr("Curtain") => Appear::Curtain),
+            );
+            for s in &mut l.ui.out.spots[from..] {
+                s.tip = Some(tr("This is how tips and menus come out").into());
+            }
             hovers(l);
             l.choices(
                 tr("Icons under the wheel"),
@@ -935,12 +1150,10 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(g::TASKBAR, tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-            l.choices(
-                tr("How the bar stands"),
-                "",
-                picks!(cfg.bar.stand, bar.stand; tr("Separate islands") => Stand::Islands, tr("Dock, as on a Mac") => Stand::Dock, tr("Strip, as in Windows") => Stand::Strip),
-            );
+            let edge = |label: &'static str, e: Edge| -> Pick { (label, cfg.bar.edge == e, Rc::new(move |c: &mut Config| c.bar.move_to(e))) };
+            l.pick(tr("Place on the screen"), "", &[edge(tr("Bottom"), Edge::Bottom), edge(tr("Top"), Edge::Top)]);
+            let stand = |label: &'static str, s: Stand| -> Pick { (label, cfg.bar.stand == s, Rc::new(move |c: &mut Config| c.bar.set_stand(s))) };
+            l.choices(tr("How the bar stands"), "", &[stand(tr("Separate islands"), Stand::Islands), stand(tr("Dock, as on a Mac"), Stand::Dock), stand(tr("Strip, as in Windows"), Stand::Strip)]);
             // Which screens there are, and which of them have a bar too.
             let main = st.displays.first().map_or(String::new(), |d| format!("{}: {}", tr("Main screen"), display(d, 1, None)));
             l.toggle(tr("Duplicate on other screens"), &main, cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -972,7 +1185,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.pick(
                 tr("Hide by itself"),
-                tr("Touch the edge of the screen to bring it back"),
+                tr("Touch a corner or the middle of the edge: the islands there come out. Win shows all of them."),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             match cfg.bar.hide {
@@ -1003,6 +1216,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(g::GRID, tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them, or away from it, to any edge of the screen."));
+            l.islands(&[(Island::Pill, tr("Music, notifications and what is going on now"))]);
             l.pick(
                 tr("Length of the pill"),
                 tr("As the last song, but no longer than this"),
@@ -1015,6 +1229,7 @@ fn rows(l: &mut List, p: Page) {
                     tr("Bring back"),
                     Act::Set(Rc::new(|c| {
                         c.bar.docks.clear();
+                        c.bar.stood.clear();
                         c.bar.homes.clear();
                     })),
                 );
@@ -1034,7 +1249,7 @@ fn rows(l: &mut List, p: Page) {
                 );
                 for i in Gauges::PARTS {
                     if merged {
-                        l.switch(island_name(i), tr("On the resources island"), cfg.bar.gauges.has(i), Act::Set(Rc::new(move |c| c.bar.gauges.flip(i))));
+                        l.island(island_name(i), tr("On the resources island"), i, cfg.bar.gauges.has(i), Act::Set(Rc::new(move |c| c.bar.gauges.flip(i))));
                     } else {
                         l.islands(&[(i, "")]);
                     }
@@ -1054,11 +1269,11 @@ fn rows(l: &mut List, p: Page) {
                 l.folded();
             }
             if l.unfold(3, g::TILES, tr("Tools"), shown(3)) {
-                l.islands(&[(Island::Clip, "")]);
+                l.islands(&[(Island::Clip, tr("There only while something is copied"))]);
                 if cfg.bar.order.contains(&Island::Clip) {
                     l.toggle(tr("Hide passwords"), tr("What looks like a password or a key gets stars on the island"), cfg.bar.clip_mask, |c| c.bar.clip_mask ^= true);
                 }
-                l.islands(&[(Island::Snip, ""), (Island::Calculator, ""), (Island::Clean, ""), (Island::Wallpaper, "")]);
+                l.islands(&[(Island::Snip, ""), (Island::Maps, ""), (Island::Calculator, ""), (Island::Clean, ""), (Island::Wallpaper, "")]);
                 l.folded();
             }
             if l.unfold(4, g::REPORT, tr("Information"), shown(4)) {
@@ -1071,6 +1286,8 @@ fn rows(l: &mut List, p: Page) {
                 l.islands(&[(Island::Layout, "")]);
                 l.button(tr("Keyboard layout"), "", tr("Set up"), Act::Open(What::Settings(Page::Layout)));
                 l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+                l.pick(tr("Pinned tray icons"), tr("Drag an icon onto the bar to pin it"), picks!(cfg.bar.tray_inside, bar.tray_inside; tr("Own island") => false, tr("Beside the network") => true));
+                l.toggle(tr("Microphone"), tr("Beside the network and sound"), cfg.bar.mic, |c| c.bar.mic ^= true);
                 l.folded();
             }
             l.section(g::APPS, tr("Apps"));
@@ -1083,7 +1300,25 @@ fn rows(l: &mut List, p: Page) {
                 let color = l.ui.c.text;
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
-            l.pick(tr("Icons at once"), tr("The wheel brings the others"), picks!(cfg.bar.apps_most, bar.apps_most; tr("All that fit") => 0, "4" => 4, "6" => 6, "8" => 8, "10" => 10, "12" => 12));
+            let b = &cfg.bar;
+            let some = |l: &'static str, n: u8| -> Pick { (l, b.apps_most == n && n > 0, Rc::new(move |c: &mut Config| (c.bar.apps_most, c.bar.apps_wide) = (n, n)) as Change) };
+            l.pick(
+                tr("Icons at once"),
+                tr("Or drag an end of their island; smaller islands make room"),
+                &[(tr("Auto"), b.apps_most == 0, Rc::new(|c: &mut Config| (c.bar.apps_most, c.bar.apps_wide) = (0, 0)) as Change), some("6", 6), some("8", 8), some("10", 10), some("12", 12)],
+            );
+            l.pick(
+                tr("When there are many icons"),
+                if b.apps_fit == AppsFit::Shrink {
+                    tr("The icons get smaller, so that more of them fit")
+                } else {
+                    tr("The row gets longer up to the next island, to 16 icons; the rest is behind “…”")
+                },
+                picks!(cfg.bar.apps_fit, bar.apps_fit; tr("Longer row") => AppsFit::Grow, tr("Smaller icons") => AppsFit::Shrink),
+            );
+            if st.displays.len() > 1 {
+                l.toggle(tr("Open windows where you clicked"), tr("Programs started from the bar open on the same screen"), cfg.bar.open_here, |c| c.bar.open_here ^= true);
+            }
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -1119,11 +1354,19 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Panels grow out of the islands"), tr("The home panel, Start and quick settings open out of their island. Off: in a window over it"), cfg.bar.dynamic, |c| {
                 c.bar.dynamic ^= true
             });
+            l.toggle(tr("Show the language when it is switched"), tr("For a moment, also while the bar is hidden"), cfg.bar.layout_told, |c| c.bar.layout_told ^= true);
             l.section(g::HOME, tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer, focus and alarm"), "", cfg.home.timer, |c| c.home.timer ^= true);
+            if cfg.home.timer {
+                l.pick(tr("Set the alarm with"), "", picks!(cfg.home.alarm, home.alarm; tr("Wheels") => AlarmDial::Wheels, tr("Line of the day") => AlarmDial::Day));
+            }
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+            l.section(g::APPS, tr("Buttons at the top"));
+            l.toggle(tr("Notes and reminders"), "", cfg.home.planner, |c| c.home.planner ^= true);
+            l.toggle(tr("Maps"), "", cfg.home.maps, |c| c.home.maps ^= true);
+            l.toggle(tr("Show desktop"), tr("Hides all windows, the second click brings them back"), cfg.home.desktop, |c| c.home.desktop ^= true);
             l.note(tr("The calendar and tasks are by the clock: point at the date, click it to write something down."));
             l.section(g::FOCUS, tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
@@ -1137,6 +1380,11 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, tr("Yandex") => Engine::Yandex, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Search history"), tr("The clock in the search field of Start. Stays on this computer"), cfg.search.history, |c| c.search.history ^= true);
+            if !l.ui.st.searches.is_empty() {
+                let last: Vec<_> = l.ui.st.searches.iter().take(3).cloned().collect();
+                l.button(tr("Clear the history"), &last.join(", "), tr("Delete"), Act::SearchesClear);
+            }
             l.section(g::GLOBE, tr("Maps"));
             l.pick(tr("Open maps with"), tr("In a window of Glide Island, around your town"), picks!(cfg.search.maps, search.maps; tr("Yandex") => Maps::Yandex, "Google" => Maps::Google));
             l.button(tr("Maps"), tr("Also in Start: “maps” and a place"), tr("Open"), Act::Maps(String::new()));
@@ -1145,7 +1393,9 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Start => {
             l.section(g::BRUSH, tr("Start button"));
-            start_icons(l);
+            start_signs(l);
+            sign_forms(l);
+            sign_look(l);
             l.section(g::TILES, tr("Start"));
             l.pick(tr("Icons in Start"), "", picks!(cfg.bar.start_size, bar.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
             l.pick(
@@ -1170,7 +1420,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("Where to show"),
                 "",
-                &[(tr("Own island"), on, Rc::new(|c: &mut Config| c.bar.layout_apart(true)) as Change), (tr("By the clock"), !on, Rc::new(|c: &mut Config| c.bar.layout_apart(false)))],
+                &[(tr("Own island"), on, Rc::new(|c: &mut Config| c.bar.layout_apart(true)) as Change), (tr("Beside the network"), !on, Rc::new(|c: &mut Config| c.bar.layout_apart(false)))],
             );
             l.pick(tr("Letters"), "", picks!(cfg.bar.layout_letters, bar.layout_letters; tr("Three") => LayoutLetters::Three, tr("Two") => LayoutLetters::Two));
             l.toggle(tr("Country flag"), tr("Beside the letters"), cfg.bar.layout_flag, |c| c.bar.layout_flag ^= true);
@@ -1253,16 +1503,27 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(g::BELL, tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            let (on, apart) = (cfg.alerts.in_pill, cfg.alerts.apart);
-            let place = |on: bool, apart: bool| -> Change { Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.apart) = (on, apart)) };
+            let now = cfg.alerts.in_pill.then_some(cfg.alerts.place);
+            let at = |p: AlertPlace| -> (bool, Change) { (now == Some(p), Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.place) = (true, p))) };
+            let ((above, a), (isle, i), (corner, k)) = (at(AlertPlace::Above), at(AlertPlace::Island), at(AlertPlace::Corner));
             l.choices(
                 tr("Where to show"),
                 tr("Hidden ones stay in the list of the home panel"),
-                &[(tr("On the island"), on && !apart, place(true, false)), (tr("In a separate window"), on && apart, place(true, true)), (tr("Do not show"), !on, place(false, false))],
+                &[
+                    (tr("Above the island"), above, a),
+                    (tr("On the island"), isle, i),
+                    (tr("In the corner"), corner, k),
+                    (tr("Do not show"), now.is_none(), Rc::new(|c: &mut Config| c.alerts.in_pill = false)),
+                ],
             );
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+            // Without the pill it has no other place.
+            if cfg.bar.order.contains(&Island::Pill) {
+                l.toggle(tr("Bell beside the clock"), tr("Always there, with the number of new ones"), cfg.bar.bell_aside, |c| c.bar.bell_aside ^= true);
+            }
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("When an island is hidden"), tr("5 seconds to bring it back"), cfg.alerts.hiding, |c| c.alerts.hiding ^= true);
             l.section(g::CODE, "T3 Code");
             // Under the title, across the card: beside it the explanation had no room.
             l.choices(
@@ -1473,6 +1734,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(g::LOCK, tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            l.toggle(tr("Do not save login codes"), tr("They stay in the list only until the program is closed"), cfg.feeds.forget_codes, |c| c.feeds.forget_codes ^= true);
             l.section(g::GLOBE, tr("What goes online"));
             l.note(tr("The author of this modification has no servers and receives nothing. A request goes straight to the service, and only while its function is switched on."));
             for (what, goes) in [
@@ -1492,7 +1754,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(g::INFO, crate::logo::NAME);
+            l.section(g::LOGO, crate::logo::NAME);
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
@@ -1501,6 +1763,9 @@ fn rows(l: &mut List, p: Page) {
                 (_, Some(r)) => l.button(&title, &tr("Glide Island {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                (Stage::Rest, None) if u.looked.is_some() && u.release.is_none() => {
+                    l.button(&title, &format!("{} · {}", tr("No releases on GitHub yet"), last()), tr("Look again"), Act::LookForUpdate)
+                }
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
@@ -1516,6 +1781,30 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// The picture beside the name in Start: what it is now, a file of one's own, and the way back.
+fn me(l: &mut List) {
+    let st = l.ui.st;
+    let own = std::path::Path::new(&st.cfg.general.picture).file_name().map(|n| n.to_string_lossy().into_owned());
+    let sub = match &own {
+        Some(n) => n,
+        None if st.account.is_empty() => tr("The first letter of your name"),
+        None => tr("From your Microsoft account"),
+    };
+    let (title, label) = (tr("Profile picture"), tr("Choose"));
+    let w = l.ui.p.measure(label, 13.0, 600) + 32.0;
+    let back = if own.is_some() { 36.0 } else { 0.0 };
+    let Some(mut q) = l.row(title, sub, w + back + 46.0) else { return };
+    l.ui.button(q.cut_right(w).center(w, 32.0), None, label, Kind::Normal, Act::ChooseMe).detail = title.into();
+    if own.is_some() {
+        q.cut_right(6.0);
+        let name = tr("Back to the Microsoft picture");
+        let s = l.ui.icon_button(q.cut_right(30.0).center(28.0, 28.0), g::UNDO, name, Act::Set(Rc::new(|c| c.general.picture.clear())));
+        (s.tip, s.detail) = (Some(name.into()), title.into());
+    }
+    q.cut_right(10.0);
+    l.ui.me(q.cut_right(36.0).center(36.0, 36.0));
+}
 
 /// What the island of games wears: a gamepad, Steam, or a picture from the disk.
 fn games_icon(l: &mut List) {
@@ -1657,7 +1946,7 @@ fn shadow_name(p: Shadow) -> &'static str {
 }
 
 /// What a roundness is called, and how round a panel is with it.
-fn roundness_name(r: Roundness) -> (&'static str, &'static str) {
+pub fn roundness_name(r: Roundness) -> (&'static str, &'static str) {
     match r {
         Roundness::Sharp => (tr("Strict"), "12 px"),
         Roundness::Neat => (tr("Neat"), "16 px"),
@@ -1868,12 +2157,12 @@ fn hovers(l: &mut List) {
     }
 }
 
-/// What the Start button shows, each on a piece of the bar beside two apps, as it would be there.
-fn start_icons(l: &mut List) {
-    const TILE: f32 = 100.0;
-    const LABEL: f32 = 28.0;
+/// The signs for the Start button, each in the colours that are chosen.
+fn start_signs(l: &mut List) {
+    const TILE: f32 = 92.0;
+    const LABEL: f32 = 26.0;
     let gap = super::room(8.0);
-    let title = tr("Start button");
+    let title = tr("Icon");
     l.met(title, "");
     let block = l.a.cut_top(TILE + gap);
     if l.dry {
@@ -1881,34 +2170,156 @@ fn start_icons(l: &mut List) {
     }
     let ui = &mut *l.ui;
     let (st, c) = (ui.st, ui.c);
-    let n = StartIcon::ALL.len() as f32;
+    let n = StartSign::ALL.len() as f32;
     let w = (block.w - gap * (n - 1.0)) / n;
-    let g = st.glass_pal(&What::Island(Island::Apps));
-    for (i, icon) in StartIcon::ALL.into_iter().enumerate() {
+    for (i, sign) in StartSign::ALL.into_iter().enumerate() {
         let r = rect(block.x + i as f32 * (w + gap), block.y + gap / 2.0, w, TILE);
-        let on = st.cfg.bar.start_icon == icon;
+        let on = st.cfg.bar.start_sign == sign;
         ui.p.fill(r, ROW_RADIUS, if on { c.accent.alpha(0.3) } else { c.card });
-        let pic = rect(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0 - LABEL + 8.0);
-        let size = st.cfg.bar.icon_size.clamp(20.0, 30.0);
-        // The same room at both ends: the button, two apps and the gaps between them.
-        let isle = pic.center(pic.w.min(2.0 * 13.0 + size + 10.0 + 22.0 + 8.0 + 22.0), 44.0);
-        ui.p.fill_gradient(isle, 22.0, &[(0.0, g.tint.0), (1.0, g.tint.1)], false);
-        ui.p.stroke(isle.inset(0.5, 0.5), 21.5, 1.0, c.rim);
-        let button = rect(isle.x + 13.0, isle.cy() - size / 2.0, size, size);
-        crate::mark::draw(st, icon, ui.p, button);
-        ui.p.clip(isle);
-        for k in 0..2 {
-            ui.p.fill(rect(button.right() + 10.0 + k as f32 * 30.0, isle.cy() - 11.0, 22.0, 22.0), 6.0, c.text.alpha(0.16));
-        }
-        ui.p.unclip();
-        let label = match icon {
-            StartIcon::Glass => tr("Glass"),
-            StartIcon::Theme => tr("Theme colour"),
-            StartIcon::Neutral => tr("Neutral"),
+        let pic = rect(r.x, r.y + 8.0, r.w, r.h - 8.0 - LABEL);
+        crate::sign::show(st, sign, ui.p, pic.center(46.0, 46.0), false);
+        let label = match sign {
+            StartSign::Peak => tr("Peak"),
+            StartSign::Strait => tr("Strait"),
+            StartSign::Surf => tr("Surf"),
         };
-        ui.center(label, rect(r.x + 4.0, pic.bottom() + 2.0, r.w - 8.0, r.bottom() - pic.bottom() - 4.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let s = ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c: &mut Config| c.bar.start_icon = icon)));
+        ui.center(label, rect(r.x + 4.0, pic.bottom(), r.w - 8.0, LABEL - 6.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        let s = ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c: &mut Config| c.bar.start_sign = sign)));
         s.role = Role::Radio(on);
+        s.detail = title.into();
+    }
+}
+
+/// The shapes the sign can take while Start is open, each as it would look.
+fn sign_forms(l: &mut List) {
+    const TILE: f32 = 92.0;
+    const LABEL: f32 = 28.0;
+    let gap = super::room(8.0);
+    let title = tr("When Start opens");
+    l.met(title, tr("What the icon turns into"));
+    let head = l.a.cut_top(super::room(24.0));
+    let block = l.a.cut_top(TILE + gap);
+    let b = &l.ui.st.cfg.bar;
+    let (sign, look) = (b.start_sign, &b.start_look);
+    let names: &[&'static str] = match sign {
+        StartSign::Peak => &[tr("Current"), tr("Diamonds"), tr("Cube"), tr("Rows")],
+        StartSign::Strait => &[tr("Current"), tr("Isle"), tr("Harbour"), tr("River")],
+        _ => &[tr("Current"), tr("Shell"), tr("Waves"), tr("Drops")],
+    };
+    if !l.dry {
+        let ui = &mut *l.ui;
+        let (st, c) = (ui.st, ui.c);
+        ui.text(title, head.inset(4.0, 0.0), 12.5, 600, c.dim);
+        let now = match sign {
+            StartSign::Peak => look.peak,
+            StartSign::Strait => look.strait,
+            _ => look.surf,
+        };
+        let w = (block.w - gap * (names.len() as f32 - 1.0)) / names.len() as f32;
+        for (i, label) in names.iter().enumerate() {
+            let n = i as u8;
+            let r = rect(block.x + i as f32 * (w + gap), block.y + gap / 2.0, w, TILE);
+            let on = now == n;
+            ui.p.fill(r, ROW_RADIUS, if on { c.accent.alpha(0.3) } else { c.card });
+            let pic = rect(r.x, r.y + 8.0, r.w, r.h - 8.0 - LABEL).center(42.0, 42.0);
+            let put = move |l: &mut SignLook| match sign {
+                StartSign::Peak => l.peak = n,
+                StartSign::Strait => l.strait = n,
+                _ => l.surf = n,
+            };
+            let mut then = look.clone();
+            put(&mut then);
+            crate::sign::draw(ui.p, &crate::sign::Paints::with(&then, st.pal.accent, st.pal.dark), &crate::sign::still(sign, &then, true), pic, false);
+            let q = rect(r.x + 4.0, r.bottom() - LABEL, r.w - 8.0, LABEL - 6.0);
+            let size = ui.fitted(label, q.w, 12.5, if on { 600 } else { 400 }, 0.84);
+            ui.center(label, q, size, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            let s = ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c: &mut Config| put(&mut c.bar.start_look))));
+            s.role = Role::Radio(on);
+            s.detail = title.into();
+        }
+    }
+    if sign == StartSign::Strait && look.strait == 0 {
+        let way = |label: &'static str, n: u8| -> Pick { (label, look.flow == n, Rc::new(move |c: &mut Config| c.bar.start_look.flow = n)) };
+        l.pick(tr("How the current gathers"), "", &[way(tr("Evenly"), 0), way(tr("Funnel"), 1), way(tr("Depth"), 2), way(tr("Drops"), 3)]);
+    }
+}
+
+/// Material, colour, ground and light of a sign that flows.
+fn sign_look(l: &mut List) {
+    let look = &l.ui.st.cfg.bar.start_look;
+    macro_rules! of {
+        ($field:ident; $($label:expr => $val:expr),+ $(,)?) => {
+            &[$(($label, look.$field == $val, Rc::new(|c: &mut Config| c.bar.start_look.$field = $val) as Change)),+]
+        };
+    }
+    l.pick(tr("Material"), "", of!(material; tr("Glass") => Material::Glass, tr("Gradient") => Material::Gradient, tr("Plain colour") => Material::Flat));
+    l.toggle(tr("Use the accent colour"), tr("The icon changes with the theme"), look.follow, |c| c.bar.start_look.follow ^= true);
+    if !look.follow {
+        sign_colours(l);
+    }
+    let range = |v: f32, a: f32, b: f32| (v - a) / (b - a);
+    let percent = |v: f32| format!("{}%", (v * 100.0).round() as u32);
+    if look.material == Material::Glass {
+        measure(l, tr("Transparency"), range(look.clear, 0.0, SignLook::CLEAR_MAX), &percent(look.clear), Slide::Sign(0));
+        l.toggle(tr("Highlight"), "", look.shine, |c| c.bar.start_look.shine ^= true);
+    }
+    l.pick(tr("Background of the icon"), "", of!(ground; tr("No background") => Ground::None, tr("Glass") => Ground::Glass, tr("Colour") => Ground::Colour));
+    if look.ground != Ground::None {
+        l.pick(tr("Shape of the background"), "", of!(round; tr("Rounded square") => false, tr("Circle") => true));
+    }
+    l.toggle(tr("Glow"), tr("Soft light around the icon"), look.glow, |c| c.bar.start_look.glow ^= true);
+    if look.glow {
+        l.pick(tr("When it glows"), "", of!(always; tr("Always") => true, tr("Under the pointer") => false));
+        measure(l, tr("Strength of the glow"), range(look.power, SignLook::POWER_MIN, 1.0), &percent(look.power), Slide::Sign(1));
+    }
+    l.toggle(tr("Shadow of the icon"), "", look.shadow, |c| c.bar.start_look.shadow ^= true);
+    let size = if look.size > 0.0 { look.size } else { l.ui.st.cfg.bar.icon_size };
+    measure(l, tr("Size of the icon"), range(size, SignLook::SIZE_MIN, SignLook::SIZE_MAX), &format!("{} px", size as u32), Slide::Sign(2));
+    l.toggle(tr("Movement of the icon"), tr("Under the pointer and when Start opens"), look.moves, |c| c.bar.start_look.moves ^= true);
+    if *look != (SignLook { peak: look.peak, strait: look.strait, surf: look.surf, flow: look.flow, ..Default::default() }) {
+        let reset = |c: &mut Config| {
+            let l = &c.bar.start_look;
+            c.bar.start_look = SignLook { peak: l.peak, strait: l.strait, surf: l.surf, flow: l.flow, ..Default::default() };
+        };
+        l.button(tr("Look of the icon"), "", tr("As it was"), Act::Set(Rc::new(reset)));
+    }
+}
+/// A row with a slider and what it is set to.
+fn measure(l: &mut List, title: &'static str, v: f32, said: &str, slide: Slide) {
+    if let Some(q) = l.row(title, "", 250.0) {
+        l.ui.slider(rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0), v, None, title, slide);
+        let color = l.ui.c.text;
+        l.ui.right(said, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+    }
+}
+/// The colours for it: those of several shades first, then the accents.
+fn sign_colours(l: &mut List) {
+    let title = tr("Colour of the icon");
+    let names: Vec<&str> = smooth_core::sign::NAMED.iter().map(|n| n.0).chain(smooth_core::sign::ACCENTS).collect();
+    let Some(q) = l.row(title, "", 31.0 * names.len() as f32) else { return };
+    let c = l.ui.c;
+    let cur = l.ui.st.cfg.bar.start_look.color.clone();
+    let mut x = q.right() - 31.0 * names.len() as f32 + 3.0;
+    for name in names {
+        let Some(t) = smooth_core::sign::tones(name) else { continue };
+        let r = rect(x, q.cy() - 13.0, 26.0, 26.0);
+        x += 31.0;
+        let [a, b, d] = if name.starts_with('#') { [t.dark[1]; 3] } else { t.dark };
+        smooth_compose::painter::with_round(1.0, || l.ui.p.fill_gradient(r.inset(3.0, 3.0), 10.0, &[(0.0, a), (0.5, b), (1.0, d)], false));
+        if name == cur {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        let label = match name {
+            "white" => tr("White"),
+            "violet" => tr("Violet"),
+            "dusk" => tr("Dusk"),
+            "ocean" => tr("Ocean"),
+            "sunset" => tr("Sunset"),
+            "mint" => tr("Mint"),
+            _ => name,
+        };
+        let s = l.ui.spot(r, label, 13.0, Act::Set(Rc::new(move |c: &mut Config| c.bar.start_look.color = name.into())));
+        s.role = Role::Radio(name == cur);
         s.detail = title.into();
     }
 }
@@ -1974,8 +2385,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_list_goes_on_in_small_letters() {
+        assert_eq!(
+            ["Glass", "Стекло", "İkonlar", "GitHub", "USB", "Windows language packs", "言語", ""].map(amid),
+            ["glass", "стекло", "ikonlar", "GitHub", "USB", "Windows language packs", "言語", ""]
+        );
+    }
+    #[test]
+    fn all_tiles_fit_the_window_and_scroll_only_in_a_small_one() {
+        let (w, h) = (W - 48.0, H - 82.0);
+        assert_eq!(tiles_grid(w), (4, 4));
+        assert!(tiles_high(w, h) <= h);
+        for w in [300.0, 520.0, 700.0, COLUMN] {
+            let (across, rows) = tiles_grid(w);
+            assert!(across * rows >= Page::ALL.len() && (across - 1) * rows < Page::ALL.len() + rows, "{w}");
+            // Never so low that the icon and the words meet.
+            let gaps = (rows as f32 - 1.0) * TILE_GAP + 12.0;
+            assert!((tiles_high(w, 200.0) - gaps) / rows as f32 >= TILE_LEAST, "{w}");
+        }
+    }
+    #[test]
     fn every_island_is_in_one_group() {
-        for i in Island::ALL.iter().filter(|i| !i.fixed()) {
+        for i in Island::ALL.iter().filter(|i| !i.fixed() && i.note().is_none()) {
             let n = GROUPS.iter().filter(|g| g.contains(i)).count();
             // The games have a page, the tray a list of its own.
             assert_eq!(n, !matches!(i, Island::Games | Island::Shelf | Island::Tray) as usize, "{i:?}");

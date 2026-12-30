@@ -50,6 +50,8 @@ pub fn draw(ui: &mut Ui) {
         let w = ui.p.measure(tr("Today"), 13.0, 600) + 24.0;
         ui.button(head.cut_right(w + 4.0).inset(2.0, 2.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
+    let all = tr("Notes and reminders");
+    ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), g::NOTE, all, Act::Planner(PlannerTab::Reminders)).tip = Some(all.into());
     ui.text(&format!("{} {}", month(st.day.m), st.day.y), head, 15.0, 600, c.text);
     a.cut_top(8.0);
 
@@ -146,6 +148,11 @@ pub fn body(ui: &mut Ui) {
             let w = ui.p.measure(&since, 11.5, 400) + 8.0;
             ui.right(&since, r.cut_right(w), 11.5, 400, c.warn);
         }
+        if let Some(at) = t.at {
+            let at = st.clock(minutes(at));
+            let w = ui.p.measure(&at, 12.0, 400) + 8.0;
+            ui.right(&at, r.cut_right(w), 12.0, 400, c.dim);
+        }
         ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
     }
 }
@@ -168,7 +175,7 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
         let mut st = State::new(Default::default(), look);
         let today = st.today();
-        let todo = |text: &str, day, done| smooth_core::store::Todo { text: text.into(), done, day };
+        let todo = |text: &str, day, done| smooth_core::store::Todo { done, ..smooth_core::store::Todo::new(text, day) };
         st.todos = vec![todo("old", today.add(-2), false), todo("old done", today.add(-2), true), todo("now", today, false), todo("later", today.add(3), false)];
         assert_eq!(todos(&st, today), [0, 2]);
         assert_eq!(todos(&st, today.add(-2)), [0, 1]);

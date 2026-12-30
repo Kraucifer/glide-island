@@ -49,12 +49,18 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = (st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps) + st.cfg.bar.hidden_apps.len()).max(1);
-                (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
+                let across = more_across(n, max);
+                (n.min(across) as f32 * 84.0 + 24.0, (n.div_ceil(across) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
     }
+}
+
+/// How many of the `n` programs that did not fit stand side by side: five, or more where they would be too many rows for `high`.
+fn more_across(n: usize, high: f32) -> usize {
+    n.div_ceil((((high - 24.0) / 86.0 + 0.01) as usize).max(1)).max(5)
 }
 
 type Size = (f32, f32);
@@ -63,7 +69,7 @@ type Size = (f32, f32);
 pub fn pulled(st: &State, w: &What) -> Option<(Island, Size, Size)> {
     Some(match w {
         What::Widget(Island::System) => (Island::System, SYSTEM_LEAST, (f32::MAX, f32::MAX)),
-        What::Widget(Island::Air) => (sky_owner(st, Island::Air), (320.0, air_height(0.0)), (760.0, air_height(LEVEL_ROW * 1.8))),
+        What::Widget(Island::Air) => (sky_owner(st, Island::Air), (320.0, air_height(0.0)), (980.0, air_height(LEVEL_ROW * 1.8))),
         What::Weather => (sky_owner(st, Island::Weather), (372.0, weather_height(st, DAY_ROW, 2)), (f32::MAX, f32::MAX)),
         _ => return None,
     })
@@ -220,8 +226,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let seen = super::bar::apps_seen(st, ui.ctx, tasks.len());
             // Those that do not fit, then those the user put away, open or not.
             let away = st.put_away();
+            let across = more_across(tasks.len() - seen.len() + away.len(), ui.p.area().h);
             for (n, t) in tasks[..seen.start].iter().chain(&tasks[seen.end..]).chain(&away).enumerate() {
-                let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
+                let r = rect(12.0 + (n % across) as f32 * 84.0, 12.0 + (n / across) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
                 let name = st.app_name(&t.id);
                 let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
                 s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
@@ -811,6 +818,13 @@ fn air_panel(ui: &mut Ui, mut a: Rect) {
     let Some(x) = &st.air else {
         return ui.text(tr("Connect IQAir"), a.cut_top(AIR), 13.0, 400, c.dim);
     };
+    // A wide panel says beside it what the air is made of.
+    if a.w >= AIR_WIDE {
+        let mut side = a.cut_right((a.w * 0.5).round());
+        side.cut_left(12.0);
+        side.cut_bottom(8.0);
+        air_details(ui, side, x);
+    }
     air(ui, a.cut_top(AIR), x);
     a.cut_top(8.0);
     // Six equal parts, though the numbers in them are not: the marker goes by its part and its place in it.
@@ -840,7 +854,54 @@ fn air_panel(ui: &mut Ui, mut a: Rect) {
         ui.p.circle(q.x + 5.0, q.cy(), 5.0, air_color(n));
         q.cut_left(20.0);
         ui.right(says, q.cut_right(64.0), 12.0, 600, if now { c.text } else { c.dim });
-        ui.text(air_name(n), q, 12.5, if now { 600 } else { 400 }, if now { c.text } else { c.dim });
+        let weight = if now { 600 } else { 400 };
+        ui.text(air_name(n), q, ui.fitted(air_name(n), q.w, 12.5, weight, 0.85), weight, if now { c.text } else { c.dim });
+    }
+}
+/// From this width on the panel of the air has two halves.
+const AIR_WIDE: f32 = 560.0;
+/// The numbers beside the scale: the city, the last day, and what is in the air against what the WHO advises.
+fn air_details(ui: &mut Ui, mut a: Rect, x: &smooth_core::feeds::Air) {
+    use smooth_core::feeds::AirMore;
+    let c = ui.c;
+    let index = |aqi: u32| Some(air_color(smooth_core::feeds::Air { aqi, main: "", city: String::new(), at: 0 }.level()));
+    let mut all = vec![(tr("Across the city").to_string(), x.aqi.to_string(), "IQAir".to_string(), index(x.aqi))];
+    if let Some(m) = &ui.st.air_more {
+        if let Some(d) = m.day {
+            all.push((tr("Average in 24 hours").into(), d.to_string(), "AQI".into(), index(d)));
+        }
+        for ((name, part), norm) in AirMore::NAMES.into_iter().zip(m.parts).zip(AirMore::NORMS) {
+            let Some(v) = part else { continue };
+            let v_text = if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+            let v_text = if smooth_core::i18n::comma() { v_text.replace('.', ",") } else { v_text };
+            all.push((format!("{name}, {}", tr("µg/m³")), v_text, format!("{} {norm:.0}", tr("norm")), (v > norm).then_some(c.warn)));
+        }
+        let note = a.cut_bottom(18.0);
+        a.cut_bottom(4.0);
+        let says = tr("Substances: Open-Meteo's estimate, norms of the WHO");
+        ui.text(says, note, ui.fitted(says, note.w, 11.0, 400, 0.85), 400, c.faint);
+    }
+    let gap = 8.0;
+    let rows = (((a.h + gap) / (50.0 + gap) + 0.02) as usize).min(all.len().div_ceil(2));
+    if rows == 0 {
+        return;
+    }
+    let (wide, high) = ((a.w - gap) / 2.0, ((a.h + gap) / rows as f32 - gap).min(92.0));
+    for (n, (name, value, sub, mark)) in all.into_iter().take(rows * 2).enumerate() {
+        let r = rect(a.x + (n % 2) as f32 * (wide + gap), a.y + (n / 2) as f32 * (high + gap), wide, high);
+        ui.card(r);
+        let q = r.inset(super::clear(12.0, 16.0, r.h), 0.0);
+        ui.text(&name, rect(q.x, q.cy() - 20.0, q.w, 17.0), 11.5, 400, c.faint);
+        let line = rect(q.x, q.cy() - 2.0, q.w, 22.0);
+        // The colours of the index are too pale for words on a light panel: a dot has them.
+        let dot = if n == 0 || sub == "AQI" { mark } else { None };
+        ui.text(&value, line, 15.5, 600, mark.filter(|_| dot.is_none()).unwrap_or(c.text));
+        let mut used = ui.p.measure(&value, 15.5, 600) + 10.0;
+        if let Some(col) = dot {
+            ui.p.circle(line.x + used + 1.0, line.cy(), 4.0, col);
+            used += 12.0;
+        }
+        ui.right(&sub, rect(line.x + used, line.y + 1.0, (line.w - used).max(0.0), line.h), 12.0, 400, c.dim);
     }
 }
 /// How clean the air is: the index, what it means, what there is the most of, and who measured it when.
@@ -1267,9 +1328,12 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
         return;
     }
     ui.p.fill(shot, 9.0, ui.c.card);
+    ui.out.thumbs.push((w.hwnd, shot));
+    // Windows keeps the last picture of one that is minimised. Where it has none, this is seen instead.
     if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        return;
+    }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
                 let side = (shot.h - 16.0).min(104.0);
@@ -1399,7 +1463,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1, loose: false };
+        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1, loose: false, slim: 0.0 };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;

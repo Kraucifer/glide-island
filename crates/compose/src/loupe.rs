@@ -16,7 +16,10 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
-const CLASS: PCWSTR = w!("SmoothLoupe");
+/// The windows of the program stay below those of this class.
+pub const CLASS: PCWSTR = w!("SmoothLoupe");
+/// How often the glass goes back over whatever has come to the front meanwhile, in milliseconds.
+const OVER: u128 = 100;
 
 /// How wide the glass is on a screen `h` pixels high.
 pub fn side(h: i32) -> f32 {
@@ -41,6 +44,8 @@ struct Open {
     side: f32,
     /// When the first picture of the screen came. Before that there is nothing to show.
     since: Option<Instant>,
+    /// When it was last put over everything.
+    over: Instant,
 }
 impl Drop for Open {
     fn drop(&mut self) {
@@ -83,6 +88,12 @@ impl Loupe {
         let Some(o) = self.open.as_mut() else { return Ok(()) };
         if o.since.is_none() && o.screen.as_ref().is_some_and(|s| s.frames() > 0) {
             o.since = Some(Instant::now());
+        }
+        if o.over.elapsed().as_millis() >= OVER {
+            o.over = Instant::now();
+            unsafe {
+                let _ = SetWindowPos(o.window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+            }
         }
         // The first picture may come later than the shake: then it opens from there, instead of jumping out whole.
         let ready = o.since.map_or(0.0, |s| s.elapsed().as_secs_f32() / 0.16);
@@ -150,7 +161,7 @@ impl Loupe {
                 root.Children()?.InsertAtTop(&lens)?;
                 target.SetRoot(&root)?;
                 let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-                Ok(Open { window, _target: target, screen: Some(screen), monitor: monitor.0 as isize, area, lens, picture, side, since: None })
+                Ok(Open { window, _target: target, screen: Some(screen), monitor: monitor.0 as isize, area, lens, picture, side, since: None, over: Instant::now() })
             })();
             if made.is_err() {
                 let _ = DestroyWindow(window);

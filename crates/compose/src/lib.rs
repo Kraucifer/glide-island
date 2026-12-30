@@ -9,6 +9,7 @@ pub mod loupe;
 pub mod painter;
 pub mod parts;
 pub mod play;
+pub mod reel;
 pub mod screen;
 pub mod thumbs;
 

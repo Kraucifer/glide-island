@@ -71,6 +71,82 @@ pub fn along(items: &[(f32, f32)], full: (f32, f32), room: (f32, f32), gap: f32)
     out
 }
 
+/// The same for things of which some hang together: they go as one. Whether each hangs on the one before it and on the
+/// one after it: both have to, and the first and the last hang on the ends of the room so.
+pub fn along_together(items: &[(f32, f32)], hang: &[(bool, bool)], full: (f32, f32), room: (f32, f32), gap: f32) -> Vec<f32> {
+    let mut groups: Vec<std::ops::Range<usize>> = vec![];
+    for i in 0..items.len() {
+        match groups.last_mut() {
+            Some(g) if hang[i - 1].1 && hang[i].0 => g.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    let wish = |i: usize| full.0 + (full.1 - full.0 - items[i].0).max(0.0) * items[i].1;
+    let whole = |g: &std::ops::Range<usize>| {
+        let len = items[g.clone()].iter().map(|i| i.0 + gap).sum::<f32>() - gap;
+        let (first, last) = (g.start, g.end - 1);
+        // At an end it stays there; elsewhere each of them pulls it to its own place.
+        let x = if first == 0 && hang[0].0 {
+            room.0
+        } else if last + 1 == items.len() && hang[last].1 {
+            room.1 - len
+        } else {
+            let mut before = 0.0;
+            let mut sum = 0.0;
+            for i in g.clone() {
+                sum += wish(i) - before;
+                before += items[i].0 + gap;
+            }
+            sum / g.len() as f32
+        };
+        (len, ((x - full.0) / (full.1 - full.0 - len).max(1.0)).clamp(0.0, 1.0))
+    };
+    let wholes: Vec<_> = groups.iter().map(whole).collect();
+    let mut out = vec![];
+    for (g, start) in groups.into_iter().zip(along(&wholes, full, room, gap)) {
+        let mut x = start;
+        for i in g {
+            out.push(x);
+            x += items[i].0 + gap;
+        }
+    }
+    out
+}
+
+/// The same things with the small gaps closed that nobody means: what nearly touches its neighbour or an end of the
+/// room does touch it. `out` are the places `along` gave.
+pub fn settle(out: &mut [f32], lens: &[f32], room: (f32, f32), gap: f32, near: f32) {
+    let small = |d: f32| d > 0.0 && d < near;
+    // Those that hang together, and whether the first of them is at the start of the room.
+    let mut groups: Vec<(usize, bool)> = vec![];
+    let mut from = room.0;
+    // What stands close together up to the end of the room is held there.
+    let after = |out: &[f32], i: usize| out.get(i + 1).map_or(room.1, |x| x - gap) - out[i] - lens[i];
+    let held_from = (0..out.len()).rev().take_while(|i| after(out, *i) <= 0.5).last().unwrap_or(out.len());
+    for i in 0..out.len() {
+        let (d, after) = (out[i] - from, after(out, i));
+        // Nearer to one that is held there, it is that one it is meant to touch.
+        let onward = i + 1 >= held_from && after < d;
+        if small(d) && i < held_from && !onward {
+            out[i] = from;
+        }
+        let touches = out[i] - from <= 0.5;
+        if i == 0 || !touches {
+            groups.push((i, i == 0 && touches));
+        }
+        from = out[i] + lens[i] + gap;
+    }
+    let mut to = room.1 + gap;
+    let mut end = out.len();
+    for (i, held) in groups.into_iter().rev() {
+        let d = to - gap - (out[end - 1] + lens[end - 1]);
+        if !held && small(d) {
+            out[i..end].iter_mut().for_each(|x| *x += d);
+        }
+        (to, end) = (out[i], i);
+    }
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -130,8 +206,147 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
     }
 }
 
+/// Where a group lies on the grid of Start: at the left or the right half, or as wide as both.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Plate {
+    pub right: bool,
+    pub wide: bool,
+    pub y: f32,
+    pub h: f32,
+}
+/// What the grid is measured by: tiles to a whole row, the height of a tile, of the name with the room under the
+/// tiles, and the room between two plates.
+#[derive(Clone, Copy, Debug)]
+pub struct Bento {
+    pub cols: usize,
+    pub tile: f32,
+    pub head: f32,
+    pub gap: f32,
+}
+/// The groups of Start as a bento grid, by how many apps each has. The rules:
+/// 1. there are two columns, equally wide;
+/// 2. a group that fits in one row of a half is one step high, in two rows two steps; a bigger one takes both columns
+///    and as many rows as it needs;
+/// 3. they go in the order of the user, but one that fits into a hole goes there before one that does not;
+/// 4. there are no holes: what nothing fits into goes to the plate above it, and one alone beside nothing takes both
+///    columns.
+///
+/// Says how high all of it is, too.
+pub fn bento(counts: &[usize], m: Bento) -> (Vec<Plate>, f32) {
+    let (half, one) = (m.cols / 2, m.head + m.tile);
+    // A narrow Start has no room for two beside one another.
+    let steps = |i: usize| match counts[i] {
+        _ if half < 2 => 3,
+        n if n <= half => 1,
+        n if n <= 2 * half => 2,
+        _ => 3,
+    };
+    let full = |i: usize| m.head + counts[i].max(1).div_ceil(m.cols.max(1)) as f32 * m.tile;
+    let high = |n: usize| n as f32 * (one + m.gap) - m.gap;
+    let mut out = vec![Plate::default(); counts.len()];
+    let mut left: Vec<usize> = (0..counts.len()).collect();
+    let mut y = 0.0;
+    while !left.is_empty() {
+        let i = left.remove(0);
+        let mate = left.iter().position(|k| steps(*k) < 3).filter(|_| steps(i) < 3);
+        let Some(mate) = mate else {
+            out[i] = Plate { right: false, wide: true, y, h: full(i) };
+            y += out[i].h + m.gap;
+            continue;
+        };
+        let k = left.remove(mate);
+        out[i] = Plate { right: false, wide: false, y, h: high(steps(i)) };
+        out[k] = Plate { right: true, wide: false, y, h: high(steps(k)) };
+        // Now both columns are one or two steps high, so what is missing is one step at the most.
+        let (a, b) = (steps(i), steps(k));
+        if a != b {
+            let (low, right) = if a < b { (i, false) } else { (k, true) };
+            match left.iter().position(|n| steps(*n) == 1) {
+                Some(n) => out[left.remove(n)] = Plate { right, wide: false, y: y + one + m.gap, h: one },
+                None => out[low].h = high(2),
+            }
+        }
+        y += high(a.max(b)) + m.gap;
+    }
+    (out, (y - m.gap).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bento_grid_has_no_holes() {
+        use super::{bento, Bento, Plate};
+        let m = Bento { cols: 6, tile: 92.0, head: 40.0, gap: 10.0 };
+        let (one, two) = (132.0, 274.0);
+        assert_eq!(bento(&[], m), (vec![], 0.0));
+        let of = |right, wide, y, h| Plate { right, wide, y, h };
+        assert_eq!(bento(&[2], m), (vec![of(false, true, 0.0, one)], one), "alone it takes both columns");
+        assert_eq!(bento(&[2, 3], m).0, [of(false, false, 0.0, one), of(true, false, 0.0, one)]);
+        // Two small ones beside a tall one, though a wide one was before the second.
+        assert_eq!(bento(&[1, 5, 9, 2], m).0, [of(false, false, 0.0, one), of(true, false, 0.0, two), of(false, true, two + 10.0, 224.0), of(false, false, one + 10.0, one)]);
+        assert_eq!(bento(&[1, 5], m).0[0].h, two, "what nothing fits into goes to the plate above");
+        // Whatever they are: every plate has its place, none lies on another, and nothing is left over.
+        for cols in [3, 4, 5, 6, 7, 9] {
+            let m = Bento { cols, ..m };
+            for seed in 0..4000usize {
+                let counts: Vec<usize> = (0..1 + seed % 6).map(|k| (seed / 7usize.pow(k as u32)) % (cols + 3)).collect();
+                let (v, h) = bento(&counts, m);
+                let mut lines: Vec<f32> = v.iter().flat_map(|p| [p.y, p.y + p.h]).collect();
+                lines.sort_by(f32::total_cmp);
+                for w in lines.windows(2).filter(|w| w[1] - w[0] > 0.5) {
+                    let at = (w[0] + w[1]) / 2.0;
+                    let on = |right: bool| v.iter().filter(|p| (p.wide || p.right == right) && p.y < at && at < p.y + p.h).count();
+                    let between =
+                        |right: bool| v.iter().any(|p| (p.wide || p.right == right) && (p.y - at).abs() < 10.0) && v.iter().any(|p| (p.wide || p.right == right) && (at - p.y - p.h).abs() < 10.0);
+                    for right in [false, true] {
+                        assert!(on(right) == 1 || on(right) == 0 && between(right), "{counts:?} in {cols}, {right} at {at}: {v:?}");
+                    }
+                }
+                assert!((lines.last().unwrap() - h).abs() < 0.01);
+                for (p, n) in v.iter().zip(&counts) {
+                    let wide = if p.wide { cols } else { cols / 2 };
+                    assert!(m.head + n.max(&1).div_ceil(wide) as f32 * m.tile <= p.h + 0.01, "{n} apps in {p:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn small_gaps_close() {
+        let lens = [100.0, 50.0, 50.0, 80.0];
+        let mut x = [5.0, 120.0, 400.0, 915.0];
+        super::settle(&mut x, &lens, (0.0, 1000.0), 8.0, 22.0);
+        assert_eq!(x, [0.0, 108.0, 400.0, 920.0]);
+        // A group moves as one; what is held at the start stays there.
+        let mut x = [300.0, 420.0, 460.0];
+        super::settle(&mut x, &[100.0, 30.0, 30.0], (0.0, 490.0), 8.0, 22.0);
+        assert!((x[2] + 30.0 - 490.0).abs() < 0.01 && (x[1] - x[0] - 108.0).abs() < 0.01);
+        // Between two neighbours it goes to the nearer one.
+        for (at, to) in [(115.0, 108.0), (122.0, 129.0)] {
+            let mut x = [0.0, at, 187.0];
+            super::settle(&mut x, &[100.0, 50.0, 300.0], (0.0, 487.0), 8.0, 22.0);
+            assert_eq!(x, [0.0, to, 187.0]);
+        }
+        let mut none: [f32; 0] = [];
+        super::settle(&mut none, &[], (0.0, 500.0), 8.0, 22.0);
+    }
+    #[test]
+    fn what_hangs_together_stays_so() {
+        let all = (0.0, 1000.0);
+        let (no, both) = ((false, false), (true, true));
+        let put = |lens: [f32; 3], hang: [(bool, bool); 3]| super::along_together(&[(lens[0], 0.2), (lens[1], 0.4), (lens[2], 0.9)], &hang, all, all, 8.0);
+        assert_eq!(put([100.0; 3], [no; 3]), super::along(&[(100.0, 0.2), (100.0, 0.4), (100.0, 0.9)], all, all, 8.0));
+        for mid in [40.0, 100.0, 300.0] {
+            let x = put([100.0, mid, 100.0], [(false, true), (true, false), no]);
+            assert!((x[1] - x[0] - 108.0).abs() < 0.01 && x[2] == 810.0, "{x:?}");
+        }
+        // One of the two is not enough.
+        assert_eq!(put([100.0; 3], [(false, true), no, no]), put([100.0; 3], [no; 3]));
+        // At the ends of the room they stay there.
+        let x = put([100.0, 60.0, 90.0], [both; 3]);
+        assert_eq!(x, [0.0, 108.0, 176.0]);
+        let x = put([100.0, 60.0, 90.0], [no, (false, true), both]);
+        assert_eq!((x[1], x[2]), (842.0, 910.0));
+    }
     #[test]
     fn things_along_an_edge_do_not_overlap() {
         let all = (0.0, 1000.0);

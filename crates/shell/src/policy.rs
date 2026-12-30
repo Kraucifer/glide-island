@@ -22,7 +22,9 @@ pub fn page() -> std::io::Result<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-const STYLE: &str = "body{margin:0 auto;max-width:760px;padding:48px 24px 96px;font:16px/1.55 'Segoe UI Variable','Segoe UI',sans-serif;color:#ececec;background:#17181a}\
+const LOGO: &str = include_str!("../res/logo.svg");
+const STYLE: &str = "h1 svg{width:34px;height:34px;vertical-align:-7px;margin-right:12px}\
+body{margin:0 auto;max-width:760px;padding:48px 24px 96px;font:16px/1.55 'Segoe UI Variable','Segoe UI',sans-serif;color:#ececec;background:#17181a}\
 h1{font-size:28px;line-height:1.25}h2{font-size:20px;margin-top:40px}a{color:#8ab4f8}code{background:#26282b;padding:2px 6px;border-radius:6px;font-size:14px}\
 table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid #303236}li{margin:4px 0}\
 @media(prefers-color-scheme:light){body{color:#1d1d1f;background:#fff}a{color:#0b57d0}code{background:#eef0f2}td,th{border-color:#dcdfe3}}";
@@ -62,7 +64,8 @@ fn html(md: &str, lang: &str) -> String {
             "p" => out += &format!("{}\n", inline(l)),
             _ if l.starts_with('#') => {
                 let n = l.bytes().take_while(|b| *b == b'#').count();
-                out += &format!("<h{n}>{}</h{n}>\n", inline(l[n..].trim()));
+                // The sign of the program stands before its name.
+                out += &format!("<h{n}>{}{}</h{n}>\n", if n == 1 { LOGO } else { "" }, inline(l[n..].trim().rsplit_once("> ").map_or(l[n..].trim(), |x| x.1)));
             }
             _ => {}
         }

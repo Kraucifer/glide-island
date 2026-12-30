@@ -26,6 +26,13 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     (cols, most, most / 1.6 + HEAD)
 }
 
+/// Column and row of the `i`th of `n` windows. A last row that is not full stands in the middle.
+fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
+    let row = i / cols;
+    let free = cols - (n - row * cols).min(cols);
+    ((i % cols) as f32 + free as f32 / 2.0, row as f32)
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = st.switch.len();
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
@@ -53,7 +60,8 @@ pub fn draw(ui: &mut Ui) {
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
-        let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
+        let (x, y) = cell(i, st.switch.len(), cols);
+        let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
         if on {
             ui.out.ring = Some((r, 16.0));
@@ -70,12 +78,12 @@ pub fn draw(ui: &mut Ui) {
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
+        ui.p.fill(shot, 9.0, c.card);
+        // Windows keeps the last picture of one that is minimised; the icon is for those it has none of.
         if win.minimized {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        } else {
-            ui.out.thumbs.push((*hwnd, shot));
         }
+        ui.out.thumbs.push((*hwnd, shot));
     }
 }
 
@@ -85,7 +93,7 @@ mod tests {
     #[test]
     fn any_number_of_windows_fits_the_screen() {
         for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0), (2560.0, 1440.0)] {
-            let ctx = Ctx { apps: 0, monitor: 0, w, h, loose: false };
+            let ctx = Ctx { apps: 0, monitor: 0, w, h, loose: false, slim: 0.0 };
             for n in 1..60 {
                 let (cols, tw, th) = grid(n, ctx);
                 assert!(cols as f32 * tw + 2.0 * pad() <= w && n.div_ceil(cols) as f32 * th + 2.0 * pad() <= h * 0.8, "{n} on {w}x{h}");
@@ -95,8 +103,16 @@ mod tests {
     }
 
     #[test]
+    fn a_short_last_row_stands_in_the_middle() {
+        let cells = |n, cols| (0..n).map(|i| cell(i, n, cols)).collect::<Vec<_>>();
+        assert_eq!(cells(5, 3), [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.5, 1.0), (1.5, 1.0)]);
+        assert_eq!(cells(4, 2), [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]);
+        assert_eq!(cells(1, 1), [(0.0, 0.0)]);
+    }
+
+    #[test]
     fn wide_rather_than_tall() {
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false };
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
         let cols = |n| grid(n, ctx).0;
         assert_eq!((cols(1), cols(2), cols(3), cols(4)), (1, 2, 3, 2));
         assert_eq!((cols(5), cols(6), cols(7), cols(8), cols(9)), (3, 3, 4, 4, 3));

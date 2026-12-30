@@ -23,15 +23,20 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// Programs that wear another icon than their own, or no longer.
+    Worn(Vec<os::worn::Worn>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
+    Words((String, String), crate::state::Words),
+    Liked(Option<bool>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
-    Layout(Option<os::keyboard::Layout>),
+    /// What is typed with now, and whether it was switched just now.
+    Layout(Option<os::keyboard::Layout>, bool),
     /// Every layout that comes with Windows.
     Languages(Vec<os::keyboard::Known>),
     /// One was added to those switched between, or could not be; and the window it was chosen for.
@@ -62,13 +67,21 @@ pub enum Msg {
     StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
+    /// What was asked for and narrowed to, what was found, and whether that is all.
+    Files(String, os::files::Only, Vec<os::files::Hit>, bool),
     Weather(Option<Weather>),
     /// For which key and place it was asked, as either may have changed since.
     Air(String, (f64, f64), Result<feeds::Air, feeds::AirTrouble>),
+    /// What is in it, for which place.
+    AirMore((f64, f64), Option<feeds::AirMore>),
     /// The games of all launchers, and the launchers there are.
+    Jumps(String, os::jumps::Jumps),
     Games(Vec<os::apps::Game>, Vec<smooth_core::config::Launcher>),
     GameAdded(smooth_core::config::OwnGame),
+    /// A picture for a note, as a file among the notes.
+    JotPicture(Option<u64>, String),
+    /// The program to open at the end of a timer, an alarm or a reminder.
+    FinishPicked(crate::state::For, String),
     /// The picture chosen for a game added by hand.
     GameCover(String, String),
     /// What could be cleared away; and, after a cleaning, what was.
@@ -90,6 +103,8 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// The picture beside the name in Start, unless the choice was dropped.
+    ChosenMe(Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -374,27 +389,52 @@ pub fn wallpapers(link: &Link) {
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
+pub fn files(link: &Link, query: String, only: os::files::Only) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
         const MAX: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
+        let mut hits = os::files::search(&query, only, MAX).unwrap_or_default();
+        let full = hits.len() >= MAX;
         if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
+            link.send(Msg::Files(query.clone(), only, hits.clone(), full));
         }
-        if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
-                link.send(Msg::Files(query, hits));
+        if !full && current() {
+            hits.extend(os::files::elsewhere(&query, only, MAX - hits.len()));
+            if current() {
+                link.send(Msg::Files(query, only, hits, true));
             }
         }
     });
 }
 
+/// The words of a song: of that recording, or else of one like it.
+pub fn words(link: &Link, title: &str, artist: &str, secs: f64) {
+    use crate::state::Words;
+    use smooth_core::lyrics;
+    let (link, title, artist) = (link.clone(), title.to_string(), artist.to_string());
+    thread("words", move || {
+        let ask = |url: &str| match os::web::get(url) {
+            Ok(j) => Ok(serde_json::from_str::<serde_json::Value>(&j).unwrap_or_default()),
+            Err(e) if os::web::missing(&e) => Ok(Default::default()),
+            Err(e) => Err(e),
+        };
+        let found = ask(&lyrics::exact(&title, &artist, secs)).and_then(|v| match lyrics::read(&v) {
+            Some(l) => Ok(Some(l)),
+            // Known, and without words.
+            None if v["instrumental"].as_bool() == Some(true) => Ok(None),
+            None => ask(&lyrics::similar(&title, &artist)).map(|v| lyrics::best(&v, secs)),
+        });
+        let w = match found {
+            Ok(Some(l)) => Words::Found(l),
+            Ok(None) => Words::None,
+            Err(_) => Words::Silent,
+        };
+        link.send(Msg::Words((title, artist), w));
+    });
+}
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,wind_gusts_10m,wind_direction_10m,surface_pressure,pressure_msl,cloud_cover,dew_point_2m,visibility&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=7",
@@ -407,7 +447,15 @@ pub fn air(link: &Link, t: &Town, key: &str) {
     let (link, key, at) = (link.clone(), key.to_string(), (t.lat, t.lon));
     thread("air", move || {
         let r = ask_air(Some(at), &key);
+        let there = r.is_ok();
         link.send(Msg::Air(key, at, r));
+        if there {
+            let url = format!(
+                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={:.3}&longitude={:.3}&current=pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide&hourly=us_aqi&timezone=auto&past_days=1&forecast_days=1",
+                at.0, at.1
+            );
+            link.send(Msg::AirMore(at, os::web::get(&url).ok().and_then(|j| feeds::air_more(&j))));
+        }
     });
 }
 /// Without a place IQAir answers for wherever the connection seems to be.
@@ -417,6 +465,14 @@ pub fn ask_air(at: Option<(f64, f64)>, key: &str) -> Result<feeds::Air, feeds::A
         Ok(j) => feeds::air(&j).ok_or(feeds::AirTrouble::Silent),
         Err(e) => Err(feeds::AirTrouble::of(os::web::refused(&e))),
     }
+}
+/// The files last opened in a program and what it offers, for its menu.
+pub fn jumps(link: &Link, id: String, others: Vec<String>) {
+    let link = link.clone();
+    thread("jumps", move || {
+        let j = os::jumps::of(&[vec![id.clone()], others].concat());
+        link.send(Msg::Jumps(id, j));
+    });
 }
 pub fn games(link: &Link) {
     let link = link.clone();
@@ -452,6 +508,55 @@ pub fn add_game(link: &Link) {
             link.send(Msg::GameAdded(g));
         }
     });
+}
+pub fn finish_program(link: &Link, of: crate::state::For) {
+    let link = link.clone();
+    thread("pick program", move || {
+        if let Some(g) = crate::pick::game() {
+            link.send(Msg::FinishPicked(of, g.path));
+        }
+    });
+}
+/// A picture for a note: one that was copied, or one to pick. It is kept as a file of its own.
+pub fn note_picture(link: &Link, id: Option<u64>, from: Option<os::clipboard::Clip>) {
+    use os::clipboard::Clip;
+    let link = link.clone();
+    thread("note picture", move || {
+        let paths = match from {
+            None => crate::pick::file().into_iter().collect(),
+            Some(Clip::Files(f)) => f,
+            Some(Clip::Image(p)) => {
+                if let Some(p) = os::image::png(&p).ok().and_then(|b| kept(&b, "png")) {
+                    link.send(Msg::JotPicture(id, p));
+                }
+                return;
+            }
+            Some(Clip::Png(b)) => {
+                if let Some(p) = kept(&b, "png") {
+                    link.send(Msg::JotPicture(id, p));
+                }
+                return;
+            }
+            Some(Clip::Text(_)) => return,
+        };
+        for p in paths {
+            let kind = std::path::Path::new(&p).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !["png", "jpg", "jpeg", "webp", "bmp", "gif"].contains(&kind.as_str()) {
+                continue;
+            }
+            if let Some(p) = std::fs::read(&p).ok().and_then(|b| kept(&b, &kind)) {
+                link.send(Msg::JotPicture(id, p));
+            }
+        }
+    });
+}
+fn kept(bytes: &[u8], kind: &str) -> Option<String> {
+    let dir = crate::app::file("notes");
+    std::fs::create_dir_all(&dir).ok()?;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_micros();
+    let path = dir.join(format!("{at}.{kind}"));
+    smooth_core::store::write_atomic(&path, bytes).ok()?;
+    Some(path.to_string_lossy().into_owned())
 }
 pub fn game_cover(link: &Link, key: String) {
     let link = link.clone();
@@ -686,6 +791,10 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+pub fn choose_me(link: &Link) {
+    let link = link.clone();
+    thread("profile picture", move || link.send(Msg::ChosenMe(crate::pick::file())));
 }
 
 #[cfg(test)]

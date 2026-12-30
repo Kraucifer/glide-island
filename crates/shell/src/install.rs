@@ -12,9 +12,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -42,7 +44,7 @@ pub fn adopt_autostart() {
     if !beside(&line, &exe()) {
         return;
     }
-    // Switched off in Task Manager stays switched off.
+    // Switched off in Task Manager stays so.
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, ORIGIN).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     if !off && set_autostart(true).is_err() {
         return;
@@ -59,14 +61,86 @@ fn beside(line: &str, exe: &Path) -> bool {
     let dir = |p: &Path| p.parent().map(|d| d.to_string_lossy().to_lowercase()).filter(|d| !d.is_empty());
     dir(Path::new(file)).is_some_and(|d| Some(d) == dir(exe))
 }
+/// Windows runs what is in `RUN` one after the other, long after signing in. So a task starts the program at once, and
+/// the entry stays: it is the switch that Task Manager shows, and starts the program should the task not have.
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        enter(&exe())
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        forget_task();
         Ok(())
     }
+}
+fn enter(exe: &Path) -> Done {
+    let soon = task(exe, TASK_CREATE_OR_UPDATE).is_ok();
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &if soon { late(exe) } else { format!("\"{}\"", exe.display()) })
+}
+/// The entry when there is a task as well.
+fn late(exe: &Path) -> String {
+    format!("\"{}\" {LATE}", exe.display())
+}
+/// An entry of this copy from before there was a task gets one.
+pub fn hurry_autostart() {
+    let plain = format!("\"{}\"", exe().display());
+    if autostart() && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|l| l.eq_ignore_ascii_case(&plain)) {
+        util::thread("autostart", || {
+            let _ = enter(&exe());
+        });
+    }
+}
+/// How the task starts the program, and how the entry does.
+pub const EARLY: &str = "--early";
+pub const LATE: &str = "--start";
+
+fn user() -> String {
+    let var = |k| std::env::var(k).unwrap_or_default();
+    format!("{}\\{}", var("USERDOMAIN"), var("USERNAME"))
+}
+/// Tasks belong to the computer, so each user has one of their own.
+fn task_name() -> String {
+    format!("{APP} ({})", std::env::var("USERNAME").unwrap_or_default())
+}
+fn tasks() -> windows::core::Result<ITaskFolder> {
+    unsafe {
+        let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)?;
+        let none = VARIANT::default();
+        s.Connect(&none, &none, &none, &none)?;
+        s.GetFolder(&"\\".into())
+    }
+}
+fn task(exe: &Path, how: TASK_CREATION) -> Done {
+    let none = VARIANT::default();
+    let xml = task_xml(&exe.to_string_lossy(), &user());
+    unsafe { tasks()?.RegisterTask(&task_name().into(), &xml.into(), how.0, &none, &none, TASK_LOGON_INTERACTIVE_TOKEN, &none).map(|_| ()) }
+        // Windows gives no task back when it was only asked whether it would take one.
+        .or_else(|e| if e.code().is_ok() { Ok(()) } else { Err(e) })
+}
+fn forget_task() {
+    let _ = tasks().and_then(|t| unsafe { t.DeleteTask(&task_name().into(), 0) });
+}
+/// At signing in of this user only, with their usual rights, as a program like any other: by itself Windows would run it
+/// with a low priority, not on battery, and end it after three days.
+fn task_xml(exe: &str, user: &str) -> String {
+    let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let (exe, user) = (safe(exe), safe(user));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>"{exe}"</Command><Arguments>{EARLY}</Arguments></Exec></Actions>
+</Task>"#
+    )
 }
 
 fn folder(var: &str, rest: &str) -> PathBuf {
@@ -120,7 +194,7 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+            enter(&to)?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }
@@ -303,8 +377,21 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::beside;
-    use std::path::Path;
+    use super::*;
+
+    /// Only asks Windows whether it would take the task: nothing is registered.
+    #[test]
+    #[ignore = "talks to the Task Scheduler"]
+    fn windows_takes_the_task() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        task(Path::new(r"C:\Tools & more\glide-island.exe"), TASK_VALIDATE_ONLY).unwrap();
+    }
+    #[test]
+    fn the_entry_beside_a_task_is_still_ours() {
+        let exe = Path::new(r"C:\Tools\glide-island.exe");
+        assert!(beside(&late(exe), exe));
+        assert!(task_xml(r"C:\A & B\x.exe", r"PC\me").contains(r#"<Command>"C:\A &amp; B\x.exe"</Command>"#));
+    }
 
     #[test]
     fn only_an_entry_of_this_folder_is_ours() {

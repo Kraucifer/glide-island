@@ -5,6 +5,7 @@ use smooth_core::config::{folder_number, Edge, StartFolder, StartSize};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::apps::App;
+use smooth_platform::files::Only;
 
 /// Padding of the panel, with the room the user wants.
 fn pad() -> f32 {
@@ -65,7 +66,112 @@ pub fn pinned(st: &State) -> Vec<String> {
     match &st.cfg.bar.start_pins {
         Some(p) => p.clone(),
         None if !st.start_menu_pins.is_empty() => st.start_menu_pins.clone(),
-        None => st.pins().to_vec(),
+        None => st.pins().iter().filter(|p| *p != crate::state::SETTINGS).cloned().collect(),
+    }
+}
+/// The pins that are in no group.
+pub fn loose(st: &State) -> Vec<String> {
+    if st.cfg.bar.start_pins.is_some() {
+        st.cfg.bar.loose_pins()
+    } else {
+        pinned(st)
+    }
+}
+/// Above the apps of a group stands its name; under them there is a little room.
+const PLATE_HEAD: f32 = 36.0;
+const PLATE_FOOT: f32 = 6.0;
+const PLATE_ROUND: f32 = 18.0;
+/// The place to add a group, while they are changed.
+const ADDER: f32 = 48.0;
+fn plate_gap() -> f32 {
+    super::room(10.0)
+}
+/// The colours a group can have: that of the theme, and those of the notes on the bar but for the grey one.
+pub const GROUP_COLORS: u8 = 7;
+pub fn group_color(c: &smooth_core::color::Palette, n: u8) -> smooth_core::color::Color {
+    match n {
+        0 => c.accent,
+        n => super::planner::note_color((n - 1) % (GROUP_COLORS - 1)),
+    }
+}
+/// The groups with their plates on a page `w` wide, and how high all of them are.
+fn plates(st: &State, w: f32) -> (Vec<(String, bool, Rect)>, f32) {
+    let all = st.cfg.bar.groups();
+    let (z, gap) = (sizes(st), plate_gap());
+    let counts: Vec<usize> = all.iter().map(|g| g.1.apps.len()).collect();
+    let (v, h) = smooth_core::layout::bento(&counts, smooth_core::layout::Bento { cols: z.cols, tile: z.tile, head: PLATE_HEAD + PLATE_FOOT, gap });
+    let half = (w - gap) / 2.0;
+    let place = |p: &smooth_core::layout::Plate| rect(if p.right { half + gap } else { 0.0 }, p.y, if p.wide { w } else { half }, p.h);
+    (all.into_iter().zip(&v).map(|((k, _), p)| (k, p.wide, place(p))).collect(), h)
+}
+/// How much of the page the groups take, with the place to add one and the room under them.
+fn above(st: &State) -> f32 {
+    if open_folder(st).is_some() {
+        return 0.0;
+    }
+    let (h, adder) = (plates(st, 100.0).1, if adding(st) { ADDER } else { 0.0 });
+    let rows = [h, adder].into_iter().filter(|h| *h > 0.0);
+    rows.map(|h| h + plate_gap()).sum()
+}
+fn adding(st: &State) -> bool {
+    st.start_edit && st.cfg.bar.groups().len() < smooth_core::config::Bar::GROUPS_MOST
+}
+/// Where the apps of a group lie on its plate: columns, and the part of the plate they have.
+fn inside(st: &State, wide: bool, r: Rect) -> (usize, Rect) {
+    let cols = sizes(st).cols;
+    (if wide { cols } else { (cols / 2).max(1) }, rect(r.x + 6.0, r.y + PLATE_HEAD, r.w - 12.0, r.h - PLATE_HEAD - PLATE_FOOT))
+}
+/// What is picked up by its key: a pin, an app of a group, or a whole group.
+pub fn lift(st: &State, key: &str) -> Option<StartDrag> {
+    let b = &st.cfg.bar;
+    let home = b.folder_of(key).filter(|k| open_folder(st).is_none() && b.is_group(k));
+    let order = home.as_deref().and_then(|k| b.folder(k)).map_or_else(|| grid(st), |f| f.apps.clone());
+    (b.is_group(key) || order.iter().any(|o| o == key)).then(|| StartDrag { id: key.into(), order, at: (0.0, 0.0), into: None, home, loose: None })
+}
+/// What is carried is over this point of the page now: over a group, or among the pins.
+pub fn carry(st: &State, d: &mut StartDrag, w: f32, x: f32, y: f32) {
+    d.at = (x, y);
+    let top = above(st);
+    let over = plates(st, w).0.into_iter().find(|p| open_folder(st).is_none() && p.2.contains(x, y));
+    let to = |v: &mut Vec<String>, o: &Over, id: &str| {
+        if let Some(from) = v.iter().position(|x| *x == id) {
+            let to = place_to(from, o, v.len());
+            smooth_core::layout::move_item(v, from, to);
+        }
+    };
+    if st.cfg.bar.is_group(&d.id) {
+        d.into = over.map(|p| p.0).filter(|k| *k != d.id);
+        return;
+    }
+    if y < top {
+        d.loose = None;
+        // In its own group it changes places; another one takes it in, but no folder.
+        let own = over.as_ref().filter(|p| Some(&p.0) == d.home.as_ref()).cloned();
+        d.into = over.map(|p| p.0).filter(|k| Some(k) != d.home.as_ref() && folder_number(&d.id).is_none());
+        if let Some((_, wide, r)) = own {
+            let (cols, a) = inside(st, wide, r);
+            let rows = d.order.len().div_ceil(cols).max(1);
+            let o = place_in((cols, a.h / rows as f32), a.w, x - a.x, y - a.y, d.order.len());
+            to(&mut d.order, &o, &d.id);
+        }
+        return;
+    }
+    let y = y - top;
+    if d.home.is_some() {
+        let id = d.id.clone();
+        let mut v = d.loose.take().unwrap_or_else(|| loose(st).into_iter().chain([id.clone()]).collect());
+        let o = grid_place(st, w, x, y, v.len());
+        to(&mut v, &o, &id);
+        (d.into, d.loose) = (None, Some(v));
+        return;
+    }
+    let o = grid_place(st, w, x, y, d.order.len());
+    // No folder goes into another, and nothing into a folder that is open: there it is only the order.
+    let lone = st.start_folder.is_none() && folder_number(&d.id).is_none();
+    d.into = d.order.get(o.i).filter(|t| o.middle && lone && **t != d.id).cloned();
+    if d.into.is_none() {
+        let id = d.id.clone();
+        to(&mut d.order, &o, &id);
     }
 }
 /// Whether an app is pinned in Start, in a folder or not.
@@ -80,9 +186,10 @@ pub fn open_folder(st: &State) -> Option<(&str, &StartFolder)> {
 /// What the grid shows: the pins or the open folder, in the order a pin being moved would make.
 pub fn grid(st: &State) -> Vec<String> {
     match (&st.start_drag, open_folder(st)) {
-        (Some(d), _) => d.order.clone(),
+        (Some(d), _) if d.home.is_none() => d.order.clone(),
+        (Some(d), _) => d.loose.clone().unwrap_or_else(|| loose(st)),
         (None, Some((_, f))) => f.apps.clone(),
-        (None, None) => pinned(st),
+        (None, None) => loose(st),
     }
 }
 /// Whether only the first rows of the pins show: folded by the user, and more of them than fit there. Never while one
@@ -120,7 +227,9 @@ pub struct Over {
 }
 /// What is under a point of the list, `w` wide.
 pub fn grid_place(st: &State, w: f32, x: f32, y: f32, n: usize) -> Over {
-    let (cols, h) = cells(st);
+    place_in(cells(st), w, x, y, n)
+}
+fn place_in((cols, h): (usize, f32), w: f32, x: f32, y: f32, n: usize) -> Over {
     let cw = w / cols as f32;
     let col = ((x / cw).floor().max(0.0) as usize).min(cols - 1);
     let row = (y / h).floor().max(0.0) as usize;
@@ -214,6 +323,13 @@ fn recent_height(st: &State) -> f32 {
         n => 34.0 + n.div_ceil(2) as f32 * 48.0,
     }
 }
+/// Rows of pins under the groups. With all of them in groups there are none, but for one to put them back into while
+/// something is carried.
+fn pin_rows(st: &State, cols: usize) -> usize {
+    let rows = shown_pins(st).len().div_ceil(cols);
+    let none = !st.cfg.bar.groups().is_empty() && st.start_drag.is_none() && open_folder(st).is_none();
+    rows.max(!none as usize)
+}
 /// How tall the scrolled part is.
 fn content(st: &State) -> f32 {
     let (cols, h) = cells(st);
@@ -227,23 +343,32 @@ fn content(st: &State) -> f32 {
         }
         (true, false) if st.cfg.bar.all_tiles => listed(st).len().div_ceil(sizes(st).cols).max(1) as f32 * sizes(st).tile,
         (true, false) => groups(listed(st)).iter().map(|g| LETTER + g.1.len() as f32 * sizes(st).app_row).sum::<f32>().max(1.0),
-        _ => shown_pins(st).len().div_ceil(cols).max(1) as f32 * h + recent_height(st),
+        _ => above(st) + pin_rows(st, cols) as f32 * h + recent_height(st),
     }
 }
 
+/// How tall the results are.
+pub fn results_height(st: &State) -> f32 {
+    let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE).max(st.results_h);
+    // Enough for any of them, so that it stays as it is while going through the list.
+    st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max)
+}
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
-        let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
-        // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
+        let list = results_height(st);
         let (w, h) = (st.cfg.bar.start_w, st.cfg.bar.start_h);
-        let tall = pad() + 48.0 + 12.0 + list + 12.0 + 20.0 + pad();
-        return (if w > 0.0 { w } else { 800.0 }.min(ctx.w - 24.0), if h > 0.0 { h } else { tall });
+        let w = if w > 0.0 { w } else { 800.0 }.min(ctx.w - 24.0);
+        let kinds = if st.cfg.search.files && below(w) { 56.0 } else { 0.0 };
+        let tall = pad() + 48.0 + kinds + 12.0 + list + 12.0 + 20.0 + pad();
+        return (w, if h > 0.0 { h } else { tall });
     }
     // The same for the pins, all apps and a folder, so that going from one to another moves nothing: as tall as
     // the pins and recent files, and room enough for a good part of all apps.
     let z = sizes(st);
-    let pins = pinned(st).len().div_ceil(z.cols).clamp(1, 3) as f32 * z.tile;
+    let groups = plates(st, 100.0).1;
+    let rows = loose(st).len().div_ceil(z.cols).clamp((groups == 0.0) as usize, 3) as f32 * z.tile;
+    // Many groups are scrolled, so that Start does not fill the screen.
+    let pins = if groups > 0.0 { (groups + plate_gap() + rows).min(5.5 * z.tile) } else { rows };
     let list = (pins + recent_height(st)).max(4.0 * z.tile);
     let (w, h) = (st.cfg.bar.start_w, st.cfg.bar.start_h);
     let tall = if h > 0.0 { h } else { pad() + 48.0 + 12.0 + HEADING + list + 8.0 + 40.0 + pad() };
@@ -302,8 +427,22 @@ pub fn draw(ui: &mut Ui) {
     grips(ui);
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(pad(), pad());
-    let top = a.cut_top(48.0);
+    let mut top = a.cut_top(48.0);
+    // Without files there is little to choose from.
+    if searching(st) && st.cfg.search.files {
+        if below(ui.p.area().w) {
+            a.cut_top(8.0);
+            kinds(ui, &mut a.cut_top(48.0));
+        } else {
+            kinds(ui, &mut top);
+        }
+    }
     ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    if !searching(st) && !st.searches.is_empty() {
+        let label = tr("Search history");
+        let r = rect(top.right() - 44.0, top.cy() - 16.0, 32.0, 32.0);
+        ui.icon_button(r, g::CLOCK, label, Act::Open(What::Menu(Menu::Searches))).tip = Some(label.into());
+    }
     a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
@@ -323,10 +462,8 @@ pub fn draw(ui: &mut Ui) {
 
     let me = foot.cut_left(260.0);
     let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
-    ui.p.fill(pic, 15.0, c.accent);
+    ui.me(pic);
     let name = if st.user.is_empty() { &st.cfg.general.name } else { &st.user };
-    let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
-    ui.center(&initial, pic, 13.5, 600, c.on_accent);
     ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
     ui.spot(me.inset(-4.0, 1.0), tr("Account settings"), 16.0, Act::Url("ms-settings:yourinfo".into()));
     // From the right: power, lock, the settings of Windows, those of Smooth, and the Windows taskbar.
@@ -396,6 +533,15 @@ fn heading(ui: &mut Ui, r: Rect) {
             head.cut_right(8.0);
         }
         view_switch(ui, head.cut_right(72.0).center(72.0, 32.0), st.cfg.bar.start_list, Act::StartList);
+        // The pencil: groups are added, named, coloured and removed only while it is pressed.
+        head.cut_right(8.0);
+        let (b, on) = (head.cut_right(32.0).center(32.0, 32.0), st.start_edit);
+        ui.p.fill(b, 16.0, if on { c.accent } else { c.track });
+        ui.p.icon(if on { g::CHECK } else { g::EDIT }, b, 13.0, if on { c.on_accent } else { c.text });
+        let label = if on { tr("Done") } else { tr("Edit groups") };
+        let s = ui.spot(b, label, 16.0, Act::StartEdit(!on));
+        s.role = Role::Toggle(on);
+        s.tip = Some(if on { label.into() } else { format!("{label}\n{}", tr("Add, name, rename or remove a group, change its colour")) });
         // Fewer pins for less noise, as in Windows: the first rows, and the rest when asked for.
         let rows = st.cfg.bar.start_fold_rows as usize;
         let all = grid(st).len();
@@ -468,7 +614,11 @@ fn row(ui: &mut Ui, r: Rect, id: &str, pinned: bool, pic: f32) {
 }
 pub fn folder_name(f: &StartFolder) -> &str {
     if f.name.trim().is_empty() {
-        tr("Folder")
+        if f.group {
+            tr("Group")
+        } else {
+            tr("Folder")
+        }
     } else {
         &f.name
     }
@@ -518,6 +668,84 @@ fn folder_row(ui: &mut Ui, r: Rect, key: &str, f: &StartFolder) {
     ui.center(&n, count, 11.5, 600, c.dim);
     a.cut_right(8.0);
     ui.text(&name, a, 13.0, 400, c.text);
+}
+/// The groups: plates in their colours, thin enough for the glass to show through.
+fn groups_of(ui: &mut Ui, a: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let (all, high) = plates(st, a.w);
+    if high > 0.0 {
+        let area = a.cut_top(high);
+        a.cut_top(plate_gap());
+        for (key, wide, r) in all {
+            plate(ui, &key, wide, r.offset(area.x, area.y));
+        }
+    }
+    if adding(st) {
+        let r = a.cut_top(ADDER);
+        a.cut_top(plate_gap());
+        let label = tr("Add a group");
+        ui.p.fill(r, PLATE_ROUND, c.accent.alpha(0.05));
+        ui.p.stroke(r.inset(0.5, 0.5), PLATE_ROUND - 0.5, 1.0, c.accent.alpha(0.35));
+        let w = ui.p.measure(label, 13.0, 600).ceil() + 1.0;
+        let mut line = r.center(w + 24.0, r.h);
+        ui.p.icon(g::ADD, line.cut_left(16.0), 13.0, c.accent);
+        line.cut_left(8.0);
+        ui.text(label, line, 13.0, 600, c.text);
+        ui.spot(r, label, PLATE_ROUND, Act::GroupAdd(None));
+    }
+}
+fn plate(ui: &mut Ui, key: &str, wide: bool, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(f) = st.cfg.bar.folder(key) else { return };
+    let (col, drag) = (group_color(&c, f.color), st.start_drag.as_ref());
+    // Let go here, it goes in.
+    let into = drag.is_some_and(|d| d.into.as_deref() == Some(key));
+    let away = drag.is_some_and(|d| d.id == key);
+    ui.p.fill(r, PLATE_ROUND, col.alpha(if into { 0.22 } else { 0.08 }));
+    ui.p.stroke(r.inset(0.5, 0.5), PLATE_ROUND - 0.5, if into { 1.5 } else { 1.0 }, col.alpha(if into || away { 0.7 } else { 0.24 }));
+    let name = folder_name(f).to_string();
+    let s = ui.spot(r, &format!("{}: {name}", tr("Group")), 0.0, Act::None);
+    (s.glow, s.alt, s.drag) = (None, Act::Open(What::Menu(Menu::StartFolder(key.into()))), Some(key.into()));
+    let mut head = rect(r.x + 14.0, r.y + 4.0, r.w - 22.0, PLATE_HEAD - 6.0);
+    if st.start_edit {
+        let gone = tr("Remove the group, keep the apps");
+        ui.icon_button(head.cut_right(28.0).center(28.0, 28.0), g::DELETE, gone, Act::Ungroup(key.into())).tip = Some(gone.into());
+        let b = head.cut_right(28.0).center(28.0, 28.0);
+        ui.p.fill(b.center(14.0, 14.0), 7.0, col);
+        ui.p.stroke(b.center(18.0, 18.0), 9.0, 1.0, c.text.alpha(0.35));
+        ui.spot(b, tr("Colour"), 14.0, Act::Open(What::Menu(Menu::StartFolder(key.into())))).tip = Some(tr("Colour").into());
+        let b = head.cut_right(28.0).center(28.0, 28.0);
+        ui.icon_button(b, g::RENAME, tr("Rename"), Act::RenameFolder(key.into())).tip = Some(tr("Rename").into());
+        head.cut_right(6.0);
+    }
+    if st.start_naming.as_deref() == Some(key) {
+        ui.field(rect(head.x - 6.0, head.cy() - 14.0, head.w + 6.0, 28.0), Field::Folder, tr("Group"), None, 13.0);
+    } else {
+        ui.p.circle(head.x + 4.0, head.cy(), 4.0, col);
+        head.cut_left(16.0);
+        ui.text(&name, head, 13.0, 600, c.text);
+    }
+    let (cols, mut a) = inside(st, wide, r);
+    let mine = drag.filter(|d| d.home.as_deref() == Some(key));
+    let apps = mine.map_or(&f.apps, |d| &d.order);
+    if apps.is_empty() {
+        ui.center(tr("Drag apps here"), a, 12.5, 400, c.faint);
+        return;
+    }
+    let (high, tile_h) = (a.h / apps.len().div_ceil(cols) as f32, sizes(st).tile);
+    for line in apps.chunks(cols) {
+        for (id, q) in line.iter().zip(a.cut_top(high).columns(cols, 0.0)) {
+            let q = q.center(q.w, tile_h.min(q.h));
+            if drag.is_some_and(|d| d.id == *id) {
+                // Its place, while it is over its own group.
+                if mine.is_some_and(|d| d.into.is_none() && d.loose.is_none()) {
+                    hole(ui, q, 16.0);
+                }
+                continue;
+            }
+            tile(ui, q, id, true);
+        }
+    }
 }
 /// Where a pin being moved is going to land.
 fn hole(ui: &mut Ui, r: Rect, q: f32) {
@@ -579,8 +807,11 @@ pub fn body(ui: &mut Ui) {
     }
     let (cols, h) = cells(st);
     let list = st.cfg.bar.start_list;
+    if open_folder(st).is_none() {
+        groups_of(ui, &mut a);
+    }
     let pins = shown_pins(st);
-    if pins.is_empty() {
+    if pins.is_empty() && st.cfg.bar.groups().is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(h).inset(8.0, 0.0), 13.0, 400, c.faint);
     }
     for line in pins.chunks(cols) {
@@ -662,10 +893,77 @@ fn all_apps(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+/// Whether the kinds go under the field: a narrow Start keeps room for what is typed.
+fn below(w: f32) -> bool {
+    w < BESIDE + 2.0 * pad()
+}
+/// The width from which there is room for them beside the field.
+const BESIDE: f32 = 540.0;
+
+/// What the search is narrowed to, at the end of its field: signs, and the name of the chosen one.
+fn kinds(ui: &mut Ui, top: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    const CELL: f32 = 34.0;
+    const IN: f32 = 6.0;
+    let n = Only::ALL.len() as f32;
+    let side = super::clear(8.0, 10.0, CELL);
+    let (all, _) = crate::search::only_name(Only::All);
+    let (name, _) = crate::search::only_name(st.only);
+    let all_w = ui.p.measure(all, 12.5, 600).ceil() + 2.0 * side;
+    // The first has no sign, only its name.
+    let name_w = if st.only == Only::All { 0.0 } else { ui.p.measure(name, 12.5, 600).ceil() + 6.0 + 2.0 * side + 16.0 - CELL };
+    let bare = all_w + (n - 1.0) * CELL + 2.0 * IN;
+    let named = bare + name_w <= if top.w < BESIDE { top.w } else { top.w - 188.0 };
+    let w = if named { bare + name_w } else { bare };
+    let mut r = if top.w < BESIDE { top.cut_left(w) } else { top.cut_right(w) };
+    top.cut_right(8.0);
+    ui.p.fill(r, 14.0, c.well);
+    r = r.inset(IN, (r.h - CELL) / 2.0);
+    for o in Only::ALL {
+        let (label, sign) = crate::search::only_name(o);
+        let on = o == st.only;
+        let wide = on && named && o != Only::All;
+        let cell = r.cut_left(match o {
+            Only::All => all_w,
+            _ if wide => CELL + name_w,
+            _ => CELL,
+        });
+        if on {
+            ui.p.fill(cell, 10.0, c.raised);
+        }
+        let ink = if on { c.text } else { c.dim };
+        if o == Only::All {
+            ui.center(label, cell, 12.5, if on { 600 } else { 400 }, ink);
+        } else if wide {
+            let mut x = cell.inset(side, 0.0);
+            ui.p.icon(sign, x.cut_left(16.0), 15.0, ink);
+            x.cut_left(6.0);
+            ui.text(label, rect(x.x, x.y, x.w + 2.0, x.h), 12.5, 600, ink);
+        } else {
+            ui.p.icon(sign, cell, 15.0, ink);
+        }
+        let s = ui.spot(cell, label, 10.0, Act::Only(o));
+        s.role = Role::Radio(on);
+        if o != Only::All && !wide {
+            s.tip = Some(label.to_string());
+        }
+    }
+}
+
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    let mut keys = vec![("Enter", tr("Open"))];
+    // Only a program can be run as one.
+    if matches!(st.only, Only::All | Only::Apps) {
+        keys.push(("Ctrl + Enter", tr("As administrator")));
+    }
+    keys.push(("↑ ↓", tr("Choose")));
+    if st.cfg.search.files {
+        keys.push(("Ctrl + Tab", tr("Filter")));
+    }
+    keys.push(("Esc", tr("Close")));
+    for (key, what) in keys {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
@@ -675,12 +973,16 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
     a.cut_bottom(12.0);
-    let mut side = a.cut_right(a.w * 0.4);
-    a.cut_right(12.0);
     if st.results.is_empty() {
+        // Not before it is certain.
+        if st.finding {
+            return;
+        }
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
         return;
     }
+    let mut side = a.cut_right(a.w * 0.4);
+    a.cut_right(12.0);
     for (i, h) in st.results.iter().take(ROWS).enumerate() {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
@@ -769,6 +1071,44 @@ mod tests {
         assert_eq!(place_to(0, &Over { i: 1, past: false, middle: false, left: false }, 3), 1);
     }
 
+    #[test]
+    fn an_app_goes_between_groups_and_pins() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.start_pins = Some(["a", "b", "c", "d", "e"].map(String::from).to_vec());
+        let (one, two) = (st.cfg.bar.new_group("1").unwrap(), st.cfg.bar.new_group("2").unwrap());
+        for a in ["a", "b"] {
+            st.cfg.bar.into_group(a, &one);
+        }
+        let w = 600.0;
+        let at = |st: &State, k: &str| plates(st, w).0.iter().find(|p| p.0 == k).unwrap().2;
+        assert_eq!(loose(&st), ["c", "d", "e"]);
+        // A pin over a group goes into it, and its folder-to-be is not made.
+        let mut d = lift(&st, "c").unwrap();
+        let r = at(&st, &two);
+        carry(&st, &mut d, w, r.cx(), r.cy());
+        assert_eq!((d.into.as_deref(), d.home.as_deref()), (Some(two.as_str()), None));
+        // One of a group: within it only the order changes, among the pins it takes a place, back again it is home.
+        let mut d = lift(&st, "a").unwrap();
+        assert_eq!(d.home.as_deref(), Some(one.as_str()));
+        let r = at(&st, &one);
+        carry(&st, &mut d, w, r.right() - 10.0, r.cy());
+        assert_eq!((d.order.clone(), d.into.clone(), d.loose.clone()), (vec!["b".to_string(), "a".into()], None, None));
+        st.start_drag = Some(d.clone());
+        carry(&st, &mut d, w, 5.0, above(&st) + 20.0);
+        assert_eq!(d.loose.as_deref().unwrap(), ["a", "c", "d", "e"]);
+        carry(&st, &mut d, w, r.cx(), r.cy());
+        assert_eq!((d.loose.clone(), d.into.clone()), (None, None));
+        st.start_drag = None;
+        // A whole group: to the place of another one, and never into the pins.
+        let mut d = lift(&st, &one).unwrap();
+        let r = at(&st, &two);
+        carry(&st, &mut d, w, r.cx(), r.cy());
+        assert_eq!(d.into.as_deref(), Some(two.as_str()));
+        carry(&st, &mut d, w, 5.0, above(&st) + 20.0);
+        assert_eq!((d.into, d.loose), (None, None));
+        assert!(lift(&st, "nothing").is_none());
+    }
     #[test]
     fn apps_go_under_their_letters() {
         assert_eq!(letter("7-Zip"), '#');

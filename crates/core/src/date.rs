@@ -103,6 +103,11 @@ pub fn countdown(secs: i64) -> String {
     }
 }
 
+/// `1:02.4`, from milliseconds.
+pub fn tenths(ms: i64) -> String {
+    format!("{}{}{}", countdown(ms / 1000), if crate::i18n::comma() { ',' } else { '.' }, ms.max(0) / 100 % 10)
+}
+
 /// `4h 13m`, `8m`, `20s`.
 pub fn span(secs: i64) -> String {
     use crate::i18n::unit;

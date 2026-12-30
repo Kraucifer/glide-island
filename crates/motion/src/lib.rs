@@ -164,6 +164,10 @@ impl Motion {
     pub fn panel(&self) -> Option<Spring> {
         self.spring(22.0, 0.88)
     }
+    /// An island opening into a panel out of itself, as on an iPhone: it goes past its size and comes back.
+    pub fn unfold(&self) -> Option<Spring> {
+        self.spring(19.0, 0.66)
+    }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(26.0, 1.0)

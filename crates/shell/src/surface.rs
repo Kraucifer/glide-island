@@ -1,5 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
+use crate::flow::Flow;
 use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
@@ -11,6 +12,7 @@ use smooth_core::color::Color;
 use smooth_core::config::{Edge, Hover, Island, Roll};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -35,6 +37,15 @@ const TILE: f32 = 480.0;
 pub fn lens_units(h: Hover) -> Option<LensShape> {
     // Gaps of the bar stay open: the icon under the pointer and its neighbours grow by less than they step aside.
     (h == Hover::Magnify).then_some(LensShape { reach: 120.0, grow: 1.55, rise: 0.0, part: 5.0, part_reach: 170.0 })
+}
+/// The middle of something, `half` of it on either side, kept between 0 and `all`.
+fn kept_in(at: f32, half: f32, all: f32) -> f32 {
+    at.min(all - half).max(half)
+}
+#[cfg(test)]
+#[test]
+fn a_carried_icon_stays_on_its_island() {
+    assert_eq!([-400.0, 5.0, 150.0, 295.0, 2000.0].map(|x| kept_in(x, 20.0, 300.0)), [20.0, 20.0, 150.0, 280.0, 280.0]);
 }
 /// `lens_units` in physical pixels, rising away from whichever edge the bar is on.
 pub fn lens_shape(st: &State, k: f32) -> Option<LensShape> {
@@ -232,6 +243,8 @@ struct Live {
     sprite: Sprite,
     pic: Option<(ContainerVisual, Layer)>,
     dot: Option<Frame>,
+    /// The sign of Start, if it flows: inside the picture.
+    flow: Option<RefCell<Flow>>,
 }
 
 /// The wheel has gone through the apps: what is on its way, and how. Physical pixels.
@@ -353,7 +366,7 @@ pub struct Page {
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
-    turned: bool,
+    start_open: bool,
     /// Which app came first in the row, and the row whose ends the icons fade at.
     rolled: Option<usize>,
     ends: Option<Rect>,
@@ -387,7 +400,7 @@ impl Page {
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
-            turned: false,
+            start_open: false,
             rolled: None,
             ends: None,
             rolling: None,
@@ -602,7 +615,7 @@ impl Page {
         let row = self.out.rolled.map(|r| px(r.1, k));
         let roll = match (was, self.rolled, row) {
             (Some(a), Some(b), Some(row)) if a != b && !first && !cx.motion.reduced && self.held.is_none() => {
-                Some(Rolling { by: b as f32 - a as f32, row, slot: views::bar::slot() * k, how: cx.st.cfg.look.roll, time: cx.motion.content_in() })
+                Some(Rolling { by: b as f32 - a as f32, row, slot: views::bar::slot_on(cx.st, cx.ctx.monitor) * k, how: cx.st.cfg.look.roll, time: cx.motion.content_in() })
             }
             _ => None,
         };
@@ -622,10 +635,10 @@ impl Page {
         for s in &list {
             let r = px(s.r, k);
             // The mark of Start stays where it is.
-            let roll = roll.as_ref().filter(|_| s.draw != Drawn::Mark);
+            let roll = roll.as_ref().filter(|_| !s.draw.of_start());
             let was = if roll.is_some_and(|r| !r.how.travels()) { None } else { old.remove(&s.key) };
             let fresh = was.is_none();
-            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
+            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, flow: None });
             let q = r.h / 2.0;
             match &s.draw {
                 Drawn::Dot(col) => {
@@ -653,7 +666,21 @@ impl Page {
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
-                    if fresh || changed || l.stale() {
+                    if let Drawn::Flow(paints, sign) = &s.draw {
+                        if live.flow.as_ref().is_none_or(|f| changed || f.borrow().stale()) {
+                            let f = Flow::new(cx.gfx, paints, *sign, s.r.w, k, self.start_open)?;
+                            if l.stale() {
+                                // Nothing of its own: it only holds the sign.
+                                l.paint(1.0, 1.0, 1.0, |_| {})?;
+                            }
+                            for v in [&l.visual.cast::<Visual>()?, &holder.cast()?] {
+                                v.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                            }
+                            l.visual.Children()?.RemoveAll()?;
+                            l.visual.Children()?.InsertAtTop(f.visual())?;
+                            live.flow = Some(RefCell::new(f));
+                        }
+                    } else if fresh || changed || l.stale() {
                         // Twice the pixels where the picture may grow.
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
@@ -666,12 +693,17 @@ impl Page {
                     }
                     if fresh {
                         // The app marks turn around their centre, other icons stand on the screen edge.
-                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Logo(_)) { r.h / 2.0 } else { self.ground(cx, r.h) };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
+                        let (x, y) = match s.draw {
+                            Drawn::Logo | Drawn::Flow(..) => (r.w / 2.0, r.h / 2.0),
+                            _ => (r.w / 2.0, self.ground(cx, r.h)),
+                        };
+                        l.visual.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
-                        if let Some(shape) = lens_shape(cx.st, k).filter(|_| !cx.motion.reduced && !cx.st.cfg.bar.upright(Island::Apps)) {
+                        // Start stays as it is under the lens.
+                        let lens = lens_shape(cx.st, k).filter(|_| !s.draw.of_start());
+                        if let Some(shape) = lens.filter(|_| !cx.motion.reduced && !cx.st.cfg.bar.upright(Island::Apps)) {
                             cx.lens.attach(&holder.cast()?, shape)?;
                         }
                     }
@@ -682,6 +714,10 @@ impl Page {
                     }
                     if fresh && !first && roll.is_none() {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                    }
+                    if let (Some(f), true) = (&live.flow, fresh && !first) {
+                        f.borrow_mut().appear(cx.motion, Duration::ZERO)?;
+                    } else if fresh && !first && roll.is_none() {
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }
                 }
@@ -716,6 +752,9 @@ impl Page {
             if self.ends.is_some() {
                 put(&l.1.visual, h!("Opacity"), 1.0)?;
             }
+            // Over the end of the island nothing is painted: the icon stops there, however far it is pulled.
+            let (half, all) = if down { (s.r.h / 2.0, self.size.h) } else { (s.r.w / 2.0, self.size.w) };
+            let at = kept_in(at, half + 6.0, all);
             let (x, y) = if down { (s.r.x, at - s.r.h / 2.0) } else { (at - s.r.w / 2.0, s.r.y) };
             glide(&l.0, (x * k).round(), (y * k).round(), None)?;
         }
@@ -732,6 +771,18 @@ impl Page {
     }
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
+        if key.starts_with(views::bar::START) && !key.contains('#') {
+            // All its islands.
+            let keys: Vec<_> = self.sprites.keys().filter(|k| k.strip_prefix(key).is_some_and(|k| k.starts_with('#'))).collect();
+            return keys.into_iter().try_for_each(|k| self.poke(cx, k, p));
+        }
+        if let Some(f) = self.sprites.get(key).and_then(|l| l.flow.as_ref()) {
+            // It gives way in its own shapes.
+            return match p {
+                Poke::Down | Poke::Up => f.borrow_mut().press(matches!(p, Poke::Down), cx.motion),
+                _ => Ok(()),
+            };
+        }
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = if cx.st.cfg.bar.ground(Island::Apps) == Edge::Bottom { cx.scale } else { -cx.scale };
         let v: Visual = l.visual.cast()?;
@@ -755,14 +806,14 @@ impl Page {
         }
         let k = cx.scale;
         let mut icons: Vec<(Rect, Visual, bool)> =
-            self.sprites.values().filter(|l| l.sprite.magnify).filter_map(|l| Some((l.sprite.r, l.pic.as_ref()?.1.visual.cast().ok()?, l.sprite.draw == Drawn::Mark))).collect();
+            self.sprites.values().filter(|l| l.sprite.magnify).filter_map(|l| Some((l.sprite.r, l.pic.as_ref()?.1.visual.cast().ok()?, l.sprite.draw.of_start()))).collect();
         icons.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
         let (Some(first), Some(last)) = (icons.first(), icons.last()) else { return Ok(()) };
         if lens_shape(cx.st, k).is_some() {
             return cx.lens.sweep((first.0.x - 20.0) * k, (last.0.right() + 20.0) * k, cx.motion.lasting(240.0 + 110.0 * icons.len() as f32));
         }
         let up = if cx.st.cfg.bar.ground(Island::Apps) == Edge::Bottom { k } else { -k };
-        // The Start mark turns on its own; the apps answer one after another.
+        // The Start mark moves in its own way; the apps answer one after another.
         for (i, (_, v, _)) in icons.iter().filter(|i| !i.2).enumerate() {
             let after = cx.motion.lasting(90.0 * i as f32);
             match cx.st.cfg.look.hover {
@@ -778,9 +829,13 @@ impl Page {
     pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
         let down = if cx.st.cfg.bar.ground(Island::Apps) == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
-            let Some((_, p)) = &l.pic else { continue };
             let far = (l.sprite.r.cx() - x).abs();
             let after = after + cx.motion.wave(far * 2.2);
+            if let Some(f) = &l.flow {
+                f.borrow_mut().appear(cx.motion, after)?;
+                continue;
+            }
+            let Some((_, p)) = &l.pic else { continue };
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
             go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
             scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
@@ -790,22 +845,34 @@ impl Page {
     /// Called only for a new page. Repainting or changing the theme keeps the logo at rest.
     fn reveal_logo(&self, cx: &Cx) -> Result<()> {
         for live in self.sprites.values() {
-            if let (Drawn::Logo(part), Some((_, picture))) = (&live.sprite.draw, &live.pic) {
-                part.enter(&picture.visual.cast()?, live.sprite.r.w * cx.scale, cx.motion)?;
+            if let (Drawn::Logo, Some((_, picture))) = (&live.sprite.draw, &live.pic) {
+                crate::logo::enter(&picture.visual.cast()?, cx.motion)?;
             }
         }
         Ok(())
     }
 
-    /// Tilt the mark slightly while Start is open, keeping the island upright.
-    pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
-        if std::mem::replace(&mut self.turned, on) == on {
+    fn flow(&self) -> Option<&RefCell<Flow>> {
+        self.sprites.values().find_map(|l| l.flow.as_ref())
+    }
+    /// Paint the next movement of the mark before it is needed; false when nothing is left to paint.
+    pub fn prepare(&self, cx: &Cx) -> Result<bool> {
+        self.flow().map_or(Ok(false), |f| f.borrow_mut().prepare_next(cx.motion))
+    }
+    /// The pointer has left the mark.
+    pub fn calm(&self, cx: &Cx) -> Result<()> {
+        self.flow().map_or(Ok(()), |f| f.borrow_mut().hover(false, cx.motion))
+    }
+    /// The mark takes another shape while Start is open.
+    pub fn opened(&mut self, cx: &Cx, on: bool) -> Result<()> {
+        if std::mem::replace(&mut self.start_open, on) == on {
             return Ok(());
         }
-        match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
-            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { -12.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
-            None => Ok(()),
-        }
+        self.flow().map_or(Ok(()), |f| f.borrow_mut().opened(on, cx.motion))
+    }
+    /// The pointer has come to the mark.
+    pub fn sail(&self, cx: &Cx) -> Result<()> {
+        self.flow().map_or(Ok(()), |f| f.borrow_mut().hover(true, cx.motion))
     }
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
@@ -1135,7 +1202,7 @@ impl Surface {
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized || other || dirty & views::topics_of(cx.st, what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;

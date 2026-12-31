@@ -837,13 +837,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.ending = Some(st.top[1].exe.clone());
             What::Widget(Island::System)
         }
-        "bar-system" | "widget-system" | "widget-system-two" | "widget-system-find" | "widget-system-mixed" | "widget-system-held" | "widget-system-big" => {
+        "bar-system"
+        | "widget-system"
+        | "widget-system-two"
+        | "widget-system-find"
+        | "widget-system-mixed"
+        | "widget-system-held"
+        | "widget-system-held-0"
+        | "widget-system-held-1"
+        | "widget-system-big" => {
             st.cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Network, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
             st.cfg.bar.merge_gauges();
             if name == "widget-system-two" {
                 (st.cfg.bar.gauges.disk, st.cfg.bar.gauges.by) = (false, smooth_core::config::TopBy::Memory);
             }
-            if name == "widget-system-held" {
+            // Held on top: both of them, or none and one of them for a film of how it is done.
+            let held = name.strip_prefix("widget-system-held").map(|n| n.trim_start_matches('-').parse::<usize>().unwrap_or(2));
+            if held.is_some() {
                 for n in [0, 3] {
                     let p = &mut st.top[n];
                     p.exe = format!(r"C:\Program Files\{0}\{0}.exe", ["Opera", "", "", "Telegram"][n]);
@@ -854,8 +864,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.wins.push(os::wins::Win { hwnd: 900 + n as isize, title: "Window".into(), aumid: String::new(), exe: p.exe.clone(), pid: 1, minimized: false, monitor: 1 });
             }
             st.cfg.bar.gauges.open_first = name != "widget-system-mixed";
-            if name == "widget-system-held" {
-                st.held = vec![st.top[3].exe.clone(), st.top[0].exe.clone()];
+            if let Some(n) = held {
+                st.held = [0, 3].into_iter().take(n).map(|i| st.top[i].exe.clone()).rev().collect();
             }
             if name == "widget-system-big" {
                 (st.cfg.bar.resources_w, st.cfg.bar.resources_h) = (780.0, 980.0);
@@ -912,6 +922,49 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.field = Some(Field::Folder);
                 }
                 _ => {}
+            }
+            What::Start
+        }
+        // A group is made, step by step, for the film: start-make-edit, -name-3 (letters typed), -named, -tinted, -one,
+        // -two, -done and menu-make. An app on its way: -away and -over the group without the app, -tile the app alone.
+        _ if name.starts_with("start-make-") || name == "menu-make" => {
+            let step = name.trim_start_matches("start-make-");
+            let pins = crate::views::start::pinned(st);
+            st.cfg.bar.start_pins = Some(pins.clone());
+            st.start_edit = true;
+            if step == "edit" {
+                return Some(vec![What::Start]);
+            }
+            let ru = smooth_core::i18n::russian();
+            let called = if ru { "Работа" } else { "Work" };
+            let key = st.cfg.bar.new_group(called)?;
+            if name == "menu-make" {
+                return Some(vec![What::Menu(Menu::StartFolder(key))]);
+            }
+            if let Some(n) = step.strip_prefix("name-").and_then(|n| n.parse::<usize>().ok()) {
+                let typed: String = if n == 0 { format!("{} 1", tr("Group")) } else { called.chars().take(n).collect() };
+                st.drafts.insert(Field::Folder, TextBox::new(&typed));
+                (st.start_naming, st.field) = (Some(key), Some(Field::Folder));
+                return Some(vec![What::Start]);
+            }
+            if step != "named" {
+                st.cfg.bar.folder_mut(&key)?.color = 3;
+            }
+            let (there, dragged) = step.split_once('-').unwrap_or((step, ""));
+            for id in pins.iter().take(["none", "one", "two", "done"].iter().position(|s| *s == there).unwrap_or(0).min(2)) {
+                st.cfg.bar.into_group(id, &key);
+            }
+            if !dragged.is_empty() {
+                let mut d = crate::views::start::lift(st, &pins[if there == "one" { 1 } else { 0 }])?;
+                (d.at, d.into) = (if dragged == "tile" { (540.0, 300.0) } else { (-900.0, -900.0) }, (dragged == "over").then_some(key));
+                st.start_drag = Some(d);
+            } else if step == "done" {
+                st.start_edit = false;
+                for (name, color, apps) in [(if ru { "Дизайн" } else { "Design" }, 5, &pins[2..4]), (if ru { "Отдых" } else { "Rest" }, 4, &pins[4..5])] {
+                    let key = st.cfg.bar.new_group(name)?;
+                    st.cfg.bar.folder_mut(&key)?.color = color;
+                    apps.iter().for_each(|id| st.cfg.bar.into_group(id, &key));
+                }
             }
             What::Start
         }

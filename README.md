@@ -38,8 +38,13 @@ Islands stand at any edge of any screen, upright at the sides. Every edge can hi
 
 <img src="docs/media/looks-en.webp" width="100%" alt="The same panels in violet, coral, mint and a light theme">
 
-Dark and light, any accent, glass with its refraction, depth and light, shadows, five steps of rounding, three densities. Separate islands, a dock or a
+Dark and light, any accent, shadows, three densities. Separate islands, a dock or a
 full strip, at any edge of any screen. Up to four looks can be kept as profiles.
+
+<img src="docs/media/shape-en.webp" width="100%" alt="Sliders change the corners of a panel, how clear its glass is, how its edge bends the background, frost and light">
+
+Corners from 4 to 36 pixels, or as round as they get. The glass has sliders for transparency, refraction, depth, dispersion, frost, the highlight and the angle
+of the light.
 
 ### Signs and icons
 
@@ -53,6 +58,12 @@ Three signs for the Start button, each with its movements, in any colour. Any ap
 
 Programs, folders of pins, files, settings, sums, the web, and short commands such as `timer 10` or `alarm 7:30`. A right click on the Start
 button opens a terminal as administrator, the control panel and the software of the graphics card.
+
+### Groups in Start
+
+<img src="docs/media/bento-en.webp" width="100%" alt="A group is added in Start, named, given a colour, and programs are dragged into it">
+
+Press the pencil, add a group, name it, choose its colour and drag programs into it.
 
 ### Notes and reminders
 
@@ -68,15 +79,16 @@ Texts, pictures and files with a search and pins. Sign-in codes are not written 
 
 ### A task manager of its own
 
-<img src="docs/media/tasks-en.webp" width="100%" alt="The panel with processor, memory, disk and network, and the list of processes">
+<img src="docs/media/tasks-en.webp" width="100%" alt="The panel with processor, memory, disk and network, and a program from the list that is pinned on top">
 
 Processor, memory, disks and network with graphs, what loads them, running and background programs apart, search, and ending a task in two clicks.
+A click on a program pins it on top, so that it stays in sight.
 
 ### Shake the mouse
 
-<img src="docs/media/magnifier-en.webp" width="100%" alt="The pointer is shaken and a round magnifier opens around it">
+<img src="docs/media/magnifier-en.webp" width="100%" alt="The mouse is shaken: first the pointer grows, then a round magnifier opens around it">
 
-A magnifier opens around the pointer. Or only the pointer grows, as on a Mac.
+The pointer grows, as on a Mac, or a magnifier opens around it. Which of them, you choose in the settings.
 
 ### Screenshots with an editor
 

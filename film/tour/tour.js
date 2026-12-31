@@ -319,7 +319,7 @@ const SCENES = [
         const q = i ? smooth((t - steps[i][1]) / 1.0) : 1; g.save();
         if (q < 1) { g.beginPath(); g.arc(OW / 2, OH, q * 1520, 0, 7); g.clip(); } world(t, cam, steps[i][0], one(steps[i][0])); g.restore();
         if (q < 1) { g.save(); g.beginPath(); g.arc(OW / 2, OH, q * 1520, 0, 7); g.lineWidth = 5; g.strokeStyle = `rgba(255,255,255,${.55 * (1 - q)})`; g.stroke(); g.restore(); }
-        words(t, .15, 7.1, say('Your colours, your shape', 'Ваш цвет, ваша форма'), say('Glass, shadows, corners, islands: everything can be changed', 'Стекло, тени, закругления, острова: меняется всё'), 'top', [255, 255, 255].map((v, k) => Math.round(mix(v, [30, 24, 60][k], smooth((t - 5.0) / .5)))));
+        words(t, .15, 7.1, say('Your colours, your shape', 'Ваш цвет, ваша форма'), say('Dark, light and any accent', 'Тёмная тема, светлая и любой акцент'), 'top', [255, 255, 255].map((v, k) => Math.round(mix(v, [30, 24, 60][k], smooth((t - 5.0) / .5)))));
     }],
     ['start', 6.4, t => {
         const typed = clamp(Math.floor((t - 2.1) / .13), 0, 8), [x, y] = seat('start'), key = ['start', 'search:t', 'search:ti', 'search:tim', 'search:time', 'search:timer', 'search:timer ', 'search:timer 1', 'search:timer 10'][typed];
@@ -340,12 +340,14 @@ const SCENES = [
         });
         words(t, .15, 1.9, say('A task manager\nof its own', 'Свой\nдиспетчер задач'), say('Load, search,\nend a task in two clicks', 'Нагрузка, поиск,\nснятие задачи в два клика'), 'side'); chip(t, 2.7, 4.0, say('Processor, memory, disk, network', 'Процессор, память, диск и сеть'), '', 990); chip(t, 4.6, 6.4, say('What loads the computer', 'Видно, что нагружает компьютер'));
     }],
-    ['magnifier', 7.4, t => {
+    ['magnifier', 10.8, all => {
+        // First the pointer that grows, then the glass.
+        const t = all - 3.4, big = inout(all, 1.75, 2.9, .3, .3), wag = all > 1.5 && all < 2.75;
         const p0 = [560, 470], shake = t > 1.9 && t < 2.75, open = inout(t, 2.6, 6.6, .45, .25);
-        let x, y; if (t < 1.9) { const q = smooth((t - .6) / 1.2); x = mix(1000, p0[0], q); y = mix(640, p0[1], q); } else { x = p0[0]; y = p0[1]; }
+        let x, y; if (t < 1.9) { const q = smooth((all - .3) / 1.1), u = smooth((t - .3) / 1.2); x = mix(mix(1150, 760, q), p0[0], u); y = mix(mix(690, 560, q), p0[1], u); if (wag) x += Math.sin((all - 1.5) * 34) * 80 * Math.sin((all - 1.5) / 1.25 * Math.PI); } else { x = p0[0]; y = p0[1]; }
         if (shake) x += Math.sin((t - 1.9) * 37) * 70 * Math.sin((t - 1.9) / .85 * Math.PI);
         if (t > 3.4) { const q = smooth((t - 3.4) / 1.3), r = smooth((t - 5.0) / 1.1), f = DOC[2] / 1920; x = mix(mix(p0[0], DOC[0] + 948 * f, q), DOC[0] + PIN[0] * f, r); y = mix(mix(p0[1], DOC[1] + 34 + 440 * f, q), DOC[1] + 34 + PIN[1] * f, r); }
-        const scene = c => { bar(c, 'violet', t); windowed(c, DOC, spring(t - .15, .5, .06), (c, a, b, w) => page(c, a, b, w)); };
+        const scene = c => { bar(c, 'violet', t); windowed(c, DOC, spring(all - .15, .5, .06), (c, a, b, w) => page(c, a, b, w)); };
         const cam = [[0, ...WIDE], [2.8, ...WIDE], [3.6, 800, 470, 1.35], [6.2, 800, 470, 1.35], [7.2, ...WIDE]];
         world(t, cam, 'violet', c => {
             scene(c);
@@ -356,9 +358,9 @@ const SCENES = [
                 const f = c.createLinearGradient(x - R, y - R, x + R, y + R); f.addColorStop(0, 'rgba(255,255,255,.95)'); f.addColorStop(.5, 'rgba(255,255,255,.35)'); f.addColorStop(1, 'rgba(255,255,255,.8)');
                 c.beginPath(); c.arc(x, y, R - 1.5, 0, 7); c.lineWidth = 3; c.strokeStyle = f; c.stroke();
             }
-            c.save(); c.globalAlpha = clamp((t - .5) * 5) * clamp((7.3 - t) * 6); cursor(c, x, y, 1.3); c.restore();
+            c.save(); c.globalAlpha = clamp((all - .2) * 5) * clamp((7.3 - t) * 6); cursor(c, x, y, 1.3 * (1 + 2 * big)); c.restore();
         });
-        words(t, .15, 2.2, say('Shake the mouse: a magnifier opens', 'Встряхните мышь: откроется лупа'), say('Or a large pointer, as on a Mac', 'Или большой указатель, как на Mac')); chip(t, 3.5, 6.2, say('Anything small, up close', 'Мелкое становится крупным'), say('It closes when the mouse rests', 'Закроется сама, когда мышь остановится'));
+        words(all, .15, 1.5, say('Lost the pointer?', 'Потеряли курсор?'), say('Shake the mouse', 'Встряхните мышь')); chip(all, 1.7, 3.6, say('1. The pointer grows', '1. Курсор становится большим'), say('As on a Mac', 'Как на Mac')); chip(all, 4.9, 6.7, say('2. Or a magnifier opens', '2. Или открывается лупа'), say('Which of them, you choose in the settings', 'Вариант выбирается в настройках')); chip(t, 3.5, 6.2, say('Anything small, up close', 'Мелкое становится крупным'), say('It closes when the mouse rests', 'Закроется сама, когда мышь остановится'));
     }],
     ['snip', 13.2, t => {
         const inner = [DOC[0], DOC[1] + 34, DOC[2], DOC[3] - 34], sel = [inner[0] + 40, inner[1] + 14, inner[2] - 80, inner[3] - 30];
@@ -525,6 +527,101 @@ EXTRA.clips = t => {
     words(t, .15, 1.6, say('All you have copied', 'Всё, что вы скопировали'), say('Texts, pictures, files', 'Тексты, картинки, файлы')); chip(t, 2.6, 4.9, say('Search, and pin what you need', 'Ищите и закрепляйте нужное'), say('Sign-in codes are not written to the disk', 'Коды входа не пишутся на диск'), 970);
 };
 
+/** One picture of a panel after another in the same glass, which grows and shrinks from its foot: [from when, view]. */
+function stages(c, x, foot, t, list) {
+    let i = list.length - 1; while (i && t < list[i][0]) i--; const now = sets.violet[list[i][1]], was = sets.violet[list[Math.max(0, i - 1)][1]], q = i ? spring(t - list[i][0], .45, .05) : 1, a = i ? clamp((t - list[i][0]) / .14) : 1;
+    const r = [x, foot - mix(was.at[3], now.at[3], q), now.at[2], mix(was.at[3], now.at[3], q)]; glass(c, 'violet', r, now.radius); c.save(); c.beginPath(); c.rect(r[0], r[1], r[2], r[3] - 18); c.clip();
+    if (a < 1) layer(c, was, r[0], r[1]); layer(c, now, r[0], r[1], a); c.restore(); return r;
+}
+EXTRA.bento = t => {
+    const [x, y] = seat('start'), foot = BAR - 14, word = say('Work', 'Работа'), typed = clamp(Math.floor((t - 3.6) / .13) + 1, 0, word.length), P = 1.7, ADD = 2.6, OK = 4.9, DOT = 5.5, INK = 6.4, LIFT = 7.0, DROP = 7.9, LIFT2 = 8.3, DROP2 = 9.0, DONE = 9.9;
+    const list = [[-9, 'start'], [P, 'start-make-edit'], [ADD, `start-make-name-${typed}`], [OK, 'start-make-named'], [INK, 'start-make-tinted'], [LIFT, 'start-make-none-away'], [DROP - .35, 'start-make-none-over'], [DROP, 'start-make-one'], [LIFT2, 'start-make-one-away'], [DROP2 - .35, 'start-make-one-over'], [DROP2, 'start-make-two'], [DONE, 'start-make-done']];
+    const from = [x + 70, y + 382], into = [[x + 78, y + 208], [x + 176, y + 208]];
+    world(t, [[0, ...WIDE], [.7, ...WIDE], [1.6, 800, y + 262, 1.6], [10.9, 800, y + 262, 1.6], [11.7, ...WIDE]], 'violet', c => {
+        bar(c, 'violet', t); if (t < 1.5) panel(c, 'violet', 'start', x, y, t, .3, 99); else stages(c, x, foot, t, list);
+        for (const [a, b, k, n] of [[LIFT, DROP, 'none', 0], [LIFT2, DROP2, 'one', 1]]) if (t >= a && t < b + .12) {
+            const q = smooth((t - a) / (b - a - .08)), v = sets.tile[`start-make-${k}-tile`], z = v.pic.width / v.at[2]; c.save(); c.globalAlpha *= 1 - clamp((t - b) / .12);
+            c.drawImage(v.pic, 514 * z, 383 * z, 92 * z, 92 * z, mix(from[0], into[n][0], q) - 46, mix(from[1], into[n][1], q) - 46 - Math.sin(q * Math.PI) * 14, 92, 92); c.restore();
+        }
+        const m = sets.violet['menu-make'], e = inout(t, DOT, INK + .1, .3, .16); if (e > .01) { const r = [x + 570 - 250, y + 166, m.at[2], m.at[3]]; c.save(); c.globalAlpha *= clamp(e * 1.5); c.translate(r[0] + 250, r[1]); c.scale(mix(.9, 1, e), mix(.9, 1, e)); c.translate(-r[0] - 250, -r[1]); glass(c, 'violet', r, m.radius); layer(c, m, r[0], r[1]); c.restore(); }
+        const hold = [x + 84, y + 396]; pointer(c, t, [[.5, 1080, 640], [P, x + 363, y + 100, 1], [ADD, x + 330, y + 150, 1], [3.5, x + 400, y + 214], [OK, x + 420, y + 214, 1], [DOT, x + 571, y + 147, 1], [INK, x + 320 + 152, y + 166 + 32, 1], [LIFT, ...hold, 1], [DROP - .05, into[0][0] + 14, into[0][1] + 14], [LIFT2, ...hold, 1], [DROP2 - .05, into[1][0] + 14, into[1][1] + 14], [DONE, x + 363, y + 100, 1], [11.4, x + 520, y + 300]]);
+    });
+    words(t, .15, 1.2, say('Groups in Start', 'Группы в «Пуске»'), say('Your own order for programs', 'Свой порядок для программ')); chip(t, 1.5, 4.8, say('Press the pencil and add a group', 'Нажмите карандаш и добавьте группу'), say('Give it a name', 'Дайте ей название')); chip(t, 5.0, 6.7, say('Choose a colour', 'Выберите цвет')); chip(t, 6.9, 9.6, say('Drag programs into it', 'Перетащите в неё программы')); chip(t, 9.9, 11.5, say('Work, design, rest: all in its place', 'Работа, дизайн, отдых: всё на местах'));
+};
+EXTRA.tasks = t => {
+    const x = 860, foot = BAR - 14, HOLD = 5.5, END = 8.4, v = sets.violet, y0 = foot - v['widget-system-held-0'].at[3], y1 = foot - v['widget-system-held-1'].at[3];
+    world(t, [[0, ...WIDE], [1.6, ...WIDE], [2.5, x + 280, y0 + 210, 2.0], [3.6, x + 280, y0 + 210, 2.0], [4.6, x + 280, y0 + 510, 1.8], [5.5, x + 280, y0 + 510, 1.8], [6.4, x + 280, y1 + 470, 1.8], [8.0, x + 280, y1 + 470, 1.8], [8.9, ...WIDE]], 'violet', c => {
+        const s = bar(c, 'violet', t); if (t < 1.4) panel(c, 'violet', 'widget-system-held-0', x, y0, t, .4, 99, { crop: 1 }); else stages(c, x, foot, t, [[-9, 'widget-system-held-0'], [HOLD, 'widget-system-held-1']]);
+        pointer(c, t, [[0, 900, 620], [.35, s['bar/memory'][0] + 70, 858, 1], [2.0, x + 150, y0 + 150], [3.4, x + 420, y0 + 160], [4.7, x + 210, y0 + 590], [HOLD, x + 180, y0 + 574, 1], [6.8, x + 250, y1 + 440], [END, x + 330, y1 + 470]]);
+    });
+    words(t, .15, 1.8, say('A task manager\nof its own', 'Свой\nдиспетчер задач'), say('Load, search,\nend a task in two clicks', 'Нагрузка, поиск,\nснятие задачи в два клика'), 'side'); chip(t, 2.4, 3.8, say('Processor, memory, disk, network', 'Процессор, память, диск и сеть'), '', 990); chip(t, 4.3, 5.7, say('Click a program', 'Нажмите на программу')); chip(t, 5.9, 8.3, say('It is pinned on top', 'Она закрепится сверху'), say('And stays in sight while the list moves', 'И останется на виду, пока список меняется'));
+};
+
+// ---- Liquid glass -------------------------------------------------------------------------------
+// The same sums as in `crates/compose/src/liquid.rs`: three copies of what is behind, each bent a step further, and
+// the light on the edge. Here they are done dot by dot, so that every slider can be seen moving.
+const LQ = 3; let lqPic;
+function liquid(c, r, q, l, behind) {
+    const m = 40, w = Math.ceil((r[2] + m * 2) * LQ), h = Math.ceil((r[3] + m * 2) * LQ); lqPic ??= [new OffscreenCanvas(w, h), new OffscreenCanvas(w, h)];
+    const [A, B] = lqPic.map(o => o.getContext('2d', { willReadFrequently: true })); A.setTransform(LQ, 0, 0, LQ, (m - r[0]) * LQ, (m - r[1]) * LQ); behind(A); A.setTransform(1, 0, 0, 1, 0, 0);
+    const src = A.getImageData(0, 0, w, h), S = src.data, D = new Uint8ClampedArray(S), skin = new ImageData(w, h), K = skin.data;
+    const hw = r[2] / 2, hh = r[3] / 2, band = 5 + 19 * l.depth, bend = l.refraction > .001 ? 2 + 16 * l.refraction : 0, a = l.angle * Math.PI / 180, lx = Math.sin(a), ly = -Math.cos(a), spread = .35 * l.dispersion;
+    const get = (x, y, n) => { x = clamp(x, m * LQ, w - m * LQ - 2); y = clamp(y, m * LQ, h - m * LQ - 2); const i = x | 0, j = y | 0, u = x - i, v = y - j, o = (j * w + i) * 4 + n; return (S[o] * (1 - u) + S[o + 4] * u) * (1 - v) + (S[o + w * 4] * (1 - u) + S[o + w * 4 + 4] * u) * v; };
+    const lens = b => { const d = Math.min(b, Math.min(r[2], r[3]) * .22); return [(r[2] - 2 * d) / r[2], (r[3] - 2 * d) / r[3]]; };
+    const steps = [0, 1, 2].map(n => { const b = bend * (n + 1) / 3, v = .4 * l.refraction * (n + 1) / 3; return { red: lens(b * (n === 2 ? 1 + spread : 1)), rest: lens(b * (n === 2 ? 1 - spread : 1)), s: 1 + .7 * v, b: 1 + .12 * v }; });
+    const cx = w / 2, cy = h / 2, rim = Math.max(band + 3, q) + 2;
+    for (let y = m * LQ; y < h - m * LQ; y++) for (let x = m * LQ; x < w - m * LQ; x++) {
+        const px = (x + .5 - cx) / LQ, py = (y + .5 - cy) / LQ; if (Math.abs(px) < hw - rim && Math.abs(py) < hh - rim) { x = Math.floor(cx + (hw - rim) * LQ); continue; }
+        const qx = Math.abs(px) - (hw - q), qy = Math.abs(py) - (hh - q), d = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - q; if (d > .4 || -d > band + 3) continue;
+        let nx = 0, ny = 0; if (qx > 0 && qy > 0) { const z = Math.hypot(qx, qy); nx = qx / z * Math.sign(px); ny = qy / z * Math.sign(py); } else if (qx > qy) nx = Math.sign(px); else ny = Math.sign(py);
+        const o = (y * w + x) * 4, t = Math.max(0, -d), ring = clamp(1 - t / band) ** 1.5;
+        if (bend) steps.forEach((e, n) => {
+            const show = clamp(3 * ring - n); if (!show) return; const X = x - cx, Y = y - cy;
+            const R = get(cx + X * e.red[0], cy + Y * e.red[1], 0), G = get(cx + X * e.rest[0], cy + Y * e.rest[1], 1), Bl = get(cx + X * e.rest[0], cy + Y * e.rest[1], 2), g0 = (.2126 * R + .7152 * G + .0722 * Bl) * (1 - e.s);
+            D[o] = mix(D[o], e.b * (g0 + R * e.s), show); D[o + 1] = mix(D[o + 1], e.b * (g0 + G * e.s), show); D[o + 2] = mix(D[o + 2], e.b * (g0 + Bl * e.s), show);
+        });
+        const facing = nx * lx + ny * ly, lit = Math.max(facing, 0), far = Math.max(-facing, 0), k = clamp((t - band - 2.5) / (band * .5 - band - 2.5)), inside = k * k * (3 - 2 * k);
+        const line = Math.exp(-((t / .9) ** 2)), sheen = Math.exp(-t / (band * .32)) * inside, thick = Math.exp(-t / (band * .22)) * inside;
+        const white = l.light * (line * (.9 * lit ** 1.6 + .4 * far ** 1.6) + sheen * (.3 * lit ** 1.4 + .1 * far ** 1.4)) + l.depth * .1 * thick, shade = l.depth * Math.exp(-t / (band * .5)) * inside * far * .24;
+        const fringe = Math.exp(-(((t - 2.4) / 1.2) ** 2)) * l.dispersion * .6, warm = fringe * lit, cool = fringe * far, al = Math.min(1, white + shade + warm + cool); if (al < .002) continue;
+        K[o] = Math.min(1, (white + warm + cool * .3) / al) * 255; K[o + 1] = Math.min(1, (white + warm * .45 + cool * .55) / al) * 255; K[o + 2] = Math.min(1, (white + warm * .25 + cool) / al) * 255; K[o + 3] = al * 255;
+    }
+    src.data.set(D); A.putImageData(src, 0, 0); const at = [r[0] - m, r[1] - m, w / LQ, h / LQ], k = c.getTransform().a;
+    B.clearRect(0, 0, w, h); B.filter = `blur(${16 * l.frost * LQ}px) saturate(1.55)`; B.drawImage(A.canvas, 0, 0); B.filter = 'none';
+    c.save(); c.beginPath(); c.rect(r[0] - 200, r[1] - 200, r[2] + 400, r[3] + 400); c.roundRect(...r, q); c.clip('evenodd'); c.shadowColor = 'rgba(0,0,0,.5)'; c.shadowBlur = 34 * k; c.shadowOffsetY = 12 * k; c.fillStyle = '#000'; round(c, r, q); c.fill(); c.restore();
+    c.save(); round(c, r, q); c.clip(); c.drawImage(B.canvas, ...at); const p = sets.violet.palette, f = c.createLinearGradient(0, r[1], 0, r[1] + r[3]); f.addColorStop(0, rgba([...p.top.slice(0, 3), l.tint])); f.addColorStop(1, rgba([...p.bottom.slice(0, 3), Math.min(l.tint + .08, .97)])); c.fillStyle = f; c.fillRect(...r);
+    A.putImageData(skin, 0, 0); c.drawImage(A.canvas, ...at); c.restore();
+}
+/** What stands behind the glass: a picture over the wallpaper. */
+function studio(c) {
+    c.drawImage(walls.violet.sharp, 0, 0, W, H); const r = [96, 150, 760, 560];
+    c.save(); c.shadowColor = 'rgba(0,0,0,.45)'; c.shadowBlur = 40 * c.getTransform().a; c.shadowOffsetY = 14 * c.getTransform().a; c.fillStyle = '#1b1d26'; round(c, r, 14); c.fill(); c.restore();
+    c.save(); round(c, r, 14); c.clip(); c.drawImage(walls.coral.sharp, -60, 40, 1280, 720);
+    // Ribbons of light with soft edges, across the rim: on them it is seen how the edge bends what is behind.
+    c.lineCap = 'round'; for (let n = 0; n < 9; n++) { const y = 190 + n * 66, tone = ['255,214,150', '255,150,120', '255,120,170'][n % 3]; for (let k = 0; k < 7; k++) { c.beginPath(); c.moveTo(60, y + 60); c.bezierCurveTo(300, y - 60, 420, y + 90, 900, y - 40); c.lineWidth = 5 + k * 2; c.strokeStyle = `rgba(${tone},.13)`; c.stroke(); } }
+    c.restore();
+}
+const ROUNDS = Array.from({ length: 17 }, (_, i) => 4 + i * 2);
+/** A value that goes through marks of [time, value]. */
+const along = (t, m) => { let i = m.length - 1; while (i && t < m[i][0]) i--; return m[i + 1] ? mix(m[i][1], m[i + 1][1], smooth((t - m[i][0]) / (m[i + 1][0] - m[i][0]))) : m[i][1]; };
+EXTRA.shape = t => {
+    const v = { round: along(t, [[.9, 28], [1.7, 4], [2.9, 36], [3.4, 28]]), tint: along(t, [[3.7, .62], [4.4, .95], [5.6, .3], [6.1, .42]]), refraction: along(t, [[6.5, 0], [8.3, 1]]), dispersion: along(t, [[8.7, 0], [9.6, 1], [10.0, .5]]), frost: along(t, [[10.3, 0], [11.2, .85], [12.0, .08]]), angle: along(t, [[12.3, -45], [14.0, 315]]) };
+    const rows = [['round', say('Corners', 'Закругление'), .9, 3.4, (v.round - 4) / 32, `${Math.round(v.round / 2) * 2} px`], ['tint', say('Transparency', 'Прозрачность'), 3.7, 6.1, (.95 - v.tint) / .65, `${Math.round((.95 - v.tint) / .65 * 100)} %`], ['refraction', say('Refraction', 'Преломление'), 6.5, 8.3, v.refraction, `${Math.round(v.refraction * 100)} %`],
+        ['dispersion', say('Dispersion', 'Дисперсия'), 8.7, 10.0, v.dispersion, `${Math.round(v.dispersion * 100)} %`], ['frost', say('Frost', 'Матовость'), 10.3, 12.0, v.frost, `${Math.round(v.frost * 100)} %`], ['angle', say('Light angle', 'Угол света'), 12.3, 14.0, (v.angle + 45) / 360, `${Math.round((v.angle + 360) % 360)}°`]];
+    const near = ROUNDS.reduce((a, b) => Math.abs(b - v.round) < Math.abs(a - v.round) ? b : a), pic = sets[`round${near}`].quick, r = [300, 196, pic.at[2], pic.at[3]];
+    world(t, [[0, 640, 450, 1.25], [6.1, 640, 450, 1.25], [7.0, 420, 560, 3.4], [10.2, 420, 560, 3.4], [11.0, 600, 470, 1.55], [12.2, 600, 470, 1.55], [13.0, 500, 330, 2.0], [14.2, 500, 330, 2.0], [14.8, 640, 450, 1.25]], 'violet', c => {
+        studio(c); liquid(c, r, v.round, { ...v, depth: .5, light: .75 }, studio); layer(c, pic, r[0], r[1]);
+    });
+    // The sliders stay where they are while the camera moves.
+    const e = spring(t - .1, .6, .06), X = OW - 640 + (1 - e) * 80, Y = 150, HH = 790; g.save(); g.globalAlpha = clamp(e * 1.5); g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 60; g.shadowOffsetY = 18; g.fillStyle = 'rgba(19,14,38,.90)'; round(g, [X, Y, 560, HH], 40); g.fill(); g.shadowColor = 'transparent'; g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.16)'; round(g, [X, Y, 560, HH], 40); g.stroke();
+    g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = `600 40px ${FONT}`; g.fillText(say('Your shape, your glass', 'Ваша форма, ваше стекло'), X + 44, Y + 78);
+    rows.forEach(([, name, from, to, q, text], i) => {
+        const y = Y + 160 + i * 106, on = smooth((t - from + .3) / .3) * (1 - smooth((t - to - .05) / .3)), wide = 472; if (on > .01) { g.fillStyle = `rgba(255,255,255,${.08 * on})`; round(g, [X + 22, y - 42, 516, 96], 24); g.fill(); }
+        g.fillStyle = `rgba(255,255,255,${.62 + .38 * on})`; g.font = `500 28px ${FONT}`; g.textAlign = 'left'; g.fillText(name, X + 44, y); g.textAlign = 'right'; g.fillText(text, X + 44 + wide, y);
+        g.fillStyle = 'rgba(255,255,255,.16)'; round(g, [X + 44, y + 22, wide, 8], 4); g.fill(); const u = clamp(q) * wide; g.fillStyle = '#9d8cff'; g.globalAlpha *= .55 + .45 * on; round(g, [X + 44, y + 22, Math.max(u, 8), 8], 4); g.fill(); g.globalAlpha = clamp(e * 1.5); g.fillStyle = '#fff'; g.beginPath(); g.arc(X + 44 + u, y + 26, 10 + 4 * on, 0, 7); g.fill();
+    }); g.restore();
+};
+
 // ---- The film about screenshots -----------------------------------------------------------------
 const PH = 800, PW = PH * 2400 / 1720, spot = (x, y) => [800 + (x - .5) * PW, 450 + (y - .5) * PH];
 function editor(c, im, a = 1, z = 1, bare = false) {
@@ -570,13 +667,15 @@ const SNIP = [
         });
         chip(t, .9, 2.7, say('Any colour', 'Любой цвет')); chip(t, 3.1, 5.2, say('Layers', 'Слои'), say('Move or remove any mark later', 'Любую пометку можно сдвинуть или убрать')); chip(t, 5.9, 7.6, say('A right click explains a tool', 'Правый щелчок объясняет инструмент'));
     }],
-    ['text', 8.4, t => {
-        const [ax, ay] = spot(.24, .62), P = [.105, .666], E = [.283, .667];
-        world(t, [[0, ...WIDE], [2.6, ...WIDE], [3.5, ax, ay, 2], [7.4, ax + 60, ay + 40, 1.7], [8.3, ...WIDE]], 'violet', c => {
-            bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [.8, pics.tool.read], [3.0, pics.pick[0]], [4.5, pics.pick[1]], [4.9, pics.pick[2]], [5.2, pics.pick[3]], [5.5, pics.pick[4]]]);
-            pointer(c, t, [[.1, ...spot(.5, .7)], [.75, ...spot(.695, .872), 1], [2.0, ...spot(.6, .75)], [4.0, ...spot(...P)], [4.4, ...spot(...P), 1], [5.6, ...spot(...E), 1], [6.9, ...spot(.501, .953), 1], [8.0, ...spot(.55, .9)]], .9);
+    ['text', 12.6, t => {
+        // The four words lie on one line: each is taken as the pointer goes past its end.
+        const line = say('Free cancellation until Friday', 'Бесплатная отмена до пятницы').split(' '), x0 = .105, x1 = say(.283, .283), y = .667, size = line.join(' ').length; let sum = 0; const ends = line.map(w => { sum += w.length; const e = sum / size; sum++; return mix(x0, x1, e); });
+        const TAKE = [4.6, 5.5, 6.3, 7.1], COPY = 9.0, [ax, ay] = spot(.2, .655), [bx, by] = spot(.36, .8);
+        world(t, [[0, ...WIDE], [2.4, ...WIDE], [3.5, ax, ay, 3.0], [7.6, ax, ay, 3.0], [8.6, bx, by, 1.7], [11.6, bx, by, 1.7], [12.4, ...WIDE]], 'violet', c => {
+            bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [.8, pics.tool.read], [3.4, pics.pick[0]], ...TAKE.map((at, i) => [at, pics.pick[i + 1]])]);
+            pointer(c, t, [[.1, ...spot(.5, .7)], [.75, ...spot(.695, .872), 1], [2.0, ...spot(.6, .75)], [3.7, ...spot(x0, y)], [4.1, ...spot(x0, y), 1], ...TAKE.map((at, i) => [at + .25, ...spot(ends[i], y), i === 3 ? 1 : 0]), [COPY, ...spot(.501, .953), 1], [11.4, ...spot(.55, .9)]], .8);
         });
-        chip(t, .5, 2.7, say('Text in the picture is recognised', 'Текст на снимке распознаётся'), say('On your computer, without the internet', 'На вашем компьютере, без интернета')); chip(t, 3.5, 7.6, say('Choose words with the mouse', 'Выделите слова мышью'), say('And copy them', 'И скопируйте'));
+        chip(t, .5, 2.6, say('Text in the picture is recognised', 'Текст на снимке распознаётся'), say('On your computer, without the internet', 'На вашем компьютере, без интернета')); chip(t, 3.3, 8.2, say('Drag over the words', 'Проведите мышью по словам'), say('As over any text', 'Как по обычному тексту')); chip(t, COPY + .15, 12.0, say('Copied', 'Скопировано'), say(`“${line.join(' ')}”`, `«${line.join(' ')}»`));
     }],
     ['seek', 3.6, t => {
         const [x, y] = spot(.66, .72); world(t, [[0, ...WIDE], [.8, x, y, 1.7], [2.8, x, y, 1.7], [3.5, ...WIDE]], 'violet', c => { bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [1.0, pics.tool.seek]]); pointer(c, t, [[.1, 760, 560], [.95, ...spot(.732, .872), 1], [2.0, ...spot(.72, .74)], [3.2, ...spot(.72, .76)]], .85); });
@@ -589,8 +688,8 @@ const SNIP = [
 ];
 /** Which scenes a film has: [name, from, to, how much faster]. */
 const FILMS = {
-    whole: [['intro', 0, 4.6], ['island', 0, 9.4], ['groups', 0, 6.3], ['apart', 0, 3.9], ['edges', 0, 4.8], ['hide', 0, 7.6], ['looks', 0, 7.6], ['signs', 0, 9.7], ['start', 0, 6.4], ['notes', 0, 4.4], ['clips', 0, 5.4], ['tasks', 0, 7.2], ['magnifier', 0, 7.4], ['snip', 0, 13.2, 1.15], ['clean', 0, 6.0], ['widgets', 0, 6.8], ['end', 0, 5]],
-    short: [['intro', 0, 4.6, 1.2], ['island', 0, 9.4, 1.4], ['groups', 0, 6.3, 1.1], ['edges', 0, 4.8, 1.15], ['hide', 0, 7.6, 1.35], ['looks', 0, 7.6, 1.4], ['signs', 0, 6.8, 1.3], ['snip', 0, 8.4, 1.5], ['end', 0, 5]],
+    whole: [['intro', 0, 4.6], ['island', 0, 9.4], ['groups', 0, 6.3], ['apart', 0, 3.9], ['edges', 0, 4.8], ['hide', 0, 7.6], ['looks', 0, 7.6], ['shape', 0, 14.9], ['signs', 0, 9.7], ['start', 0, 6.4], ['bento', 0, 11.9], ['notes', 0, 4.4], ['clips', 0, 5.4], ['tasks', 0, 9.0], ['magnifier', 0, 10.8], ['snip', 0, 13.2, 1.15], ['clean', 0, 6.0], ['widgets', 0, 6.8], ['end', 0, 5]],
+    short: [['intro', 0, 4.6, 1.2], ['island', 0, 9.4, 1.4], ['groups', 0, 6.3, 1.1], ['edges', 0, 4.8, 1.15], ['hide', 0, 7.6, 1.35], ['looks', 0, 7.6, 1.4], ['shape', 0, 14.9, 1.7], ['signs', 0, 6.8, 1.3], ['bento', 0, 11.9, 1.6], ['snip', 0, 8.4, 1.5], ['end', 0, 5]],
 };
 {
     const full = Object.fromEntries(SCENES.map(s => [s[0], s[2]])), film = Q.get('film') || 'whole';
@@ -610,7 +709,7 @@ async function ready() {
     for (const k in WALL) walls[k] = wall(WALL[k]);
     if (Q.has('page')) return;
     SIGNS = new Uint8Array(await (await fetch('signs.bin')).arrayBuffer());
-    await Promise.all(['violet', 'coral', 'mint', 'light'].map(set));
+    await Promise.all(['violet', 'coral', 'mint', 'light', 'tile', ...ROUNDS.map(r => `round${r}`)].map(set));
     pics.snip = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(i => load(`layers/snip${i}.png`)));
     pics.tool = Object.fromEntries(await Promise.all(['colour', 'layers', 'layer3', 'seek', 'read', 'hint'].map(async k => [k, await load(`layers/tool-${k}.png`)])));
     pics.pick = await Promise.all([0, 1, 2, 3, 4].map(i => load(`layers/pick${i}.png`)));

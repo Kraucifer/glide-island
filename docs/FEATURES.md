@@ -47,6 +47,7 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 ## Start and search
 
+<img src="media/bento-en.webp" width="720" alt="A group is made in Start">
 <img src="media/shots/en/start-groups.webp" width="560" alt="Start with groups of programs">
 
 - Pinned programs as tiles or a list, folders, coloured groups and "All apps" by letters.
@@ -96,6 +97,7 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 ## Resources and processes
 
+<img src="media/tasks-en.webp" width="720" alt="A program is pinned on top of the list">
 <img src="media/shots/en/widget-system.webp" width="420" alt="Processor, memory, disk, network and the list of processes">
 
 - Processor, memory, disks and network with graphs.
@@ -137,6 +139,7 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 <img src="media/shots/en/settings-look.webp" width="680" alt="The settings of the look">
 
+<img src="media/shape-en.webp" width="720" alt="Corners, transparency, refraction, dispersion, frost and light">
 <img src="media/signs-en.webp" width="680" alt="Signs of Start, their colours, and an icon that is changed">
 
 - Any app on the bar can have a picture of its own as the icon: right click, "Change icon…".

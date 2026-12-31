@@ -10,10 +10,20 @@ export SMOOTH_ROUND=capsule SMOOTH_AIR=airy
 layers() { name=$1; shift; "$app" --render layers "$(cygpath -w "$to/$name")" scale=3 $word "$@"; }
 pills="bar pill-music pill-toast pill-timer:590"
 layers violet accent=#8b7bff $pills charge-color home start quick calendar clips "search:t" "search:ti" "search:tim" "search:time" "search:timer" \
-    "search:timer " "search:timer 1" "search:timer 10" widget-system widget-system-find weather-big widget-charge-color settings-clean settings-look switcher:1 planner-note planner-reminders bar-upright &
+    "search:timer " "search:timer 1" "search:timer 10" widget-system widget-system-find weather-big widget-charge-color settings-clean settings-look switcher:1 planner-note planner-reminders bar-upright widget-system-held-0 widget-system-held-1 widget-system-held \
+    start-make-edit start-make-name-0 start-make-name-1 start-make-name-2 start-make-name-3 start-make-name-4 start-make-name-5 start-make-name-6 start-make-named \
+    start-make-tinted start-make-none-away start-make-none-over start-make-one start-make-one-away start-make-one-over \
+    start-make-two start-make-done menu-make &
 layers coral accent=#ff7d5c $pills start quick calendar &
 layers mint accent=#2fd0b0 $pills start quick calendar &
 layers light light accent=#7a5af0 $pills start quick calendar &
+layers tile accent=#8b7bff start-make-none-tile start-make-one-tile &
+# The same panel with every radius there is on the slider.
+for from in 4 16 28; do
+    for r in 0 2 4 6 8 10; do
+        r=$((from + r)); [ $r -gt 36 ] || SMOOTH_RADIUS=$r SMOOTH_ROUND= layers round$r accent=#8b7bff quick
+    done &
+done
 node film/tour/make.mjs desk "$to/desk.png" "$lang"
 wait
 # One more mark on every picture: marker, arrow, box, oval, number, blur, words.

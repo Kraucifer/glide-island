@@ -808,11 +808,15 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                 if how.contains("pick") {
                     // Text chosen with the mouse, without the button.
                     s.act(Do::Tool(Tool::Move));
-                    let r = |i: usize| s.page().to_page(words[i].at).center_point();
+                    // `letters`: from a quarter of the one word to three quarters of the other.
+                    let r = |i: usize, side: f32| {
+                        let r = s.page().to_page(words[i].at);
+                        (r.cx() + if how.contains("letters") { side * r.w / 4.0 } else { side * (r.w / 2.0 - 1.0) }, r.cy())
+                    };
                     // `words-Paid-Sent`: from the one to the other, for the film.
                     let find = |n: usize| how.split("words-").nth(1).and_then(|h| h.split(',').next()?.split('-').nth(n)).and_then(|t| words.iter().position(|w| w.text == t));
                     let (a, b) = (find(0).unwrap_or(words.len() / 3), find(1).unwrap_or(words.len() / 2));
-                    let (a, b, over) = (r(a), r(b), r(find(0).unwrap_or(1)));
+                    let (a, b, over) = (r(a, -1.0), r(b, 1.0), r(find(0).unwrap_or(1), 0.0));
                     println!("{a:?} {b:?}");
                     s.scanned(words);
                     if how.contains("over") {
@@ -824,8 +828,8 @@ pub fn check(out: &str, picture: &str, how: &str, lang: &str) -> Result<()> {
                     return image::save_png(Path::new(out), &Pixels { w: m.w as u32, h: m.h as u32, bgra: gfx.offscreen(m.w as u32, m.h as u32, scale, |p| s.paint(p, 0))? });
                 }
                 s.read(words);
-                if let Some(Reading::Done(w, _, b)) = &mut s.reading {
-                    *b = w.len() / 2;
+                if let Some(Reading::Done(w, span)) = &mut s.reading {
+                    *span = smooth_core::reading::whole(w, 0, w.len() / 2);
                 }
             }
             s.moved(0, s.place_of(Do::Read).map_or((0.0, 0.0), |r| r.center_point()), false);

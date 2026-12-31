@@ -53,6 +53,8 @@ pub enum What {
     Windows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
+    /// An icon of the tray, on its way to an island.
+    Lifted(usize),
     Menu(Menu),
     Tip(String),
     Settings(Page),
@@ -107,6 +109,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// The one line that stands over the menu a program has just opened for its icon: pins it or takes it off.
+    Beside(String),
     /// A folder among the pins of Start.
     StartFolder(String),
     /// The groups of Start an app can go into.

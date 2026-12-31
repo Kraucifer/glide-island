@@ -317,27 +317,44 @@ impl Snip {
         self.paint_board(p);
     }
 
+    /// The letters of a word that are chosen, up to the next word if that is chosen too.
+    fn paint_chosen(&self, p: &mut Painter, page: &Page, words: &[Word], i: usize, span: Span) {
+        let some = reading::within(words, i, span);
+        if some.is_empty() {
+            return;
+        }
+        let on = !reading::within(words, (i + 1).min(words.len() - 1), span).is_empty() && i + 1 < words.len();
+        let mut r = stripe(page, words, i, on);
+        if some.len() < reading::letters(&words[i]) {
+            let e = page.letters(&words[i]);
+            let at = |n: usize| page.to_page(rect(e[n], 0.0, 0.0, 0.0)).x;
+            let right = if some.end + 1 == e.len() { r.right() } else { at(some.end) };
+            r = rect(at(some.start), r.y, right - at(some.start), r.h);
+        }
+        p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), 0.0, self.pal.accent.alpha(0.42));
+    }
     fn paint_frame(&self, p: &mut Painter, page: &Page, clear: Rect, f: Rect) {
         let c = self.pal.accent;
         p.stroke(f.inset(-1.5, -1.5), 0.0, 1.5, c);
-        if let Some(Reading::Done(words, a, b)) = &self.reading {
+        if let Some(Reading::Done(words, span)) = &self.reading {
             for i in 0..words.len() {
-                let on = i >= *a && i <= *b;
-                let r = stripe(page, words, i, on && i < *b);
-                p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), if on { 0.0 } else { 3.0 }, c.alpha(if on { 0.42 } else { 0.14 }));
+                let r = stripe(page, words, i, false);
+                p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), 3.0, c.alpha(0.14));
+                self.paint_chosen(p, page, words, i, *span);
             }
             return;
         }
         // Text in the picture answers the pointer: its line lights up, and what is chosen is a stripe.
         if let (Some(words), Some(f)) = (&self.words, self.frame) {
-            let (a, b) = self.picked.unwrap_or((1, 0));
+            let none = ((0, 0), (0, 0));
+            let span = self.picked.unwrap_or(none);
             let line = self.word_at(self.point()).filter(|_| matches!(self.grab, Grab::None) && self.cursor() == Cursor::Text).map(|i| words[i].line);
             for (i, w) in words.iter().enumerate().filter(|(_, w)| f.contains(w.at.cx(), w.at.cy())) {
-                let on = i >= a && i <= b;
-                if on || line == Some(w.line) {
-                    let r = stripe(page, words, i, if on { i < b } else { i + 1 != a });
-                    p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), 0.0, c.alpha(if on { 0.42 } else { 0.14 }));
+                if line == Some(w.line) {
+                    let r = stripe(page, words, i, true);
+                    p.fill(rect(r.x, r.y - 2.0, r.w, r.h + 4.0), 0.0, c.alpha(0.14));
                 }
+                self.paint_chosen(p, page, words, i, span);
             }
         }
         let choosing = self.frame.is_none() || matches!(self.grab, Grab::Pull(_) | Grab::Frame(..));
@@ -703,7 +720,7 @@ fn style(size: f32, weight: u16, align: Align, color: Color) -> TextStyle {
 pub fn help(d: Do) -> Option<&'static str> {
     Some(match d {
         Do::Tool(t) => match t {
-            Tool::Move => tr("Moves and selects what is drawn. It also selects text right in the picture."),
+            Tool::Move => tr("Moves and selects what is drawn. It also selects text right in the picture, by letters or, with Shift, by words."),
             Tool::Brush => tr("Draws freely by hand. With Shift the line is straight."),
             Tool::Marker => tr("Marks what matters with a see-through line. With Shift it is straight."),
             Tool::Line => tr("A straight line from point to point. With Shift it keeps to even angles."),

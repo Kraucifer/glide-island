@@ -90,6 +90,15 @@ fn islands(p: MenuPart) -> &'static [Island] {
         _ => &[],
     }
 }
+/// Windows 10 has no terminal of its own.
+fn terminal() -> &'static str {
+    let there = std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::fs::symlink_metadata(std::path::Path::new(&d).join(r"Microsoft\WindowsApps\wt.exe")).is_ok());
+    if there {
+        "wt.exe"
+    } else {
+        "powershell.exe"
+    }
+}
 fn part_name(p: MenuPart) -> &'static str {
     match p {
         MenuPart::Computer => tr("Computer"),
@@ -421,7 +430,26 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 MenuPart::Handy => v.extend(Island::NOTES.iter().filter(|n| st.bar_note(**n).is_some()).map(|n| tick(&st.isle_name(*n), st.cfg.bar.order.contains(n), Act::Island(*n)))),
                 MenuPart::Graphics => v.extend(graphics(st).into_iter().map(|(name, id)| i(g::SCREEN, name, Act::Launch(id)))),
                 MenuPart::Tools => {
-                    v.extend([i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())), i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer)]);
+                    let go = |glyph, label: &str, to: &str| i(glyph, label, Act::Url(to.into()));
+                    // What the button of Windows offers. The settings, the command lines of an administrator, the desktop
+                    // and the power are in the first list already, and the search is Start itself.
+                    v.extend([
+                        go(g::SPEED, tr("Task Manager"), "taskmgr.exe"),
+                        go(g::FOLDER, tr("File Explorer"), "explorer.exe"),
+                        go(g::TERMINAL, tr("Terminal"), terminal()),
+                        go(g::POPOUT, tr("Run…"), "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"),
+                        None,
+                        go(g::APPS, tr("Installed apps"), "ms-settings:appsfeatures"),
+                        go(g::CPU, tr("Device Manager"), "devmgmt.msc"),
+                        go(g::DISK, tr("Disk Management"), "diskmgmt.msc"),
+                        go(g::NETWORK, tr("Network connections"), "ms-settings:network-status"),
+                        go(g::SCREEN, tr("Computer Management"), "compmgmt.msc"),
+                        go(g::REPORT, tr("Event Viewer"), "eventvwr.msc"),
+                        go(g::BOLT, tr("Power and sleep"), "ms-settings:powersleep"),
+                        go(g::INFO, tr("About this PC"), "ms-settings:about"),
+                        None,
+                        i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                    ]);
                 }
                 MenuPart::Panel => {
                     use smooth_core::config::Stand;
@@ -751,17 +779,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::StartFolder(key) => {
             vec![i(g::FOLDER, tr("Open"), Act::StartFolder(Some(key.clone()))), i(g::RENAME, tr("Rename"), Act::RenameFolder(key.clone())), None, i(g::APPS, tr("Ungroup"), Act::Ungroup(key.clone()))]
         }
-        Menu::Tray(pid, key) => {
+        Menu::Tray(_, key) | Menu::Beside(key) => {
             let pin = st.tray_pin(key);
             let (glyph, label) = if pin.is_some() { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
-            let mut rows = vec![];
-            // The program's own menu, which a right click opens among the other icons.
-            if let Some(n) = st.tray.iter().position(|t| t.available() && t.pin_key == *key) {
-                rows.push(i(g::MORE, tr("Program menu"), Act::TrayMenu(n)));
-                rows.push(None);
-            }
-            rows.push(i(glyph, label, super::quick::toggle_pin(pin.unwrap_or_else(|| key.clone()))));
-            if let Some(pid) = pid {
+            let mut rows = vec![i(glyph, label, super::quick::toggle_pin(pin.unwrap_or_else(|| key.clone())))];
+            if let Menu::Tray(Some(pid), _) = m {
                 rows.push(bad(g::STOP, tr("End task"), Act::EndProcess(*pid)));
             }
             rows
@@ -952,6 +974,24 @@ mod tests {
         st.cfg.bar.icons.insert(super::super::bar::GAMES.into(), r"C:\Demo\own.png".into());
         let all = super::super::bar::game_icons(&st);
         assert!(all.len() == 12 && all[2].1 && all.iter().filter(|i| i.1).count() == 1);
+    }
+    #[test]
+    fn the_menu_of_start_says_nothing_twice() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
+        let st = State::new(Default::default(), look);
+        let lists = [Menu::StartButton, Menu::Part(MenuPart::Tools), Menu::Part(MenuPart::Panel), Menu::Part(MenuPart::Power)];
+        let mut all: Vec<(char, String)> = lists
+            .iter()
+            .flat_map(|m| items(&st, 1, m))
+            .flatten()
+            .filter(|i| i.glyph != CAPTION && !matches!(&i.act, Act::Open(What::Menu(Menu::StartButton | Menu::Part(_)))))
+            .map(|i| (i.glyph, i.label))
+            .collect();
+        let n = all.len();
+        all.sort_by(|a, b| a.1.cmp(&b.1));
+        all.dedup_by(|a, b| a.1 == b.1);
+        assert_eq!(all.len(), n);
+        assert!(items(&st, 1, &Menu::StartButton).len() <= 13, "the first list stays short");
     }
     #[test]
     fn every_island_is_in_one_part() {

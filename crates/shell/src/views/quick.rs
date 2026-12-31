@@ -44,6 +44,12 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     s.drag = Some(key);
     ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
 }
+/// How large the glass under an icon is that hangs on the pointer.
+pub const LIFTED: (f32, f32) = (44.0, 44.0);
+pub fn lifted(ui: &mut Ui, i: usize) {
+    let a = ui.p.area();
+    ui.picture(&IconRef::File(format!("tray:{i}")), a.center(20.0, 20.0));
+}
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
 }
@@ -414,6 +420,10 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.p.fill(r, 13.0, c.card);
                 let pad = super::clear(12.0, 13.0, r.h);
                 ui.toggle(r, pad, 13.0, on, &label, toggle_pin(key));
+                // It can be carried to an island from here too.
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.drag = Some(format!("{TRAY}{}", st.tray[i].pin_key));
+                }
                 let mut row = r.inset(pad, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(8.0);

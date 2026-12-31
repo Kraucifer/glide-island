@@ -259,8 +259,12 @@ function windowed(c, r, a, body) {
 }
 const DOC = [250, 156, 1100, 34 + 1100 * 972 / 1920];
 
+/** The film of a quarter of a minute takes scenes from the others with a camera of its own, and says less. */
+let ALT = null;
+
 // ---- Words and camera ---------------------------------------------------------------------------
 function words(t, from, to, title, sub, where = 'top', ink = [255, 255, 255]) {
+    if (ALT) return;
     const q = spring(t - from, .7, .04), a = clamp((t - from) * 3) * (1 - smooth((t - to) / .3)); if (a <= 0 || t < from) return;
     g.save(); g.globalAlpha = a; const [cx, cy, big, small, gap] = { top: [OW / 2, 98, 60, 30, 48], middle: [OW / 2, 640, 120, 38, 72], centre: [OW / 2, 520, 64, 32, 54], side: [120, 500, 60, 30, 50] }[where], y = cy + (1 - q) * 34;
     g.textAlign = where === 'side' ? 'left' : 'center';
@@ -269,6 +273,7 @@ function words(t, from, to, title, sub, where = 'top', ink = [255, 255, 255]) {
 }
 /** A word about what is on the screen, readable on anything. */
 function chip(t, from, to, title, sub = '', y = 92) {
+    if (ALT) return;
     const q = spring(t - from, .5, .08), a = clamp((t - from) * 5) * (1 - smooth((t - to) / .25)); if (t < from || a <= 0) return;
     g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.font = `600 38px ${FONT}`; let w = g.measureText(title).width; g.font = `400 26px ${FONT}`; w = Math.max(w, sub ? g.measureText(sub).width : 0) + 84;
     const h = sub ? 118 : 78, r = [OW / 2 - w / 2, y - h / 2 + (1 - q) * 26, w, h]; g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 40; g.shadowOffsetY = 12; g.fillStyle = 'rgba(19,14,38,.88)'; round(g, r, 34); g.fill();
@@ -284,6 +289,7 @@ function camera(t, marks) {
 }
 const WIDE = [W / 2, H / 2, 1];
 function world(t, marks, look, draw) {
+    marks = ALT ?? marks;
     let [x, y, z] = camera(t, marks); const vw = W / z / 2, vh = H / z / 2; x = clamp(x, vw, W - vw); y = clamp(y, vh, H - vh);
     const k = z * OW / W; g.save(); g.setTransform(k, 0, 0, k, OW / 2 - x * k, OH / 2 - y * k);
     g.imageSmoothingQuality = 'high'; g.drawImage(walls[look].sharp, 0, 0, W, H); draw(g); g.restore();
@@ -686,6 +692,26 @@ const SNIP = [
         const out = smooth((t - 3.8) / .4); if (out > 0) { g.fillStyle = `rgba(0,0,0,${out})`; g.fillRect(0, 0, OW, OH); }
     }],
 ];
+/** Words large enough for a telephone, for the film of a quarter of a minute. */
+function loud(t, to, text, y, size = 118, ink = [255, 255, 255], from = 0) {
+    const q = from < 0 ? 1 : spring(t - from, .45, .06), a = (from < 0 ? 1 : clamp((t - from) * 7)) * (1 - smooth((t - to) / .2)); if (a <= 0 || t < from) return;
+    g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.shadowColor = `rgba(0,0,0,${.5 * ink[0] / 255})`; g.shadowBlur = 36; g.fillStyle = `rgb(${ink})`; g.font = `700 ${size}px ${FONT}`;
+    text.split('\n').forEach((l, i) => g.fillText(l, OW / 2, y + i * size * 1.1 + (1 - q) * 40)); g.restore();
+}
+/** [seconds, scene, from when in it, how much faster, camera, words over it]. */
+const REEL = [
+    [3.95, 'island', 2.75, 1.4, [[2.7, 800, 800, 3.1], [5.9, 800, 800, 3.1], [6.9, 800, 600, 1.42], [9, 800, 600, 1.46]], t => loud(t, 1.9, say('Your Windows taskbar,\nbut alive', 'Панель задач Windows,\nтолько живая'), 400, 130, undefined, -1)],
+    [2.6, 'groups', .95, 1.75, [[.9, 560, 740, 1.75], [3.1, 560, 740, 1.75], [4.6, 860, 740, 1.75], [6, 860, 740, 1.75]], t => loud(t, 9, say('Snap islands together', 'Соединяйте острова'), 430)],
+    [1.95, 'edges', .75, 1.95, [[0, ...WIDE], [9, ...WIDE]], t => loud(t, 9, say('Put them anywhere', 'Ставьте куда угодно'), 520)],
+    [2.55, 'looks', .55, 2.25, [[0, ...WIDE], [6, 800, 460, 1.03]], t => loud(t, 9, say('Any colour', 'Любой цвет'), 150, 104, [255, 255, 255].map((v, k) => Math.round(mix(v, [30, 24, 60][k], smooth((t - 1.95) / .3)))))],
+    [1.5, 'shape', 6.45, 1.9, [[6, 560, 480, 1.7], [9.5, 520, 500, 2.1]]],
+    [2.45, 'final'],
+];
+EXTRA.final = t => {
+    ALT = null; world(t, [[0, ...WIDE], [9, ...WIDE]], 'violet', c => bar(c, 'violet', t + 3, { pill: [['music', -9]] }));
+    logo(g, t + .25, OW / 2, 270, 230, 1.5); loud(t, 9, 'Glide Island', 580, 140, undefined, .05); loud(t, 9, say('Free and open source for Windows 11', 'Бесплатно, с открытым кодом, для Windows 11'), 665, 46, undefined, .2);
+    loud(t, 9, 'github.com/Kraucifer/glide-island', 750, 46, [205, 190, 255], .35); loud(t, 9, say('An unofficial modification of Smooth by fursonek', 'Неофициальная модификация Smooth от fursonek'), 815, 30, undefined, .5);
+};
 /** Which scenes a film has: [name, from, to, how much faster]. */
 const FILMS = {
     whole: [['intro', 0, 4.6], ['island', 0, 9.4], ['groups', 0, 6.3], ['apart', 0, 3.9], ['edges', 0, 4.8], ['hide', 0, 7.6], ['looks', 0, 7.6], ['shape', 0, 14.9], ['signs', 0, 9.7], ['start', 0, 6.4], ['bento', 0, 11.9], ['notes', 0, 4.4], ['clips', 0, 5.4], ['tasks', 0, 9.0], ['magnifier', 0, 10.8], ['snip', 0, 13.2, 1.15], ['clean', 0, 6.0], ['widgets', 0, 6.8], ['end', 0, 5]],
@@ -693,7 +719,7 @@ const FILMS = {
 };
 {
     const full = Object.fromEntries(SCENES.map(s => [s[0], s[2]])), film = Q.get('film') || 'whole';
-    SCENES.splice(0, SCENES.length, ...(film === 'snip' ? SNIP : FILMS[film].map(([k, a, b, fast = 1]) => [k, (b - a) / fast, t => (EXTRA[k] ?? full[k])(a + t * fast)])));
+    SCENES.splice(0, SCENES.length, ...(film === 'snip' ? SNIP : film === 'reel' ? REEL.map(([long, k, a = 0, fast = 1, cam, over]) => [k, long, t => { ALT = cam; (EXTRA[k] ?? full[k])(a + t * fast); ALT = null; over?.(t); }]) : FILMS[film].map(([k, a, b, fast = 1]) => [k, (b - a) / fast, t => (EXTRA[k] ?? full[k])(a + t * fast)])));
 }
 // The button on the page of cleaning.
 const CLEAN = [834, 142];
@@ -703,7 +729,7 @@ let total = 0; for (const s of SCENES) { s.start = total; total += s[1]; }
 function draw(t) {
     let i = SCENES.length - 1; while (i && t < SCENES[i].start) i--;
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; SCENES[i][2](t - SCENES[i].start);
-    if (t < .5) { g.fillStyle = `rgba(0,0,0,${1 - t * 2})`; g.fillRect(0, 0, OW, OH); }
+    if (t < .5 && Q.get('film') !== 'reel') { g.fillStyle = `rgba(0,0,0,${1 - t * 2})`; g.fillRect(0, 0, OW, OH); }
 }
 async function ready() {
     for (const k in WALL) walls[k] = wall(WALL[k]);

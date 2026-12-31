@@ -5,6 +5,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates and after. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 1.82
+
+### Better
+
+- Pinned background icons no longer disappear from the bar when it is crowded: now the row of programs and the player give way.
+
+## 1.81
+
+### New
+
+- An icon from the background can be dragged into any island. It hangs on the pointer, and the island under it lights up.
+- Right click on Start → Tools has the rest of the Windows list: Device Manager, disks, Event Viewer, Terminal, Run and others.
+
+### Better
+
+- A right click on such an icon opens the program's own menu at once, with "Pin to the bar" or "Unpin from the bar" over it. It is the same on the bar
+  and in quick settings.
+
+## 1.80
+
+### Better
+
+- Text in a screenshot is selected by letters: take two or three of them, not the whole word. With Shift it goes by whole words.
+
 ## 1.79
 
 ### New

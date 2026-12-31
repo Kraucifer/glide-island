@@ -36,6 +36,8 @@ pub struct Panel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cargo {
     pub win: isize,
+    /// Or an icon of the tray, which one.
+    pub icon: Option<usize>,
     /// The pointer, on the desktop, and where on the picture it holds it, in units of the interface.
     pub at: (i32, i32),
     pub grip: (f32, f32),
@@ -621,6 +623,7 @@ impl Overlay {
                     let window = What::Settings(crate::state::Page::General);
                     layout::settings(st, cx.ctx, views::size(st, &sh, cx.ctx, &window)).center(s.0, s.1)
                 }
+                What::Menu(Menu::Beside(_)) if p.from.w > 0.0 => layout::over(cx.ctx, p.from, s),
                 What::Menu(_) if p.from.w > 0.0 => layout::next_list(cx.ctx, p.from, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 What::Tip(t) if t.starts_with(views::games::TIP) && !places.iter().any(|q| q.1.contains(p.from.cx(), p.from.cy())) => layout::next_to(cx.ctx, p.from, s),
@@ -751,7 +754,7 @@ impl Overlay {
     /// The picture of a carried window, if any of it is on this screen.
     fn card(&self, c: &Cargo) -> Option<Rect> {
         let (x, y) = self.point(c.at.0 - self.m.x, c.at.1 - self.m.y);
-        let (w, h) = views::widgets::PREVIEW;
+        let (w, h) = if c.icon.is_some() { views::quick::LIFTED } else { views::widgets::PREVIEW };
         let r = rect(x - c.grip.0, y - c.grip.1, w, h);
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
@@ -766,7 +769,7 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
-        let card = cargo.and_then(|c| Some((What::Carried(c.win), self.card(c)?)));
+        let card = cargo.and_then(|c| Some((c.icon.map_or(What::Carried(c.win), What::Lifted), self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {

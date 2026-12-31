@@ -985,6 +985,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-clip" => What::Menu(Menu::Clip),
         "menu-part-handy" => What::Menu(Menu::Part(MenuPart::Handy)),
         "menu-part-panel" => What::Menu(Menu::Part(MenuPart::Panel)),
+        "menu-part-tools" => What::Menu(Menu::Part(MenuPart::Tools)),
         "menu-part-power" => What::Menu(Menu::Part(MenuPart::Power)),
         // With the programs of this PC, for those of the graphics card.
         "menu-start-button" => {
@@ -1179,8 +1180,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
+        "menu-beside" => What::Menu(Menu::Beside("app:chat:1".into())),
         "quick" => What::Quick(Quick::Main),
-        "tray-quick" | "tray-pins" | "tray-bar" => {
+        "tray-quick" | "tray-pins" | "tray-bar" | "tray-lifted" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
@@ -1209,6 +1211,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     return Some(vec![]);
                 }
                 "tray-quick" => What::Quick(Quick::Main),
+                "tray-lifted" => What::Lifted(1),
                 _ => What::Quick(Quick::Tray),
             }
         }

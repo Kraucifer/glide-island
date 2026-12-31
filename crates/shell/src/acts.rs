@@ -68,6 +68,9 @@ impl App {
         if at.slot == Slot::Menu && self.shown.side.as_ref().is_some_and(|p| matches!(&a, Act::Open(w) if *w == p.what)) {
             return;
         }
+        if at.slot == Slot::Menu {
+            self.end_beside();
+        }
         if matches!(at.slot, Slot::Menu | Slot::Side) && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
             self.close_menu();
         }
@@ -1172,6 +1175,9 @@ impl App {
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
+            }
+            if c == tray::Click::Right {
+                self.begin_beside(&t, at, (x, y));
             }
             tray::click(&t, c, x, y);
         }

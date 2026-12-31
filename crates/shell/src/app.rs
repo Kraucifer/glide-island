@@ -124,10 +124,35 @@ pub enum Tick {
     TrayClick,
     /// The search among the programs grows or shrinks: one more picture of it.
     Grow,
+    /// Look for the menu of a tray icon, to put our line over it.
+    Beside,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
     /// Nothing was pressed for the shortcut being recorded.
     Record,
+}
+
+/// The menu a program opens for its icon in the tray, and our line over it.
+pub struct Beside {
+    key: String,
+    /// Whose icon it is, unless that is the shell.
+    pid: Option<u32>,
+    monitor: isize,
+    /// Where it was asked for, in units of the interface and on the desktop.
+    at: (f32, f32),
+    spot: (i32, i32),
+    since: Instant,
+    /// What was open before, and who had the keyboard before and after the click.
+    before: Vec<(isize, Rect)>,
+    front: isize,
+    held: isize,
+    popup: Option<(isize, Rect)>,
+    /// How many times in a row it was not there any more.
+    gone: u8,
+}
+/// The menu of an icon opens where the pointer was, or almost.
+fn opened(before: &[(isize, Rect)], now: &[(isize, Rect)], at: (i32, i32)) -> Option<(isize, Rect)> {
+    now.iter().find(|p| !before.contains(p) && p.1.inset(-48.0, -48.0).contains(at.0 as f32, at.1 as f32)).copied()
 }
 
 struct TrayMenu {
@@ -259,6 +284,7 @@ pub struct App {
     pub before: isize,
     active: bool,
     tray_menu: Option<TrayMenu>,
+    beside: Option<Beside>,
     passing: Option<Passing>,
     /// Where the pointer was when the icon in the hand last moved.
     pub rested: (i32, i32),
@@ -433,6 +459,7 @@ impl App {
             next_track: None,
             active: false,
             tray_menu: None,
+            beside: None,
             covered: vec![],
             reached: vec![],
             revealed: None,
@@ -1022,6 +1049,7 @@ impl App {
                 }
             }
             Tick::TrayClick => self.tray_click = None,
+            Tick::Beside => self.look_beside(),
             Tick::TrayMenu => self.tray_foreground(true),
         }
     }
@@ -2771,6 +2799,8 @@ impl App {
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
+        self.beside = None;
+        self.cancel(Tick::Beside);
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
@@ -2801,6 +2831,8 @@ impl App {
             self.jumps(id.clone());
         }
         self.clear_tray_menu();
+        self.beside = None;
+        self.cancel(Tick::Beside);
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
@@ -2933,7 +2965,99 @@ impl App {
         self.cancel(Tick::TrayMenu);
     }
 
+    /// A program is about to open the menu of its icon: ours, with the line that pins the icon or takes it off, stands
+    /// over it as soon as it is there.
+    pub fn begin_beside(&mut self, t: &tray::Icon, at: crate::acts::At, spot: (i32, i32)) {
+        if self.run.hands_off {
+            return;
+        }
+        let pid = tray::owner_pid(t);
+        let front = self.tray_menu.as_ref().map_or(0, |m| m.input);
+        let held = wins::foreground();
+        self.beside = Some(Beside {
+            key: t.pin_key.clone(),
+            pid: (pid != 0 && !wins::is_shell(pid)).then_some(pid),
+            monitor: at.monitor,
+            at: (at.x, at.y),
+            spot,
+            since: Instant::now(),
+            before: wins::popups(),
+            front: if held == front { 0 } else { held },
+            held,
+            popup: None,
+            gone: 0,
+        });
+        self.later(Tick::Beside, 40);
+    }
+    fn look_beside(&mut self) {
+        let Some(mut b) = self.beside.take() else { return };
+        let now = wins::popups();
+        let free = matches!(self.grab, crate::input::Grab::None);
+        match b.popup {
+            None => {
+                b.popup = opened(&b.before, &now, b.spot);
+                if b.popup.is_some() {
+                    self.show_beside(&b);
+                } else if b.since.elapsed() > Duration::from_millis(1200) {
+                    // It has none, or cannot be asked: then ours, with all there is in it. A window it has opened
+                    // instead is left alone.
+                    if free && self.shown.menu.is_none() && wins::foreground() == b.held {
+                        self.open_menu(What::Menu(Menu::Tray(b.pid, b.key)), b.monitor, b.at.0, b.at.1);
+                    }
+                    return;
+                }
+            }
+            Some((h, was)) => match now.iter().find(|p| p.0 == h) {
+                Some(p) => {
+                    b.gone = 0;
+                    if p.1 != was {
+                        b.popup = Some(*p);
+                        self.show_beside(&b);
+                    }
+                }
+                // Being clicked, the line stays until the button is let go.
+                None if !free => {}
+                None if b.gone > 0 => return self.close_menu(),
+                None => b.gone += 1,
+            },
+        }
+        self.beside = Some(b);
+        self.later(Tick::Beside, 50);
+    }
+    fn show_beside(&mut self, b: &Beside) {
+        let Some((_, r)) = b.popup else { return };
+        let Some(s) = self.screen(b.monitor) else { return };
+        let ((x, y), k) = (s.desktop_point(r.x as i32, r.y as i32), s.scale);
+        self.hide_tip();
+        self.focus = None;
+        // The keyboard stays with the program, or its menu would close.
+        self.shown.menu = Some(Panel { what: What::Menu(Menu::Beside(b.key.clone())), monitor: b.monitor, from: rect(x, y, r.w / k, r.h / k) });
+        self.dirty |= topic::VIEW;
+    }
+    /// Something else was clicked, or our line: the menu of the program goes too.
+    pub fn end_beside(&mut self) {
+        let Some(b) = self.beside.take() else { return };
+        self.cancel(Tick::Beside);
+        let Some((h, _)) = b.popup else { return };
+        let gone = wins::cancel_menu(h);
+        let panel = self.tray_in_panel();
+        self.clear_tray_menu();
+        // Menus that programs draw themselves close when the keyboard goes elsewhere.
+        if panel || !gone {
+            if let Some(input) = self.screen(b.monitor).map(|s| s.input) {
+                win::focus(input);
+            }
+        }
+        if !panel && b.front != 0 && wins::exists(b.front) {
+            wins::activate(b.front);
+        }
+    }
+
     fn tray_foreground(&mut self, settled: bool) {
+        // Our line over the menu is being clicked: that comes first.
+        if self.beside.is_some() && !matches!(self.grab, crate::input::Grab::None) {
+            return self.later(Tick::TrayMenu, 120);
+        }
         let Some(menu) = &mut self.tray_menu else { return };
         let front = wins::foreground();
         let foreground = if front == menu.input {

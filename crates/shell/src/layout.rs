@@ -179,11 +179,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + gap).sum();
         let (least, room) = (8.0 + bar::DIVIDER + bar::slot(), ctx.w - taken - MARGIN * 2.0 - others);
         if apart(Island::Apps) {
-            if room >= 0.0 {
+            // One gap fewer than there are islands: the last one has nothing after it. The programs and the pill have
+            // given way by just as much as was needed, so a gap too many would leave no room for what they gave way to.
+            if room + gap >= -0.5 {
                 break;
             }
+            // The icons of the tray were pinned one by one: they never go.
             let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
-            let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
+            let Some(out) = items.iter().filter(|i| !i.kind.fixed() && i.kind != Island::Tray).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
             items.retain(|i| i.kind != out);
             continue;
         }
@@ -535,6 +538,16 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
+}
+/// Over a menu of another program that is open at `of`, so that both can be seen; under it where there is no room above.
+pub fn over(ctx: Ctx, of: Rect, s: (f32, f32)) -> Rect {
+    let most = (ctx.h - s.1 - MARGIN).max(MARGIN);
+    let (up, down) = (of.y - 6.0 - s.1, of.bottom() + 6.0);
+    let x = of.x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
+    if up < MARGIN && down > most {
+        return next_to(ctx, of, s);
+    }
+    rect(x.round(), if up >= MARGIN { up } else { down }.round(), s.0, s.1)
 }
 /// The list that belongs to the line `of` of a menu: to its right, or to its left where there is no room.
 pub fn next_list(ctx: Ctx, of: Rect, s: (f32, f32)) -> Rect {
@@ -905,6 +918,64 @@ mod tests {
         // With the bar on top, the room starts under it.
         st.cfg.bar.edge = Edge::Top;
         assert!(room(&st, ctx).y >= STRIP);
+    }
+    #[test]
+    fn our_line_never_covers_the_menu_of_a_program() {
+        let (ctx, _) = screen(1920.0, 1080.0);
+        let s = (200.0, 44.0);
+        for of in [rect(1700.0, 700.0, 260.0, 340.0), rect(300.0, 10.0, 240.0, 300.0), rect(900.0, 0.0, 240.0, 1080.0), rect(-20.0, 500.0, 200.0, 560.0)] {
+            let r = over(ctx, of, s);
+            assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.y >= MARGIN && r.bottom() <= ctx.h - MARGIN, "{of:?} {r:?}");
+            assert!(r.right() <= of.x || r.x >= of.right() || r.bottom() <= of.y || r.y >= of.bottom(), "{of:?} {r:?}");
+        }
+        assert_eq!(over(ctx, rect(600.0, 700.0, 260.0, 340.0), s), rect(600.0, 650.0, 200.0, 44.0));
+    }
+    #[test]
+    fn pinned_tray_icons_are_always_there() {
+        let sh = shared();
+        for w in (1280..2060).step_by(43).map(|w| w as f32) {
+            for tasks in 4..=20 {
+                for n in 1..=6 {
+                    let (mut ctx, mut st) = screen(w, 1080.0);
+                    // All but the tray were moved by hand.
+                    let others = [(Island::Clean, 0.0), (Island::Games, 0.03), (Island::Weather, 0.1), (Island::Apps, 0.45), (Island::Status, 0.8), (Island::Pill, 1.0)];
+                    st.cfg.bar.order = others.iter().map(|o| o.0).chain([Island::Clock]).collect();
+                    for (i, at) in others {
+                        st.cfg.bar.put(i, Rim::Bottom, at);
+                    }
+                    st.cfg.bar.join(Island::Status, Island::Clock, false);
+                    st.track = Some(smooth_platform::media::Track {
+                        app: "a".into(),
+                        title: "A rather long name of a song".into(),
+                        artist: "Somebody".into(),
+                        cover: None,
+                        playing: true,
+                        position: 0.0,
+                        duration: 200.0,
+                        at: std::time::Instant::now(),
+                        can_next: true,
+                        can_prev: true,
+                        can_seek: true,
+                        shuffle: None,
+                        repeat: None,
+                        sources: 1,
+                    });
+                    pins(&mut st, tasks);
+                    for i in 0..n {
+                        let mut icon = smooth_platform::tray::Icon::default();
+                        icon.pin_key = format!("app:chat{i}:1");
+                        icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+                        st.cfg.bar.pin_tray(&icon.pin_key, usize::MAX);
+                        st.tray.push(icon);
+                    }
+                    let mut all: Vec<_> = islands(&st, &sh, &mut ctx, None).into_iter().filter(|i| i.1.w > 0.0).collect();
+                    assert!(all.iter().any(|i| i.0 == Island::Tray), "{w} {tasks} {n}: {all:?}");
+                    all.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+                    assert!(all.windows(2).all(|p| p[0].1.right() <= p[1].1.x + 1.0), "{w} {tasks} {n}: {all:?}");
+                    assert!(all[0].1.x >= 0.0 && all[all.len() - 1].1.right() <= w, "{w} {tasks} {n}: {all:?}");
+                }
+            }
+        }
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {

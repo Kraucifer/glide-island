@@ -10,7 +10,7 @@ use look::Do;
 use smooth_compose::painter::Shared;
 use smooth_compose::{Bitmap, Painter};
 use smooth_core::color::{Color, Palette};
-use smooth_core::reading::{self, Word};
+use smooth_core::reading::{self, Caret, Span, Word};
 use smooth_core::sketch::*;
 use smooth_core::{rect, Rect};
 use smooth_platform::image::Pixels;
@@ -61,6 +61,27 @@ impl Page {
     fn to_pic(&self, p: Point) -> Point {
         ((p.0 - self.origin.0) / self.k, (p.1 - self.origin.1) / self.k)
     }
+    /// Where the letters of a word in the picture begin and end. A column of it is as full as the lightest and the
+    /// darkest dot in it are apart.
+    fn letters(&self, w: &Word) -> Vec<f32> {
+        let pic = &self.pic;
+        let (top, bottom) = (w.at.y.max(0.0) as u32, (w.at.bottom().max(0.0).ceil() as u32).min(pic.h));
+        let apart = |x: i32| {
+            if x < 0 || x as u32 >= pic.w {
+                return 0.0;
+            }
+            let light = (top..bottom).filter_map(|y| {
+                let i = (y * pic.w + x as u32) as usize * 4;
+                pic.bgra.get(i..i + 3).map(|c| c[0] as f32 * 0.11 + c[1] as f32 * 0.59 + c[2] as f32 * 0.3)
+            });
+            let (low, high) = light.fold((f32::MAX, 0.0f32), |a, v| (a.0.min(v), a.1.max(v)));
+            (high - low).max(0.0)
+        };
+        let from = w.at.x.floor() as i32;
+        let ink: Vec<f32> = (from..=w.at.right().ceil() as i32).map(apart).collect();
+        let most = ink.iter().copied().fold(1.0, f32::max);
+        reading::edges(w, |x| ink.get((x - from) as usize).map_or(1.0, |v| v / most))
+    }
     fn to_page(&self, r: Rect) -> Rect {
         rect(r.x * self.k + self.origin.0, r.y * self.k + self.origin.1, r.w * self.k, r.h * self.k)
     }
@@ -89,9 +110,18 @@ enum Grab {
     Draw(Point),
     Slide(Do),
     Press(Do),
-    Words(usize),
-    /// Over the words of the picture itself: from which one, from where, and whether it has gone anywhere yet.
-    Pick(usize, Point, bool),
+    Words(Pick),
+    /// Over the words of the picture itself.
+    Pick(Pick),
+}
+/// Choosing text: from which place in it, from where, and whether the pointer has gone anywhere yet.
+#[derive(Clone, Copy)]
+struct Pick {
+    first: Caret,
+    from: Point,
+    moved: bool,
+    /// By words, not by letters.
+    whole: bool,
 }
 struct Typing {
     at: Point,
@@ -104,8 +134,8 @@ struct Typing {
 }
 enum Reading {
     Wait,
-    /// The words, and the first and the last that are chosen.
-    Done(Vec<Word>, usize, usize),
+    /// The words, and what of them is chosen.
+    Done(Vec<Word>, Span),
 }
 /// What the windows have to do next.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,12 +188,12 @@ struct Snip {
     /// The colour in the open panel, as hue, saturation and value: grey and black have no hue of their own to keep.
     pick: (f32, f32, f32),
     reading: Option<Reading>,
-    /// The words of the picture, once they are read, and the first and the last that are chosen.
+    /// The words of the picture, once they are read, and what of them is chosen.
     words: Option<Vec<Word>>,
     /// The part of the screen they are from, and the page and the part that are being read.
     seen: Option<Rect>,
     scanning: Option<(usize, Rect)>,
-    picked: Option<(usize, usize)>,
+    picked: Option<Span>,
     note: Option<String>,
     /// It is only said in passing: the tools stay where they are and can be used.
     passing: bool,
@@ -382,20 +412,31 @@ impl Snip {
                 let d = *d;
                 self.slide(d);
             }
-            Grab::Pick(first, from, moved) => {
-                *moved |= (p.0 - from.0).hypot(p.1 - from.1) * k > MEANT;
-                if let (true, Some(i)) = (*moved, self.words.as_ref().and_then(|w| reading::nearest(w, p.0, p.1))) {
-                    self.picked = Some(((*first).min(i), (*first).max(i)));
+            Grab::Pick(g) | Grab::Words(g) => {
+                g.moved |= (p.0 - g.from.0).hypot(p.1 - g.from.1) * k > MEANT;
+                let g = *g;
+                if g.moved {
+                    self.choose_text(g, shift);
                 }
             }
-            Grab::Words(first) => {
-                let first = *first;
-                if let Some(Reading::Done(w, a, b)) = &mut self.reading {
-                    if let Some(i) = reading::nearest(w, p.0, p.1) {
-                        (*a, *b) = (first.min(i), first.max(i));
-                    }
-                }
-            }
+        }
+    }
+    /// The place between two letters that is nearest to a point.
+    fn caret(&self, words: &[Word], p: Point) -> Option<Caret> {
+        let i = reading::nearest(words, p.0, p.1)?;
+        Some((i, reading::between(&self.page().letters(&words[i]), p.0)))
+    }
+    /// From where the drag began up to the pointer: by letters, or, with Shift and after a double click, by words.
+    fn choose_text(&mut self, g: Pick, shift: bool) {
+        let p = self.point();
+        let Some(words) = (if let Some(Reading::Done(w, _)) = &self.reading { Some(w) } else { self.words.as_ref() }) else { return };
+        let Some(to) = self.caret(words, p) else { return };
+        let span = if g.whole || shift { reading::whole(words, g.first.0, to.0) } else { (g.first.min(to), g.first.max(to)) };
+        let some = !reading::cut(words, span).is_empty();
+        if let Some(Reading::Done(_, s)) = &mut self.reading {
+            *s = span;
+        } else {
+            self.picked = some.then_some(span);
         }
     }
     fn draw(&mut self, a: Point, b: Point, shift: bool) {
@@ -441,10 +482,14 @@ impl Snip {
             return self.write();
         }
         if let Some(r) = &self.reading {
-            if let (Reading::Done(w, ..), true) = (r, frame.contains(p.0, p.1)) {
-                if let Some(i) = reading::nearest(w, p.0, p.1) {
-                    self.grab = Grab::Words(i);
-                    self.moved(page, at, shift);
+            if let (Reading::Done(w, _), true) = (r, frame.contains(p.0, p.1)) {
+                if let Some(first) = self.caret(w, p) {
+                    // A click alone is the whole word.
+                    let word = reading::whole(w, first.0, first.0);
+                    self.grab = Grab::Words(Pick { first, from: p, moved: false, whole: twice });
+                    if let Some(Reading::Done(_, s)) = &mut self.reading {
+                        *s = word;
+                    }
                 }
             }
             return;
@@ -465,8 +510,10 @@ impl Snip {
                 self.grab = Grab::Mark(i, p);
             } else if let Some(i) = self.word_at(p).filter(|_| !twice || self.page().file) {
                 // On the screen twice still copies the picture, wherever it is.
-                self.picked = twice.then_some((i, i));
-                self.grab = Grab::Pick(i, p, false);
+                let words = self.words.as_deref().unwrap_or_default();
+                let (word, first) = (reading::whole(words, i, i), self.caret(words, p).unwrap_or((i, 0)));
+                self.picked = twice.then_some(word);
+                self.grab = Grab::Pick(Pick { first, from: p, moved: false, whole: twice });
             } else if inside && twice {
                 self.jobs.push(Job::Copy);
             } else if inside && !self.page().file {
@@ -577,8 +624,8 @@ impl Snip {
     }
     /// The words that are chosen in the picture itself, as text.
     fn picked_text(&self) -> Option<String> {
-        let ((a, b), words, frame) = (self.picked?, self.words.as_ref()?, self.frame?);
-        let some: Vec<Word> = words.get(a..=b)?.iter().filter(|w| frame.contains(w.at.cx(), w.at.cy())).cloned().collect();
+        let (words, frame) = (self.words.as_ref()?, self.frame?);
+        let some: Vec<Word> = reading::cut(words, self.picked?).into_iter().filter(|w| frame.contains(w.at.cx(), w.at.cy())).collect();
         (!some.is_empty()).then(|| reading::text(&some))
     }
     fn cursor(&self) -> Cursor {
@@ -588,7 +635,7 @@ impl Snip {
             (Grab::Shift(..) | Grab::Mark(..), _) => return Cursor::Move,
             (Grab::Slide(_) | Grab::Press(_), _) => return Cursor::Hand,
             (Grab::Draw(_) | Grab::Frame(..), _) | (_, None) => return Cursor::Cross,
-            (Grab::Words(_) | Grab::Pick(..), _) => return Cursor::Text,
+            (Grab::Words(_) | Grab::Pick(_), _) => return Cursor::Text,
             _ => {}
         }
         let inside = self.frame.is_some_and(|f| f.contains(p.0, p.1));
@@ -679,8 +726,8 @@ impl Snip {
                     // It has been read already.
                     (None, Some(f)) if self.known(f) => {
                         let words: Vec<Word> = self.words.iter().flatten().filter(|w| f.contains(w.at.cx(), w.at.cy())).cloned().collect();
-                        let last = words.len().saturating_sub(1);
-                        Some(Reading::Done(words, 0, last))
+                        let all = reading::whole(&words, 0, words.len().saturating_sub(1));
+                        Some(Reading::Done(words, all))
                     }
                     (None, Some(f)) => {
                         self.jobs.push(Job::Read(f));
@@ -726,7 +773,12 @@ impl Snip {
             return self.jobs.push(Job::CopyText(t));
         }
         match &self.reading {
-            Some(Reading::Done(w, a, b)) if !w.is_empty() => self.jobs.push(Job::CopyText(reading::text(&w[*a..=*b]))),
+            Some(Reading::Done(w, s)) if !w.is_empty() => {
+                let some = reading::cut(w, *s);
+                if !some.is_empty() {
+                    self.jobs.push(Job::CopyText(reading::text(&some)));
+                }
+            }
             Some(Reading::Wait) => {}
             _ => self.jobs.push(Job::Copy),
         }
@@ -767,8 +819,8 @@ impl Snip {
     /// The words of the part have come, or none.
     fn read(&mut self, words: Vec<Word>) {
         if matches!(self.reading, Some(Reading::Wait)) {
-            let last = words.len().saturating_sub(1);
-            self.reading = Some(Reading::Done(words, 0, last));
+            let all = reading::whole(&words, 0, words.len().saturating_sub(1));
+            self.reading = Some(Reading::Done(words, all));
         }
     }
 
@@ -804,7 +856,7 @@ impl Snip {
             return;
         }
         // Straight as soon as Shift goes down, not only when the mouse moves on.
-        if k == VK_SHIFT && matches!(self.grab, Grab::Draw(_) | Grab::Mark(..)) {
+        if k == VK_SHIFT && matches!(self.grab, Grab::Draw(_) | Grab::Mark(..) | Grab::Pick(_) | Grab::Words(_)) {
             return self.moved(self.on, self.at, shift);
         }
         // Ctrl+Z takes back the text that is being written, too: it becomes a mark first.
@@ -823,10 +875,10 @@ impl Snip {
             VK_Y if ctrl => self.act(Do::Redo),
             VK_Z if ctrl => self.act(Do::Undo),
             VK_A if ctrl => {
-                if let Some(Reading::Done(w, a, b)) = &mut self.reading {
-                    (*a, *b) = (0, w.len().saturating_sub(1));
+                if let Some(Reading::Done(w, s)) = &mut self.reading {
+                    *s = reading::whole(w, 0, w.len().saturating_sub(1));
                 } else if let Some(w) = self.words.as_ref().filter(|w| self.tool == Tool::Move && !w.is_empty() && self.frame.is_some_and(|f| self.known(f))) {
-                    (self.chosen, self.picked) = (None, Some((0, w.len() - 1)));
+                    (self.chosen, self.picked) = (None, Some(reading::whole(w, 0, w.len() - 1)));
                 }
             }
             VK_DELETE | VK_BACK => self.act(Do::Delete),
@@ -1007,7 +1059,7 @@ mod tests {
         s.act(Do::Tool(Tool::Move));
         s.moved(0, first, false);
         assert_eq!(s.cursor(), Cursor::Text);
-        drag(&mut s, first, second);
+        drag(&mut s, (162.0, 88.0), (246.0, 88.0));
         assert_eq!(s.picked_text().as_deref(), Some("one two"));
     }
     #[test]
@@ -1023,7 +1075,7 @@ mod tests {
         assert_eq!((s.cursor(), s.jobs.len()), (Cursor::Text, 0));
         // Over text a drag chooses it, and the frame stays.
         let was = s.frame;
-        drag(&mut s, on(225.0, 110.0), on(285.0, 110.0));
+        drag(&mut s, on(203.0, 110.0), on(308.0, 110.0));
         assert_eq!((s.frame, s.picked_text().as_deref()), (was, Some("one two")));
         s.key(VK_C.0, true, false);
         assert_eq!(std::mem::take(&mut s.jobs), [Job::CopyText("one two".into())]);
@@ -1249,7 +1301,12 @@ mod tests {
         s.jobs.clear();
         press(&mut s, Do::Copy);
         assert_eq!(s.jobs, [Job::CopyText("one two three".into())]);
-        drag(&mut s, (210.0, 88.0), (270.0, 88.0));
+        // A click is a word, a drag some letters.
+        drag(&mut s, (228.0, 88.0), (228.0, 88.0));
+        s.jobs.clear();
+        s.key(VK_C.0, true, false);
+        assert_eq!(s.jobs, [Job::CopyText("two".into())]);
+        drag(&mut s, (209.0, 88.0), (294.0, 88.0));
         s.jobs.clear();
         s.key(VK_C.0, true, false);
         assert_eq!(s.jobs, [Job::CopyText("two three".into())]);
@@ -1273,7 +1330,7 @@ mod tests {
         // A click alone chooses nothing; a drag does, over the end of a line too.
         drag(&mut s, on(225.0, 210.0), on(225.0, 210.0));
         assert_eq!(s.picked, None);
-        drag(&mut s, on(285.0, 210.0), on(225.0, 250.0));
+        drag(&mut s, on(262.0, 210.0), on(248.0, 250.0));
         s.key(VK_C.0, true, false);
         assert_eq!(s.jobs, [Job::CopyText("two\nthree".into())]);
         s.jobs.clear();
@@ -1289,6 +1346,20 @@ mod tests {
         s.pressed(0, on(285.0, 210.0), false, true);
         s.released();
         assert_eq!(s.picked_text().as_deref(), Some("two"));
+        // From there on it goes by words, as a drag with Shift does.
+        s.pressed(0, on(285.0, 210.0), false, true);
+        s.moved(0, on(212.0, 210.0), false);
+        s.released();
+        assert_eq!(s.picked_text().as_deref(), Some("one two"));
+        s.pressed(0, on(236.0, 210.0), false, false);
+        s.moved(0, on(290.0, 210.0), true);
+        assert_eq!(s.picked_text().as_deref(), Some("one two"));
+        s.moved(0, on(290.0, 210.0), false);
+        s.released();
+        assert_eq!(s.picked_text().as_deref(), Some("e tw"));
+        // Two letters in the middle, backwards too.
+        drag(&mut s, on(240.0, 250.0), on(218.0, 250.0));
+        assert_eq!(s.picked_text().as_deref(), Some("re"));
         s.key(VK_ESCAPE.0, false, false);
         assert!(s.picked.is_none() && s.jobs.is_empty());
         // With a tool in hand the text is a picture like any other.
@@ -1297,7 +1368,7 @@ mod tests {
         assert!(s.picked.is_none() && s.sketch.marks.len() == 1);
         // The button has no need to read it again.
         press(&mut s, Do::Read);
-        assert!(s.jobs.is_empty() && matches!(&s.reading, Some(Reading::Done(w, 0, 2)) if w.len() == 3));
+        assert!(s.jobs.is_empty() && matches!(&s.reading, Some(Reading::Done(w, ((0, 0), (2, 5)))) if w.len() == 3));
     }
     #[test]
     fn a_blurred_part_cannot_be_read_back() {

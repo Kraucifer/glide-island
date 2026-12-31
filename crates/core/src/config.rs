@@ -2003,6 +2003,20 @@ impl Bar {
             self.pin_tray(key, usize::MAX);
         }
     }
+    /// The icons of the tray go into that island, in front of what is there or after it. Beside the network they are
+    /// a part of it.
+    pub fn tray_into(&mut self, host: Island, before: bool) {
+        let host = self.host(host).unwrap_or(host);
+        if matches!(host, Island::Tray | Island::Apps) {
+            return;
+        }
+        self.tray_inside = host == Island::Status;
+        if self.tray_inside {
+            self.joined.retain(|j| j.part != Island::Tray);
+        } else {
+            self.join(host, Island::Tray, before);
+        }
+    }
     /// Pins an icon of the tray at that place among the pinned ones, or moves it there.
     pub fn pin_tray(&mut self, key: &str, at: usize) {
         self.tray_pins.retain(|k| k != key);
@@ -3338,6 +3352,21 @@ mod tests {
         b.layout_apart(false);
         assert!(!b.order.contains(&Island::Layout) && b.host(Island::Clip).is_none());
         b.layout_apart(true);
+    }
+    #[test]
+    fn a_tray_icon_goes_into_any_island() {
+        let mut b = Bar { order: vec![Island::Weather, Island::Apps, Island::Status, Island::Pill], ..Default::default() };
+        b.pin_tray("app:chat:1", usize::MAX);
+        b.tray_into(Island::Weather, false);
+        assert_eq!((b.host(Island::Tray), b.tray_inside), (Some(Island::Weather), false));
+        b.tray_into(Island::Status, true);
+        assert_eq!((b.host(Island::Tray), b.tray_inside), (None, true));
+        b.tray_into(Island::Pill, true);
+        assert_eq!((b.host(Island::Tray), b.tray_inside), (Some(Island::Pill), false));
+        let was = b.clone();
+        b.tray_into(Island::Apps, true);
+        assert_eq!(b, was, "the row of programs takes nothing in");
+        assert_eq!(b.tray_pins, ["app:chat:1"]);
     }
     #[test]
     fn values_are_clamped() {

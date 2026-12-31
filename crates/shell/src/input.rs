@@ -54,8 +54,12 @@ pub enum Grab {
     },
     /// An app being moved along the bar.
     App(String, isize),
-    /// An icon of the tray, by its key.
-    Tray(String),
+    /// An icon of the tray, by its key: whether it was taken from the bar, and what happens when it is let go now.
+    Tray {
+        key: String,
+        bar: bool,
+        to: TrayTo,
+    },
     /// A pin of Start being moved, on this surface; what and where are in the state.
     StartPin(Slot),
     Island(Island),
@@ -146,6 +150,33 @@ const BESIDE: f32 = 26.0;
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
+/// What happens to an icon of the tray that is let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrayTo {
+    Stay,
+    /// It is pinned among the others.
+    Bar,
+    /// So it is, and all of them go into that island, in front of what is there or after it.
+    Into(Island, bool),
+    Off,
+}
+/// `over` is the island under the pointer and which half of it, `own` the one the pinned icons are in.
+fn tray_to(over: Option<(Island, bool)>, own: Island, strip: bool, panel: bool, from_bar: bool) -> TrayTo {
+    match over {
+        _ if panel => {
+            if from_bar {
+                TrayTo::Off
+            } else {
+                TrayTo::Stay
+            }
+        }
+        Some((i, first)) if i != own && i != Island::Apps => TrayTo::Into(i, first),
+        Some(_) => TrayTo::Bar,
+        None if strip => TrayTo::Bar,
+        None if from_bar => TrayTo::Off,
+        None => TrayTo::Stay,
+    }
+}
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// The settings stay put under a click on their top that shakes a little.
@@ -244,7 +275,7 @@ impl App {
                         let (slot, place) = (*s, *place);
                         self.hide_tip();
                         self.feel(n, slot, place, None);
-                        self.grab = Grab::Tray(key[crate::views::quick::TRAY.len()..].to_string());
+                        self.grab = Grab::Tray { key: key[crate::views::quick::TRAY.len()..].to_string(), bar: matches!(slot, Slot::Bar(_)), to: TrayTo::Stay };
                         self.drag_tray(n, x, y);
                     }
                     // Out of the panel of the three dots, or our settings, which are in the row by themselves at first.
@@ -326,7 +357,7 @@ impl App {
                         // An earlier press does not count.
                         util::pressed(VK_ESCAPE);
                         self.grab = Grab::Window;
-                        self.shown.cargo = Some(Cargo { win, at: self.last, grip: (px - r.x, py - r.y), home, to: None });
+                        self.shown.cargo = Some(Cargo { win, icon: None, at: self.last, grip: (px - r.x, py - r.y), home, to: None });
                         self.haul();
                     }
                     _ => {}
@@ -363,7 +394,7 @@ impl App {
                     self.later(Tick::Tear, TEAR);
                 }
             }
-            Grab::Tray(_) => self.drag_tray(n, x, y),
+            Grab::Tray { .. } => self.drag_tray(n, x, y),
             Grab::StartPin(slot) => {
                 let slot = *slot;
                 self.drag_start(n, slot, x, y);
@@ -556,7 +587,7 @@ impl App {
 
     /// The window on the pointer follows it, and where it would go is marked.
     pub fn haul(&mut self) {
-        let Some(mut c) = self.shown.cargo else { return };
+        let Some(mut c) = self.shown.cargo.filter(|c| c.icon.is_none()) else { return };
         // The keyboard belongs to another program, so nobody tells us about its keys.
         self.later(Tick::Haul, 60);
         if util::pressed(VK_ESCAPE) || !wins::exists(c.win) {
@@ -571,6 +602,9 @@ impl App {
         };
         let back = c.home.contains(x as f32, y as f32) || self.screens.iter().any(glass);
         c.to = if back { None } else { wins::landing(c.win, x, y) };
+        self.show_cargo(c);
+    }
+    fn show_cargo(&mut self, c: Cargo) {
         self.shown.cargo = Some(c);
         if self.dirty == 0 {
             // Nothing else has changed, so there is no need to look at everything.
@@ -931,7 +965,7 @@ impl App {
             self.after(Tick::Tip, rest);
         }
     }
-    fn hide_tip(&mut self) {
+    pub fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
@@ -1008,6 +1042,7 @@ impl App {
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu | Slot::Side, _))) {
             let mine = self.shown.menu.as_ref().map(|m| m.what.clone());
+            self.end_beside();
             self.close_menu();
             // On the bar the click counts at once: Start opens, an island can be carried away. What opened the menu only
             // shuts it, and elsewhere the menu was in the way of whatever is under it.
@@ -1226,9 +1261,8 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.isle(slot))),
-                            // Our menu, to unpin it among other things: on the bar at once, among the other icons with
-                            // Shift. The program's own menu is the other way round.
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) != matches!(slot, Slot::Bar(_)) => {
+                            // The program's own menu opens, with our line over it. With Shift only ours.
+                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = smooth_platform::tray::owner_pid(icon);
                                 let end = (pid != 0 && !wins::is_shell(pid)).then_some(pid);
@@ -1252,7 +1286,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Tray(_) => self.dirty |= topic::TRAY,
+            Grab::Tray { key, to, .. } => self.drop_tray(n, &key, to, x, y),
             Grab::Dial { i, moved, last, speed, .. } => {
                 let row = self.screens[n]
                     .hit(&self.st, x, y)
@@ -1335,7 +1369,9 @@ impl App {
                 }
                 self.roll_dial();
             }
-            Grab::Tray(_) | Grab::Text(..) | Grab::Resize { .. } | Grab::Shelf { .. } | Grab::ShelfEdge { .. } | Grab::AppsEdge { .. } | Grab::Settings { .. } => {}
+            // Nothing is pinned, and nothing taken off, that was not let go.
+            Grab::Tray { .. } => self.lay_down(),
+            Grab::Text(..) | Grab::Resize { .. } | Grab::Shelf { .. } | Grab::ShelfEdge { .. } | Grab::AppsEdge { .. } | Grab::Settings { .. } => {}
             Grab::Panel { .. } => self.put_panel(false),
             Grab::Stretch { .. } => self.put_panel(true),
         }
@@ -1500,41 +1536,86 @@ impl App {
             self.dirty |= topic::APPS;
         }
     }
-    /// An icon of the tray follows the pointer along the bar and takes its place there; away from the bar it is no
-    /// longer pinned.
+    /// An icon of the tray hangs on the pointer, and what it is over shows that it takes it. Nothing on the bar moves
+    /// before it is let go, but for the pinned icons themselves, which change places.
     fn drag_tray(&mut self, n: usize, x: f32, y: f32) {
-        let Grab::Tray(key) = &self.grab else { return };
-        let key = key.clone();
+        let Grab::Tray { key, bar, .. } = &self.grab else { return };
+        let (key, bar) = (key.clone(), *bar);
+        let Some(icon) = self.st.tray.iter().position(|t| t.pin_key == key) else {
+            // Its program was closed.
+            win::capture(None);
+            return self.let_go();
+        };
         let isle = if self.st.cfg.bar.tray_inside { Island::Status } else { Island::Tray };
-        let host = Slot::Bar(self.st.cfg.bar.host(isle).unwrap_or(isle));
-        let pin = self.st.tray_pin(&key);
-        let rect = self.screens[n].surface(host).map(|s| s.rect);
-        let down = self.st.cfg.bar.upright(isle);
+        let own = self.st.cfg.bar.host(isle).unwrap_or(isle);
         let ctx = self.screens[n].ctx;
         let strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { y > ctx.h - crate::layout::STRIP } else { y < crate::layout::STRIP };
-        // Anywhere on the bar, or on the island itself, wherever that stands.
-        let there = strip || rect.is_some_and(|r| r.inset(-24.0, -24.0).contains(x, y));
-        if !there {
-            if let Some(p) = pin {
-                self.set(|c| c.bar.tray_pins.retain(|k| *k != p));
+        let panel = self.screens[n].hit(&self.st, x, y).is_some_and(|h| !matches!(h.0, Slot::Bar(_)));
+        let over = self.screens[n].bar.iter().filter(|b| matches!(b.1.what, What::Island(_)) && b.1.rect.inset(-4.0, -4.0).contains(x, y)).map(|b| (b.0, b.1.rect)).next_back();
+        let over = over.map(|(i, r)| (i, if self.st.cfg.bar.upright(i) { y < r.cy() } else { x < r.cx() }));
+        let to = tray_to(over, own, strip, panel, bar);
+        let pin = self.st.tray_pin(&key);
+        if to == TrayTo::Bar && over.is_some_and(|o| o.0 == own) {
+            let pins = self.tray_order(n, &key, x, y);
+            if pin.is_some() && pins != self.st.cfg.bar.tray_pins {
+                self.set(|c| c.bar.tray_pins = pins);
                 self.dirty |= topic::TRAY | topic::VIEW;
             }
-            return;
         }
-        let name = |live: &str| self.st.tray_pin(live);
-        let next = self.screens[n].surface(host).and_then(|s| {
+        let into = match to {
+            TrayTo::Into(i, first) => (Some(i), first),
+            TrayTo::Bar if pin.is_none() => (over.map(|o| o.0).filter(|o| *o == own), false),
+            _ => (None, false),
+        };
+        if into != (self.st.join_into, self.st.join_first) {
+            (self.st.join_into, self.st.join_first) = into;
+            self.dirty = topic::ALL;
+        }
+        if let Grab::Tray { to: t, .. } = &mut self.grab {
+            *t = to;
+        }
+        // It stays on this screen.
+        let m = &self.screens[n].m;
+        let at = (self.last.0.clamp(m.x, m.x + m.w - 1), self.last.1.clamp(m.y, m.y + m.h - 1));
+        let (w, h) = crate::views::quick::LIFTED;
+        self.show_cargo(Cargo { win: 0, icon: Some(icon), at, grip: (w / 2.0, h / 2.0), home: Rect::default(), to: None });
+    }
+    /// The pins, with this icon where the pointer is among them.
+    fn tray_order(&self, n: usize, key: &str, x: f32, y: f32) -> Vec<String> {
+        let isle = if self.st.cfg.bar.tray_inside { Island::Status } else { Island::Tray };
+        let host = self.st.cfg.bar.host(isle).unwrap_or(isle);
+        let down = self.st.cfg.bar.upright(isle);
+        let next = self.screens[n].surface(Slot::Bar(host)).and_then(|s| {
             let mid = |p: &crate::ui::Spot| if down { p.r.cy() + s.rect.y } else { p.r.cx() + s.rect.x };
             let others = s.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?.strip_prefix(crate::views::quick::TRAY)?, mid(p))));
-            others.filter(|o| o.0 != key && o.1 > if down { y } else { x }).min_by(|a, b| a.1.total_cmp(&b.1)).and_then(|o| name(o.0))
+            others.filter(|o| o.0 != key && o.1 > if down { y } else { x }).min_by(|a, b| a.1.total_cmp(&b.1)).and_then(|o| self.st.tray_pin(o.0))
         });
-        let me = pin.unwrap_or(key);
         let mut pins = self.st.cfg.bar.tray_pins.clone();
-        place_before(&mut pins, &me, next.as_deref());
-        if pins != self.st.cfg.bar.tray_pins {
-            let at = pins.iter().position(|p| *p == me).unwrap_or(0);
-            self.set(|c| c.bar.pin_tray(&me, at));
-            self.dirty |= topic::TRAY | topic::VIEW;
+        place_before(&mut pins, &self.st.tray_pin(key).unwrap_or(key.into()), next.as_deref());
+        pins
+    }
+    fn drop_tray(&mut self, n: usize, key: &str, to: TrayTo, x: f32, y: f32) {
+        self.lay_down();
+        let me = self.st.tray_pin(key).unwrap_or(key.into());
+        match to {
+            TrayTo::Stay => {}
+            TrayTo::Off => self.set(|c| c.bar.tray_pins.retain(|k| *k != me)),
+            TrayTo::Bar | TrayTo::Into(..) => {
+                let at = self.tray_order(n, key, x, y).iter().position(|p| *p == me).unwrap_or(usize::MAX);
+                self.set(|c| {
+                    c.bar.pin_tray(&me, at);
+                    if let TrayTo::Into(host, first) = to {
+                        c.bar.tray_into(host, first);
+                    }
+                });
+            }
         }
+    }
+    /// Nothing hangs on the pointer any more.
+    fn lay_down(&mut self) {
+        self.shown.cargo = None;
+        self.st.join_into = None;
+        self.dirty = topic::ALL;
     }
     fn drop_app(&mut self, n: usize, _id: &str) {
         self.cancel(Tick::Tear);
@@ -3202,6 +3283,19 @@ mod tests {
         assert_eq!(Grip::at(r, 130.0, 1030.0).middle((60.0, 600.0), 40.0, 230.0), (40.0, 500.0));
         // Much shorter, it is still under the pointer.
         assert_eq!(Grip::at(r, 290.0, 1030.0).middle((100.0, 60.0), 290.0, 1030.0), (240.0, 1030.0));
+    }
+    #[test]
+    fn a_tray_icon_goes_where_it_is_let_go() {
+        let to = |over, strip, panel, bar| tray_to(over, Island::Tray, strip, panel, bar);
+        assert_eq!(to(Some((Island::Weather, true)), true, false, false), TrayTo::Into(Island::Weather, true));
+        assert_eq!(to(Some((Island::Weather, false)), false, false, true), TrayTo::Into(Island::Weather, false), "wherever that stands");
+        assert_eq!(to(Some((Island::Tray, true)), true, false, false), TrayTo::Bar);
+        assert_eq!(to(Some((Island::Apps, true)), true, false, false), TrayTo::Bar, "nothing goes into the row of programs");
+        assert_eq!(to(None, true, false, false), TrayTo::Bar);
+        // Back in the panel nothing has happened; away from the bar it is taken off, if it was there.
+        assert_eq!(to(None, false, true, false), TrayTo::Stay);
+        assert_eq!(to(None, false, false, false), TrayTo::Stay);
+        assert_eq!(to(None, false, false, true), TrayTo::Off);
     }
     #[test]
     fn an_island_is_drawn_to_the_places_of_an_edge() {

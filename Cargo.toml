@@ -3,8 +3,8 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-# The second number counts the rounds of changes made to Smooth. The program calls itself 1.79.
-version = "1.79.0"
+# The second number counts the rounds of changes made to Smooth. The program calls itself 1.82.
+version = "1.82.0"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"

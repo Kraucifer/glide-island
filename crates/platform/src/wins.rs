@@ -381,6 +381,36 @@ pub fn frames() -> Vec<Rect> {
     v
 }
 
+/// The menus that are open: those of Windows, and those programs draw themselves, which are small windows over all
+/// others. Ours are not among them.
+pub fn popups() -> Vec<(isize, Rect)> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let (style, ex) = (WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32), WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32));
+            let name = class(h);
+            let drawn = style.contains(WS_POPUP) && !style.contains(WS_CAPTION) && ex.contains(WS_EX_TOPMOST) && !click_through(ex) && !name.starts_with("tooltips_class");
+            if (name == MENU || drawn) && IsWindowVisible(h).as_bool() && !cloaked(h) && pid(h) != std::process::id() {
+                let mut r = RECT::default();
+                let seen = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() || GetWindowRect(h, &mut r).is_ok();
+                if seen && (60..1000).contains(&(r.right - r.left)) && r.bottom - r.top >= 24 {
+                    (*(l.0 as *mut Vec<(isize, Rect)>)).push((id(h), from(r)));
+                }
+            }
+        }
+        true.into()
+    }
+    let mut v: Vec<(isize, Rect)> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+/// Close a menu of Windows. `false` for any other window, and where Windows does not allow it.
+pub fn cancel_menu(h: isize) -> bool {
+    const MN_CANCELMENUS: u32 = 0x01E6;
+    class(hwnd(h)) == MENU && unsafe { PostMessageW(Some(hwnd(h)), MN_CANCELMENUS, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {

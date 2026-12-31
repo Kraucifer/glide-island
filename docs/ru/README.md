@@ -2,6 +2,7 @@
 <h1 align="center"><img src="../../crates/shell/res/logo.svg" width="36" height="36" align="absmiddle" alt=""> Glide Island</h1>
 <p align="center">Живая панель для Windows 11: стеклянные острова, один из которых меняется вместе с тем, что происходит, и инструменты на каждый день.</p>
 <p align="center"><a href="https://github.com/Kraucifer/glide-island/releases/download/test-2026-12-31.3/glide-island.exe"><img src="../media/download-ru.svg" width="420" alt="Скачать glide-island.exe"></a></p>
+<p align="center"><sub>У программы нет цифровой подписи, поэтому при первом запуске Windows будет ругаться.<br>Нажмите «Подробнее», затем «Выполнить в любом случае».</sub></p>
 <p align="center"><a href="../../README.md">English</a> · <b>Русский</b> · <a href="FEATURES.md">Все возможности с картинками</a> · Ролики: <a href="../media/short-ru.mp4">короткий</a>, <a href="../media/tour-ru.mp4">полный</a>, <a href="../media/snip-film-ru.mp4">про скриншотер</a></p>
 
 > [!NOTE]

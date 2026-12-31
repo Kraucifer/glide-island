@@ -105,6 +105,10 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// The picture beside the name in Start, unless the choice was dropped.
     ChosenMe(Option<String>),
+    /// Profiles were written to this file, or why not; nothing if the choice was dropped.
+    ProfilesOut(Option<Result<String, String>>),
+    /// The profiles found in a file, the same way.
+    ProfilesIn(Option<Vec<smooth_core::config::Profile>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -790,6 +794,26 @@ pub fn choose_icon(link: &Link, id: String) {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+/// Nothing that is a file of profiles is larger.
+const PROFILES: u64 = 256 << 10;
+/// Let the user say where, and write the profiles there.
+pub fn export_profiles(link: &Link, name: String, text: String) {
+    let link = link.clone();
+    thread("profiles", move || {
+        let path = crate::pick::save_profiles(&name);
+        link.send(Msg::ProfilesOut(path.map(|path| std::fs::write(&path, text).map(|()| path).map_err(|e| e.to_string()))));
+    });
+}
+pub fn import_profiles(link: &Link) {
+    let link = link.clone();
+    thread("profiles", move || {
+        link.send(Msg::ProfilesIn(crate::pick::profiles().map(|path| {
+            let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= PROFILES);
+            let text = if small { std::fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
+            smooth_core::config::Profiles::import(&text)
+        })));
     });
 }
 pub fn choose_me(link: &Link) {

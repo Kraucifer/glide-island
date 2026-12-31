@@ -572,7 +572,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             };
             let mut v = vec![
                 Some(Item { glyph: CAPTION, label: tr("Show on the island").into(), act: Act::None, bad: false, on: None }),
-                tick(tr("The copied text"), worded, true),
+                tick(tr("With text"), worded, true),
                 tick(tr("Only the icon"), !worded, false),
                 None,
                 Some(Item { glyph: g::CHECK, label: tr("Hide passwords").into(), act: Act::Set(Rc::new(|c: &mut Config| c.bar.clip_mask ^= true)), bad: false, on: Some(st.cfg.bar.clip_mask) }),

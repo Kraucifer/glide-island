@@ -118,6 +118,7 @@ What is not listed here works as in the original and is described in its [README
   its menu and tearing off a window are tried on the bar itself.
 - "Reset" asks first, can be undone, and keeps the earlier settings in `config.before-reset.toml`.
 - A category opened from its tile lists its sections on the left, each opened by itself.
+- Profiles can be saved to a file and opened from one. Accounts and keys are not in it.
 - Updates have two switches: install a new version while nobody is at the computer, and tell about it at most once in three days.
 - Liquid glass warns about the graphics card. Glass that bends the real background turns itself off when the driver fails, the card falls behind or the
   last session ended in a freeze.

@@ -398,6 +398,26 @@ impl App {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
             }
+            Act::ExportProfiles(one) => {
+                let mut list = self.st.cfg.profiles.saved.clone();
+                for (i, p) in list.iter_mut().enumerate() {
+                    p.name = crate::views::settings::profile_name(p, i);
+                }
+                if let Some(i) = one {
+                    list = list.into_iter().skip(i).take(1).collect();
+                }
+                let Some(first) = list.first() else { return };
+                let name = if one.is_some() { format!("Glide Island, {}", first.name) } else { "Glide Island".into() };
+                // What Windows does not have in the name of a file.
+                let name: String = name.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).collect();
+                // The window for files would come up behind the settings.
+                self.close(false);
+                jobs::export_profiles(&self.link, format!("{}.toml", name.trim_end_matches(['.', ' '])), smooth_core::config::Profiles::export(&list));
+            }
+            Act::ImportProfiles => {
+                self.close(false);
+                jobs::import_profiles(&self.link);
+            }
             Act::ChooseMe => {
                 self.close(false);
                 jobs::choose_me(&self.link);

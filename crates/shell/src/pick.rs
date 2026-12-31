@@ -25,6 +25,33 @@ pub fn file() -> Option<String> {
     }
 }
 
+/// A file of profiles to open. Blocks, as the one above does.
+pub fn profiles() -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let name = HSTRING::from(tr("Glide Island profiles"));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.toml") }]).ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+/// Where to put such a file; Windows itself asks before another one is replaced. Blocks as well.
+pub fn save_profiles(file: &str) -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        let name = HSTRING::from(tr("Glide Island profiles"));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.toml") }]).ok()?;
+        d.SetDefaultExtension(w!("toml")).ok()?;
+        d.SetFileName(&HSTRING::from(file)).ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
 /// A game to add: a program, or a shortcut to one or to a store. Blocks, as the one above does.
 pub fn game() -> Option<smooth_core::config::OwnGame> {
     let path = unsafe {

@@ -1289,7 +1289,9 @@ fn spelled(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 return iconic(f, st, i);
             };
             let line = unread(st, super::clips::title(t));
-            // The content speaks for itself; a colour is shown too. Always as long, or the bar would move with
+            mark(f, st, i);
+            f.gap(8.0);
+            // A colour is shown too. Always as long, or the bar would move with
             // everything that is copied.
             f.add(144.0, |ui, mut r| {
                 if let Some(col) = t.color() {

@@ -1030,9 +1030,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
-        "update" | "updating" | "updated" | "stuck" => {
-            st.update = new_version(name != "updated");
+        "update" | "updating" | "updated" | "updated-one" | "stuck" => {
+            st.update = new_version(!name.starts_with("updated"));
             match name {
+                "updated-one" => (st.update.before, st.update.looked) = (None, None),
                 "updating" => st.update.stage = Stage::Fetching(0.46),
                 "stuck" => st.update.stage = Stage::Failed(tr("What arrived is not what was published").into()),
                 _ => {}
@@ -1090,6 +1091,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "menu-clip-screens" => What::Menu(Menu::Clip),
                 _ => What::Settings(Page::Bar),
             }
+        }
+        "settings-profiles" | "settings-profiles-two" => {
+            for name in ["Night", "Work"].into_iter().take(if name.ends_with("two") { 2 } else { 0 }) {
+                smooth_core::config::Profiles::add(&mut st.cfg);
+                st.cfg.profiles.saved.last_mut().unwrap().name = name.into();
+            }
+            What::Settings(Page::Look)
         }
         "settings-reset" => {
             st.reset_kept = true;
@@ -1493,7 +1501,7 @@ fn new_version(newer: bool) -> Update {
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
     let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
-    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
+    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)), before: Some(Version(0, 5, 0)) }
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {

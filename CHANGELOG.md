@@ -1,7 +1,22 @@
 # Changes
 
-What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
+[По-русски](docs/ru/CHANGELOG.md)
+
+What is under a version here becomes the text of its release, and what the program shows before it updates and after. So it is written for
 those who use Smooth: what they will notice, in plain words.
+
+## 1.79
+
+### New
+
+- After an update the program shows what has changed in it. The list needs no internet, and can be opened again: Settings → About → See what is new.
+- Profiles can be saved to a file and opened from one, for another computer or a friend: Settings → Appearance → Profiles. Accounts and keys are not in it.
+
+## 1.78
+
+### Better
+
+- The clipboard island "With text" shows its icon beside the text, as the other islands do.
 
 ## 1.77
 

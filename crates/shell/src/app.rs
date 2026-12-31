@@ -1553,6 +1553,20 @@ impl App {
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
+            Msg::ProfilesOut(done) => {
+                self.open(What::Settings(Page::Look), None, None);
+                match done {
+                    Some(Ok(path)) => self.say(tr("Saved to a file"), &path),
+                    Some(Err(e)) => self.say(tr("That did not work"), &e),
+                    None => {}
+                }
+            }
+            Msg::ProfilesIn(list) => {
+                if let Some(list) = list {
+                    self.import_profiles(list);
+                }
+                self.open(What::Settings(Page::Look), None, None);
+            }
             Msg::ChosenMe(p) => {
                 if let Some(p) = p {
                     self.set(|c| c.general.picture = p);
@@ -2581,7 +2595,7 @@ impl App {
                     _ => {}
                 }
             }
-            What::Update if self.st.update.release.is_none() => self.look_for_update(),
+            What::Update if self.st.update.release.is_none() && self.checks_updates() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::Games) => {
@@ -3043,6 +3057,7 @@ impl App {
         let was = self.memory.clone();
         let own = Version::own();
         let news = self.memory.begin(own);
+        self.st.update.before = Version::parse(&self.memory.before);
         if self.memory != was {
             crate::install::refresh();
             let _ = store::save(&crate::update::memory_file(), &self.memory);
@@ -3073,6 +3088,22 @@ impl App {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
+        }
+    }
+    /// Profiles from a file: added to the others, and the user is told what came of it.
+    fn import_profiles(&mut self, list: Vec<smooth_core::config::Profile>) {
+        use smooth_core::config::Profiles;
+        if list.is_empty() {
+            return self.say(tr("There are no profiles in this file"), "");
+        }
+        let mut got = (vec![], false);
+        self.set(|c| got = Profiles::take(c, list));
+        let (names, full) = (got.0.join(", "), tr("There can be {} profiles at most. Remove one first").replace("{}", &Profiles::MOST.to_string()));
+        match (got.0.is_empty(), got.1) {
+            (true, true) => self.say(tr("That did not work"), &full),
+            (true, false) => self.say(tr("This profile is here already"), ""),
+            (false, true) => self.say(tr("Profile added"), &format!("{names}. {full}")),
+            (false, false) => self.say(tr("Profile added"), &names),
         }
     }
     fn checks_updates(&self) -> bool {

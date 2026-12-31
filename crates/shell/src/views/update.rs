@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Note, Release, Version};
+use smooth_core::release::{self, Note, Version};
 use smooth_core::{rect, Rect};
 
 const W: f32 = 440.0;
@@ -17,10 +17,11 @@ const FOOT: f32 = 38.0;
 const NOTES: f32 = 280.0;
 
 /// Each note with its place in a column of this width, and the height of them all.
-fn places<'a>(sh: &Shared, r: &'a Release, w: f32) -> (Vec<(&'a Note, Rect)>, f32) {
+fn places<'a>(sh: &Shared, notes: &'a [Note], w: f32) -> (Vec<(&'a Note, Rect)>, f32) {
     let mut y = 0.0;
-    let list = r.notes.iter().enumerate().map(|(i, n)| {
+    let list = notes.iter().enumerate().map(|(i, n)| {
         let (text, x, size, weight, gap) = match n {
+            Note::Version(t) => (t, 0.0, 15.0, 600, if i > 0 { 20.0 } else { 0.0 }),
             Note::Head(t) => (t, 0.0, 12.5, 600, if i > 0 { 12.0 } else { 0.0 }),
             Note::Item(t) => (t, 16.0, 13.0, 400, 7.0),
             Note::Text(t) => (t, 0.0, 13.0, 400, 7.0),
@@ -42,7 +43,7 @@ fn trouble(st: &State, sh: &Shared) -> f32 {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
-    let notes = st.update.release.as_ref().map_or(0.0, |r| places(sh, r, W - 2.0 * pad()).1);
+    let notes = places(sh, &st.update.notes(), W - 2.0 * pad()).1;
     let notes = if notes > 0.0 { notes.min(NOTES) + 16.0 } else { 0.0 };
     (W, (pad() + HEAD + notes + trouble(st, sh) + 16.0 + FOOT + pad() - 4.0).min(ctx.h - 24.0))
 }
@@ -59,12 +60,14 @@ pub fn draw(ui: &mut Ui) {
     head.cut_left(12.0);
     let own = Version::own();
     let newer = u.newer().is_some();
-    let shown = u.release.as_ref().map_or(own, |r| r.version);
+    let shown = u.newer().map_or(own, |r| r.version);
     ui.text(&format!("{} {}", crate::logo::NAME, shown.name()), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
         (_, true) => tr("You have {}").replace("{}", &own.name()),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
-        _ => tr("This is the newest version").into(),
+        _ if u.looked.is_some() => tr("This is the newest version").into(),
+        // Nobody has asked GitHub, so there is nothing to say about others.
+        _ => tr("Changes in this version").into(),
     };
     ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
 
@@ -74,19 +77,17 @@ pub fn draw(ui: &mut Ui) {
         let r = a.cut_bottom(trouble(st, ui.p.shared()));
         ui.para(e, rect(r.x, r.y + 16.0, r.w, r.h - 16.0), 12.5, c.bad);
     }
-    if let Some(r) = &u.release {
-        a.cut_top(16.0);
-        let h = places(ui.p.shared(), r, a.w).1;
-        if h > 0.0 {
-            ui.out.body = Some((a, h));
-        }
+    a.cut_top(16.0);
+    let h = places(ui.p.shared(), &u.notes(), a.w).1;
+    if h > 0.0 {
+        ui.out.body = Some((a, h));
         if !u.busy() {
             let label = tr("All changes");
             let w = ui.p.measure(label, 13.0, 600) + 26.0;
             // The words, not the invisible button, line up with what is above.
             foot.x -= 13.0;
             foot.w += 13.0;
-            ui.button(foot.cut_left(w), None, label, Kind::Quiet, Act::Url(r.page.clone()));
+            ui.button(foot.cut_left(w), None, label, Kind::Quiet, Act::Url(u.newer().map_or_else(|| release::log_page(smooth_core::i18n::code()), |r| r.page.clone())));
         }
     }
     let part = match u.stage {
@@ -122,10 +123,10 @@ pub fn draw(ui: &mut Ui) {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let Some(r) = &st.update.release else { return };
-    let w = ui.p.area().w;
-    for (n, at) in places(ui.p.shared(), r, w).0 {
+    let (w, notes) = (ui.p.area().w, st.update.notes());
+    for (n, at) in places(ui.p.shared(), &notes, w).0 {
         match n {
+            Note::Version(t) => ui.text(t, at, 15.0, 600, c.text),
             Note::Head(t) => ui.text(t, at, 12.5, 600, c.dim),
             Note::Text(t) => drop(ui.para(t, at, 13.0, c.text)),
             Note::Item(t) => {

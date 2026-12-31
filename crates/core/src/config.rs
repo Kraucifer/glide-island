@@ -1379,6 +1379,84 @@ impl Profiles {
             c.profiles.on = None;
         }
     }
+    /// These profiles as a file for another computer. Only what each is told to change goes along, and nothing in them
+    /// says who made them: no accounts, keys, towns or programs.
+    pub fn export(list: &[Profile]) -> String {
+        #[derive(Serialize)]
+        struct File {
+            glide_island_profiles: u32,
+            profile: Vec<Profile>,
+        }
+        let profile = list
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                (p.look, p.bar, p.devices, p.layout) = (
+                    p.look.take().filter(|_| !p.without.contains(&Part::Look)),
+                    p.bar.take().filter(|_| !p.without.contains(&Part::Bar)),
+                    p.devices.take().filter(|_| !p.without.contains(&Part::Devices)),
+                    p.layout.take().filter(|_| !p.without.contains(&Part::Layout)),
+                );
+                p.without.clear();
+                p
+            })
+            .collect();
+        toml::to_string_pretty(&File { glide_island_profiles: 1, profile }).unwrap_or_default()
+    }
+    /// The profiles in such a file. It may come from anybody, so what cannot be read is left out, and the rest is put in
+    /// order as the settings are. Nothing, if it is not such a file.
+    pub fn import(text: &str) -> Vec<Profile> {
+        let Ok(t) = text.trim_start_matches('\u{feff}').parse::<toml::Table>() else { return vec![] };
+        if !t.contains_key("glide_island_profiles") {
+            return vec![];
+        }
+        fn part<T: serde::de::DeserializeOwned>(p: &toml::Table, name: &str) -> Option<T> {
+            p.get(name)?.clone().try_into().ok()
+        }
+        let list = t.get("profile").and_then(|p| p.as_array()).map_or(&[][..], |a| a);
+        list.iter()
+            .filter_map(|p| p.as_table())
+            .take(Profiles::MOST)
+            .map(|p| {
+                let name = clip_name(p.get("name").and_then(|n| n.as_str()).unwrap_or_default());
+                let mut new = Profile { name, look: part(p, "look"), bar: part(p, "bar"), devices: part(p, "devices"), layout: part(p, "layout"), without: vec![] };
+                let placed = new.bar.as_ref().is_some_and(|b| b.docks.is_some());
+                let mut c = Config::default();
+                new.put(&mut c);
+                c.repair();
+                new.keep_again(&c);
+                if let Some(b) = new.bar.as_mut().filter(|_| !placed) {
+                    (b.docks, b.stood) = (None, vec![]);
+                }
+                new
+            })
+            .filter(|p| Part::ALL.iter().any(|x| p.has(*x)))
+            .collect()
+    }
+    /// Adds profiles from a file to those here, without putting any of them on: the names of those added, and whether
+    /// there was no room for others. One that is here already is not added twice.
+    pub fn take(c: &mut Config, list: Vec<Profile>) -> (Vec<String>, bool) {
+        let (mut added, mut full) = (vec![], false);
+        for mut p in list {
+            let saved = &mut c.profiles.saved;
+            if saved.contains(&p) {
+                continue;
+            }
+            if saved.len() >= Profiles::MOST {
+                full = true;
+                continue;
+            }
+            let name = p.name.clone();
+            let mut n = 2;
+            while !name.is_empty() && saved.iter().any(|s| s.name == p.name) {
+                p.name = format!("{} {n}", name.chars().take(21).collect::<String>().trim_end());
+                n += 1;
+            }
+            added.push(p.name.clone());
+            saved.push(p);
+        }
+        (added, full)
+    }
     fn repair(&mut self) {
         self.saved.truncate(Profiles::MOST);
         for p in &mut self.saved {
@@ -2615,6 +2693,52 @@ mod tests {
         assert_eq!(b.order, [Island::Tray, Island::Weather, Island::Air, Island::Apps]);
         b.split_air(false);
         assert_eq!(b.order, [Island::Tray, Island::Weather, Island::Apps]);
+    }
+    #[test]
+    fn a_profile_goes_to_another_computer_and_back() {
+        let mut c = Config::default();
+        c.general.name = "Ann".into();
+        c.weather.air_key = "secret".into();
+        (c.look.tint, c.look.roundness) = (0.4, Roundness::Capsule);
+        c.look.liquid.apply(LiquidPreset::Frosted);
+        c.bar.put(Island::Weather, Rim::Left, 0.2);
+        c.repair();
+        Profiles::add(&mut c);
+        c.profiles.saved[0].name = "Night".into();
+        let whole = c.profiles.saved[0].clone();
+        let text = Profiles::export(&c.profiles.saved);
+        assert!(!text.contains("secret") && !text.contains("Ann"), "nothing of the user goes along");
+        assert_eq!(Profiles::import(&text), std::slice::from_ref(&whole));
+
+        // On the other computer it is there, but not on until it is chosen.
+        let mut d = Config::default();
+        assert_eq!(Profiles::take(&mut d, Profiles::import(&text)), (vec!["Night".into()], false));
+        assert!(d.profiles.on.is_none() && d.look.tint == Look::default().tint);
+        Profiles::wear(&mut d, 0);
+        assert_eq!((d.look.tint, d.look.roundness, &d.bar.docks), (0.4, Roundness::Capsule, &c.bar.docks));
+        // The same once more is none; another of the same name gets a number; the fifth has no room.
+        assert_eq!(Profiles::take(&mut d, vec![whole.clone()]), (vec![], false));
+        let other = |tint| Profile { look: Some(Look { tint, ..Default::default() }), name: "Night".into(), ..Default::default() };
+        assert_eq!(Profiles::take(&mut d, vec![other(0.5), other(0.6), other(0.7), other(0.8)]), (vec!["Night 2".into(), "Night 3".into(), "Night 4".into()], true));
+
+        // A part that it is not to change stays at home.
+        c.profiles.saved[0].change(Part::Bar, false, &Config::default());
+        let sent = Profiles::import(&Profiles::export(&c.profiles.saved));
+        assert!(sent[0].bar.is_none() && sent[0].has(Part::Look) && sent[0].without.is_empty());
+    }
+    #[test]
+    fn a_strange_file_brings_no_harm() {
+        for bad in ["", "nonsense", "tint = 1", "[look]\ntint = 0.5", "glide_island_profiles = 1", "glide_island_profiles = 1\nprofile = 3", "glide_island_profiles = 1\n[[profile]]\nname = \"empty\""]
+        {
+            assert_eq!(Profiles::import(bad), [], "{bad}");
+        }
+        let text = "\u{feff}glide_island_profiles = 9\n[[profile]]\nname = \"  A name much longer than any tab has room for \"\nlook = { tint = 99.0, paint = \"rubbish\", new_thing = 1 }\nbar = { stand = \"flying\" }\nlayout = { flag = true }\n";
+        let got = Profiles::import(text);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].name.chars().count() <= 24 && got[0].bar.is_none() && got[0].layout.as_ref().unwrap().flag);
+        let l = got[0].look.as_ref().unwrap();
+        assert!(l.tint <= 1.0 && l.paint.is_empty());
+        assert_eq!(Profiles::import(&format!("glide_island_profiles = 1\n{}", "[[profile]]\nlayout = {}\n".repeat(50))).len(), Profiles::MOST);
     }
     #[test]
     fn a_reset_keeps_what_is_the_users_and_can_be_undone() {

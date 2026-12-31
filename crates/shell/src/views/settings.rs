@@ -799,7 +799,7 @@ fn display(d: &smooth_platform::power::Display, n: usize, main: Option<&smooth_p
 fn look_name(lq: &Liquid, i: usize) -> String {
     lq.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tr("Mine {}").replace("{}", &(i + 1).to_string()))
 }
-fn profile_name(p: &Profile, i: usize) -> String {
+pub fn profile_name(p: &Profile, i: usize) -> String {
     if p.name.is_empty() {
         tr("Profile {}").replace("{}", &(i + 1).to_string())
     } else {
@@ -826,7 +826,9 @@ fn profiles(l: &mut List) {
         tabs.push((tr("+ New"), false, Rc::new(|c: &mut Config| Profiles::add(c))));
     }
     l.pick(tr("My profiles"), if pr.saved.is_empty() { tr("All of how Glide Island looks, put on with one click") } else { "" }, &tabs);
-    let Some(i) = pr.on.filter(|i| *i < pr.saved.len()) else { return };
+    let on = pr.on.filter(|i| *i < pr.saved.len());
+    profile_files(l, on);
+    let Some(i) = on else { return };
     let p = &pr.saved[i];
     l.field(tr("Name"), "", Field::ProfileName, &tr("Profile {}").replace("{}", &(i + 1).to_string()));
     l.note(tr("What putting on the profile changes. A part that is off stays as it is now."));
@@ -845,6 +847,28 @@ fn profiles(l: &mut List) {
         l.button(&tr("{} was changed").replace("{}", &names[i]), tr("Keep the settings as they are now"), tr("Save"), keep);
     }
     l.button(&tr("Remove {}").replace("{}", &names[i]), "", tr("Remove"), Act::Set(Rc::new(move |c: &mut Config| Profiles::forget(c, i))));
+}
+
+/// To a file and from one.
+fn profile_files(l: &mut List, on: Option<usize>) {
+    let many = l.ui.st.cfg.profiles.saved.len();
+    let mut all = vec![(tr("Import"), Act::ImportProfiles)];
+    if let Some(i) = on {
+        all.push((tr("Export"), Act::ExportProfiles(Some(i))));
+    }
+    if many > 1 || many == 1 && on.is_none() {
+        all.push((tr("Export all"), Act::ExportProfiles(None)));
+    }
+    let wide: Vec<f32> = all.iter().map(|b| l.ui.p.measure(b.0, 13.0, 600) + 32.0).collect();
+    let w = wide.iter().sum::<f32>() + 8.0 * (all.len() - 1) as f32;
+    let title = tr("Profiles in a file");
+    if let Some(q) = l.row(title, tr("For another computer or a friend. Without accounts and keys"), w) {
+        let mut x = q.right() - w;
+        for ((label, act), w) in all.into_iter().zip(wide) {
+            l.ui.button(rect(x, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail = title.into();
+            x += w + 8.0;
+        }
+    }
 }
 
 pub fn preset_name(p: LiquidPreset) -> &'static str {
@@ -1774,7 +1798,10 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Update automatically"), tr("A new version from GitHub is installed while you are away"), cfg.general.auto_update, |c| c.general.auto_update ^= true);
             l.toggle(tr("Tell me about updates"), tr("A notification at most once in 3 days"), cfg.general.updates, |c| c.general.updates ^= true);
-            l.note(&tr("Based on Smooth {}, round of changes {}").replacen("{}", smooth_core::release::BASE, 1).replacen("{}", &Version::own().1.to_string(), 1));
+            if u.newer().is_none() {
+                let made = tr("Based on Smooth {}, round of changes {}").replacen("{}", smooth_core::release::BASE, 1).replacen("{}", &Version::own().1.to_string(), 1);
+                l.button(tr("Changes in this version"), &made, tr("See what is new"), Act::Open(What::Update));
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section(g::PERSON, tr("Authors"));

@@ -453,6 +453,9 @@ pub enum Act {
     ResetIcon(String),
     /// A picture of one's own beside the name in Start.
     ChooseMe,
+    /// One profile into a file, or all of them.
+    ExportProfiles(Option<usize>),
+    ImportProfiles,
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
@@ -804,6 +807,8 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    /// The version before this one.
+    pub before: Option<Version>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
@@ -819,6 +824,13 @@ impl Update {
     /// A version newer than this one.
     pub fn newer(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())
+    }
+    /// What is new in the version to come, or in this one if there is none.
+    pub fn notes(&self) -> std::borrow::Cow<'_, [smooth_core::release::Note]> {
+        match self.newer() {
+            Some(r) => (&r.notes).into(),
+            None => smooth_core::release::news(smooth_core::i18n::code(), self.before, Version::own()).into(),
+        }
     }
     pub fn busy(&self) -> bool {
         matches!(self.stage, Stage::Fetching(_) | Stage::Ready)

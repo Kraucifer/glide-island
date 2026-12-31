@@ -43,6 +43,8 @@ impl fmt::Display for Version {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
+    /// The number of a version, where there are several.
+    Version(String),
     Head(String),
     Item(String),
     Text(String),
@@ -86,6 +88,34 @@ pub fn read(json: &str) -> Option<Release> {
     (ours && whole).then_some(r)
 }
 
+/// What has changed, as it was when this program was made: in Russian and in English.
+const LOGS: [(&str, &str, &str); 2] = [("ru", "docs/ru/CHANGELOG.md", include_str!("../../../docs/ru/CHANGELOG.md")), ("en", "CHANGELOG.md", include_str!("../../../CHANGELOG.md"))];
+fn log(code: &str) -> &'static (&'static str, &'static str, &'static str) {
+    LOGS.iter().find(|l| l.0 == code).unwrap_or(&LOGS[1])
+}
+/// Where the whole of it can be read.
+pub fn log_page(code: &str) -> String {
+    format!("https://github.com/{REPO}/blob/main/{}", log(code).1)
+}
+/// What is new in `own` for somebody who had `before`; without that, only what is new in `own` itself.
+pub fn news(code: &str, before: Option<Version>, own: Version) -> Vec<Note> {
+    let version = |s: &str| Version::parse(s).or_else(|| Version::parse(&format!("{}.0", s.trim())));
+    let before = before.filter(|b| *b < own);
+    let parts: Vec<(Version, &str)> = log(code)
+        .2
+        .split("\n## ")
+        .skip(1)
+        .filter_map(|p| {
+            let (head, text) = p.split_once('\n')?;
+            Some((version(head)?, text))
+        })
+        // What Smooth itself had to say of its versions is not news of this program.
+        .filter(|(v, _)| v.0 > 0 && *v <= own && before.map_or(*v == own, |b| *v > b))
+        .collect();
+    let many = parts.len() > 1;
+    parts.into_iter().flat_map(|(v, text)| many.then(|| Note::Version(v.name())).into_iter().chain(notes(text))).collect()
+}
+
 /// The Markdown of a release as plain lines.
 fn notes(md: &str) -> Vec<Note> {
     let mut v: Vec<Note> = vec![];
@@ -107,7 +137,7 @@ fn notes(md: &str) -> Vec<Note> {
             on = true;
         }
     }
-    v.retain(|n| !matches!(n, Note::Head(t) | Note::Item(t) | Note::Text(t) if t.is_empty()));
+    v.retain(|n| !matches!(n, Note::Version(t) | Note::Head(t) | Note::Item(t) | Note::Text(t) if t.is_empty()));
     v.truncate(60);
     v
 }
@@ -134,6 +164,8 @@ const AGAIN: i64 = 3 * 24 * 60 * 60;
 pub struct Memory {
     /// The version that ran last.
     pub ran: String,
+    /// The one before the last update.
+    pub before: String,
     /// The newest one the user was told about, and when.
     pub told: String,
     pub told_at: i64,
@@ -156,7 +188,10 @@ impl Memory {
                 self.bad = f.clone();
                 Some(News::Failed(f))
             }
-            _ => was.filter(|w| *w < own).map(|_| News::Updated),
+            _ => was.filter(|w| *w < own).map(|w| {
+                self.before = w.to_string();
+                News::Updated
+            }),
         }
     }
     /// Whether to tell about this version now: once in three days, for as long as it is not in place.
@@ -239,12 +274,28 @@ mod tests {
         assert!(m.tell(b, t), "the clock was set back");
     }
     #[test]
+    fn what_is_new() {
+        let own = Version::own();
+        for (code, name, text) in LOGS {
+            assert!(text.contains(&format!("\n## {}\n", own.name())) || text.contains(&format!("\r\n## {}\r\n", own.name())), "{name} says nothing of this version");
+            let one = news(code, None, own);
+            assert!(one.iter().any(|n| matches!(n, Note::Item(_))) && !one.iter().any(|n| matches!(n, Note::Version(_))), "{name}");
+            let all = news(code, Some(Version(0, 5, 0)), own);
+            let seen: Vec<_> = all.iter().filter_map(|n| if let Note::Version(v) = n { Some(v.as_str()) } else { None }).collect();
+            assert_eq!((seen.first().copied(), seen.last().copied()), (Some(own.name().as_str()), Some("1.77")), "newest first, and nothing of Smooth");
+            assert_eq!(news(code, Some(own), own), one, "started again");
+        }
+        assert_eq!(news("de", None, own), news("en", None, own));
+        assert!(log_page("ru").ends_with("/docs/ru/CHANGELOG.md") && log_page("fr").ends_with("/main/CHANGELOG.md"));
+    }
+    #[test]
     fn after_an_update() {
         let mut m = Memory::default();
         // The very first start is no update.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         assert_eq!(m.begin(Version(0, 3, 0)), Some(News::Updated));
         assert_eq!(m.begin(Version(0, 3, 0)), None);
+        assert_eq!(m.before, "0.2.0", "for as long as this one runs");
         // Back to an old one by hand.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();

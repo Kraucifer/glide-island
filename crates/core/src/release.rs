@@ -114,16 +114,22 @@ fn plain(s: &str) -> String {
     out.replace("**", "").replace('`', "").trim().chars().take(400).collect()
 }
 
+/// How long a word about a new version is enough for, in seconds.
+const AGAIN: i64 = 3 * 24 * 60 * 60;
+
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
     /// The version that ran last.
     pub ran: String,
-    /// The newest one the user was told about.
+    /// The newest one the user was told about, and when.
     pub told: String,
+    pub told_at: i64,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// The same, kept: it is never put in place again without being asked for.
+    pub bad: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -135,17 +141,29 @@ impl Memory {
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => {
+                self.bad = f.clone();
+                Some(News::Failed(f))
+            }
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
     }
-    /// Whether this version is still news. It is only once.
-    pub fn tell(&mut self, v: Version) -> bool {
-        let new = Version::parse(&self.told).is_none_or(|t| t < v);
-        if new {
-            self.told = v.to_string();
+    /// Whether to tell about this version now: once in three days, for as long as it is not in place.
+    pub fn tell(&mut self, v: Version, now: i64) -> bool {
+        // A clock that was set back does not silence it for longer.
+        let due = self.told.is_empty() || !(0..AGAIN).contains(&(now - self.told_at));
+        if due {
+            self.seen(v, now);
         }
-        new
+        due
+    }
+    /// The user has it before their eyes.
+    pub fn seen(&mut self, v: Version, now: i64) {
+        (self.told, self.told_at) = (v.to_string(), now);
+    }
+    /// Whether it may be put in place by itself.
+    pub fn trusts(&self, v: Version) -> bool {
+        Version::parse(&self.bad) != Some(v)
     }
 }
 
@@ -197,9 +215,15 @@ mod tests {
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]
-    fn told_once() {
-        let mut m = Memory::default();
-        assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
+    fn told_once_in_three_days() {
+        let (mut m, day) = (Memory::default(), 86_400);
+        let (a, b, t) = (Version(0, 3, 0), Version(0, 3, 1), 1_800_000_000);
+        assert!(m.tell(a, t) && !m.tell(a, t + 60) && !m.tell(a, t + 3 * day - 1));
+        assert!(!m.tell(b, t + day), "a newer one waits its turn as well");
+        assert!(m.tell(b, t + 3 * day) && !m.tell(b, t + 4 * day) && m.tell(b, t + 6 * day));
+        m.seen(b, t + 7 * day);
+        assert!(!m.tell(b, t + 9 * day), "seen in the settings");
+        assert!(m.tell(b, t), "the clock was set back");
     }
     #[test]
     fn after_an_update() {
@@ -212,6 +236,7 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
+        assert!(!m.trusts(Version(0, 3, 1)) && m.trusts(Version(0, 3, 2)));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
 }

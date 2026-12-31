@@ -8,6 +8,7 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
+use smooth_compose::screen::Trouble;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
@@ -91,6 +92,8 @@ pub enum Tick {
     Agents,
     /// Is there a new version?
     Update,
+    /// A new version waits until nobody is at the computer.
+    Install,
     /// What an update has left behind can go.
     Clean,
     Save,
@@ -111,6 +114,10 @@ pub enum Tick {
     Jumps,
     /// The settings come out once more, in the way just chosen.
     ShowAppear,
+    /// Is the graphics card still well under the glass that looks at the screen?
+    Glass,
+    /// Say that this glass was not turned on again after a bad end.
+    GlassLeft,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -130,12 +137,16 @@ struct TrayMenu {
     focus: MenuFocus,
 }
 
+/// How often the graphics card is looked after, in milliseconds.
+const GLASS: u64 = 2000;
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+/// After this many seconds without a key or the mouse nobody is at the computer.
+const AWAY: u32 = 5 * 60;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -273,6 +284,11 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
+    /// The glass looks at the screen, and `fuse` knows.
+    fused: bool,
+    /// The version that was to be put in place unseen, and whether what is being fetched came that way.
+    tried: Option<Version>,
+    pub by_itself: bool,
     pub tray_click: Option<(usize, Instant)>,
     /// When and where the top of the settings was last pressed: a second press soon after is a double click.
     pub title_click: Option<(Instant, f32, f32)>,
@@ -428,6 +444,9 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
+            fused: false,
+            tried: None,
+            by_itself: false,
             tray_click: None,
             title_click: None,
             starting: vec![],
@@ -458,6 +477,12 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        if crate::fuse::blown() && a.st.cfg.look.liquid.honest {
+            a.st.cfg.look.liquid.honest = false;
+            a.unsaved.config = true;
+            a.save();
+            a.after(Tick::GlassLeft, 6000);
+        }
         a.tidy();
         a.look();
         a.windows();
@@ -914,11 +939,12 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL;
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
+                if self.checks_updates() && !self.st.update.busy() {
                     crate::update::look(&self.link);
                     self.after(Tick::Update, LOOK);
                 }
             }
+            Tick::Install => self.install_unseen(),
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
@@ -972,6 +998,13 @@ impl App {
                     self.after(Tick::Signs, 40);
                 }
             }
+            Tick::Glass => self.watch_glass(),
+            Tick::GlassLeft => self.tell(
+                tr("Bending the real background is off"),
+                tr("Last time the program was cut off while it was on. It can be turned on again in the settings."),
+                To::Sender,
+                Duration::from_secs(15),
+            ),
             Tick::Display => self.rebuild(),
             Tick::Guide => {
                 let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
@@ -1490,7 +1523,7 @@ impl App {
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
-                if !self.seen(&What::Update) {
+                if !self.seen(&What::Update) && !self.by_itself {
                     self.say(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
@@ -1576,6 +1609,35 @@ impl App {
         }
         self.st.honest = !self.screens.is_empty() && self.screens.iter().all(|s| s.seeing());
         self.dirty = topic::ALL;
+        let on = self.screens.iter().any(|s| s.seeing());
+        if on != self.fused {
+            self.fused = on;
+            if on {
+                crate::fuse::arm();
+                self.later(Tick::Glass, GLASS);
+            } else {
+                crate::fuse::disarm();
+                self.cancel(Tick::Glass);
+            }
+        }
+    }
+    /// Glass that looks at the screen is turned off at the first sign that the graphics card does not bear it.
+    fn watch_glass(&mut self) {
+        let Some(t) = self.screens.iter().find_map(|s| s.trouble()) else {
+            if self.fused {
+                self.after(Tick::Glass, GLASS);
+            }
+            return;
+        };
+        self.set(|c| c.look.liquid.honest = false);
+        // Let go of the card now, and have it on the disk before anything else goes wrong.
+        self.restyle();
+        self.save();
+        let why = match t {
+            Trouble::Lost => tr("The graphics driver failed. It can be turned on again in the settings."),
+            Trouble::Slow => tr("The graphics card could not keep up. It can be turned on again in the settings."),
+        };
+        self.tell(tr("Bending the real background is off"), why, To::Sender, Duration::from_secs(15));
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -2991,6 +3053,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
+            // Put in place unseen, and nobody wants to hear of versions.
+            Some(News::Updated) if self.st.cfg.general.auto_update && !self.st.cfg.general.updates => {}
             Some(News::Updated) => self.say_update(&tr("Glide Island is now {}").replace("{}", &own), tr("Click to see what is new")),
             Some(News::Failed(v)) => self.say_update(&tr("Glide Island {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
@@ -3011,6 +3075,35 @@ impl App {
             crate::update::look(&self.link);
         }
     }
+    fn checks_updates(&self) -> bool {
+        self.st.cfg.general.updates || self.st.cfg.general.auto_update
+    }
+    /// Once for each version while this copy runs: what went wrong would go wrong again.
+    fn may_install(&self, v: Version) -> bool {
+        self.st.cfg.general.auto_update && !self.run.trial && !self.run.hands_off && self.memory.trusts(v) && self.tried != Some(v)
+    }
+    /// The bar is gone for a moment then, so not under anybody's hands, nor while a film is on or something is counted down.
+    fn install_unseen(&mut self) {
+        let Some(v) = self.st.update.newer().map(|r| r.version).filter(|v| self.may_install(*v)) else { return };
+        if self.st.update.busy() {
+            return;
+        }
+        let away = !self.visible || util::idle_seconds() >= AWAY;
+        let busy = self.game || !self.covered.is_empty() || self.st.timer.is_some() || self.st.alarm.is_some() || self.st.ringing.is_some() || self.st.leaving.is_some();
+        if !away || busy {
+            return self.later(Tick::Install, 60_000);
+        }
+        (self.tried, self.by_itself) = (Some(v), true);
+        self.fetch_update();
+    }
+    /// Fetch the new version and put it in place.
+    pub fn fetch_update(&mut self) {
+        if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
+            self.st.update.stage = Stage::Fetching(0.0);
+            self.dirty |= topic::UPDATE;
+            crate::update::fetch(&self.link, r, self.run.trial);
+        }
+    }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
         if u.busy() {
@@ -3029,14 +3122,16 @@ impl App {
             }
         }
         self.dirty |= topic::UPDATE;
-        // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        let looking = asked || self.seen(&What::Update);
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
+        if asked || self.seen(&What::Update) {
+            self.memory.seen(v, util::now());
             let _ = store::save(&crate::update::memory_file(), &self.memory);
-            if looking {
-                return;
-            }
+        } else if self.may_install(v) {
+            // It tells once it is in place.
+            self.later(Tick::Install, 0);
+        } else if self.st.cfg.general.updates && !self.quiet() && !self.game && self.memory.tell(v, util::now()) {
+            // Not while somebody wants quiet. A later look tells it then.
+            let _ = store::save(&crate::update::memory_file(), &self.memory);
             self.say_update(&tr("Glide Island {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
         }
     }
@@ -3223,8 +3318,9 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
-            self.look_for_update();
+        if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update {
+            // Not as if asked for: then it would only be shown, and not put in place.
+            self.later(Tick::Update, 0);
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
@@ -3315,6 +3411,7 @@ impl App {
         smooth_platform::shake::restore_if_left();
         tray::stop();
         self.screens.clear();
+        crate::fuse::disarm();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

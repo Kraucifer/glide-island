@@ -4,8 +4,9 @@
 //! then also left out of screenshots and streams.
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -22,10 +23,45 @@ use windows::UI::Composition::{CompositionDrawingSurface, CompositionGraphicsDev
 
 /// A device on the graphics card, only for copying pictures of the screen.
 struct Card {
-    _d3d: ID3D11Device,
+    d3d: ID3D11Device,
     context: ID3D11DeviceContext,
     device: IDirect3DDevice,
     surfaces: CompositionGraphicsDevice,
+    /// Tells when the card is through with a copy, and since when it has been asked to be.
+    done: ID3D11Query,
+    asked: Cell<Option<Instant>>,
+    /// How many looks in a row found it stuck.
+    stuck: Cell<u32>,
+}
+
+/// Why the glass should stop looking at the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The driver was reset or taken away.
+    Lost,
+    /// The card has not finished one small copy for seconds.
+    Slow,
+}
+
+/// A copy takes the card well under a millisecond. When it is this far behind, pictures are left out, so that no more
+/// work piles up on it.
+const BEHIND: Duration = Duration::from_millis(50);
+/// This far behind, it is stuck.
+const STUCK: Duration = Duration::from_secs(1);
+/// At most some eighty pictures a second, whatever the screen can do; one of 60 or 75 Hz loses none. In units of 100 ns.
+const PACE: TimeSpan = TimeSpan { Duration: 120_000 };
+
+/// Whether everything given to the card before the question is done. "Not yet" is no error, so the answer itself counts.
+fn through(context: &ID3D11DeviceContext, done: &ID3D11Query) -> bool {
+    let mut yes = BOOL(0);
+    let got = unsafe { context.GetData(done, Some(&mut yes as *mut BOOL as _), size_of::<BOOL>() as u32, 0) };
+    got.is_ok() && yes.as_bool()
+}
+
+/// Stuck once may be the computer waking up; stuck twice in a row is trouble. Answers with the new count.
+fn count(behind: Option<Duration>, before: u32) -> (u32, bool) {
+    let now = if behind.is_some_and(|b| b > STUCK) { before + 1 } else { 0 };
+    (now, now >= 2)
 }
 
 impl Card {
@@ -36,8 +72,28 @@ impl Card {
             let (d3d, context): (ID3D11Device, ID3D11DeviceContext) = (d3d.ok_or_else(Error::empty)?, context.ok_or_else(Error::empty)?);
             let device = CreateDirect3D11DeviceFromDXGIDevice(&d3d.cast::<IDXGIDevice>()?)?.cast()?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d3d)?;
-            Ok(Card { _d3d: d3d, context, device, surfaces })
+            let mut done = None;
+            d3d.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut done))?;
+            let done = done.ok_or_else(Error::empty)?;
+            Ok(Card { d3d, context, device, surfaces, done, asked: Cell::new(None), stuck: Cell::new(0) })
         }
+    }
+    /// How long the card has been busy with the last copy asked about; `None` when it is through.
+    fn behind(&self) -> Option<Duration> {
+        let since = self.asked.get()?;
+        if through(&self.context, &self.done) {
+            self.asked.set(None);
+            return None;
+        }
+        Some(since.elapsed())
+    }
+    fn trouble(&self) -> Option<Trouble> {
+        if unsafe { self.d3d.GetDeviceRemovedReason() }.is_err() {
+            return Some(Trouble::Lost);
+        }
+        let (stuck, bad) = count(self.behind(), self.stuck.get());
+        self.stuck.set(stuck);
+        bad.then_some(Trouble::Slow)
     }
 }
 
@@ -53,6 +109,10 @@ unsafe impl Send for Copier {}
 impl Copier {
     fn copy(&self, pool: &Direct3D11CaptureFramePool) -> Result<()> {
         let frame = pool.TryGetNextFrame()?;
+        let behind = self.card.behind();
+        if behind.is_some_and(|b| b > BEHIND) {
+            return frame.Close();
+        }
         let size = frame.ContentSize()?;
         let have = self.surface.SizeInt32()?;
         let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
@@ -63,6 +123,10 @@ impl Copier {
             let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.Width.min(have.Width).max(0) as u32, bottom: size.Height.min(have.Height).max(0) as u32, back: 1 };
             self.card.context.CopySubresourceRegion(&target, 0, at.x as u32, at.y as u32, 0, &texture, 0, Some(&part));
             interop.EndDraw()?;
+            if behind.is_none() {
+                self.card.context.End(&self.card.done);
+                self.card.asked.set(Some(Instant::now()));
+            }
         }
         self.frames.set(self.frames.get() + 1);
         frame.Close()
@@ -77,6 +141,7 @@ pub struct Screen {
     token: i64,
     hidden: Vec<isize>,
     frames: Rc<Cell<u64>>,
+    card: Rc<Card>,
 }
 
 impl Screen {
@@ -102,8 +167,10 @@ impl Screen {
             // A coloured frame around the whole screen would be worse than no glass at all.
             session.SetIsBorderRequired(false)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
+            // Not every Windows 11 can be asked for this.
+            let _ = session.SetMinUpdateInterval(PACE);
             let frames = Rc::new(Cell::new(0));
-            let copier = Copier { card, surface: surface.clone(), frames: frames.clone() };
+            let copier = Copier { card: card.clone(), surface: surface.clone(), frames: frames.clone() };
             let token = pool.FrameArrived(&TypedEventHandler::new(move |pool: Ref<Direct3D11CaptureFramePool>, _| {
                 if let Some(pool) = pool.as_ref() {
                     // A picture that cannot be copied is skipped; the next one may do.
@@ -112,7 +179,7 @@ impl Screen {
                 Ok(())
             }))?;
             session.StartCapture()?;
-            Ok(Screen { surface, pool, session, token, hidden: vec![], frames })
+            Ok(Screen { surface, pool, session, token, hidden: vec![], frames, card })
         })();
         match made {
             Ok(mut s) => {
@@ -131,6 +198,10 @@ impl Screen {
     /// How many pictures of the screen have come so far.
     pub fn frames(&self) -> u64 {
         self.frames.get()
+    }
+    /// To be asked every other second or so.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.card.trouble()
     }
 }
 
@@ -205,5 +276,35 @@ fn grab(item: GraphicsCaptureItem) -> Result<(u32, u32, Vec<u8>)> {
         let _ = session.Close();
         let _ = pool.Close();
         Ok((w, h, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    #[test]
+    fn a_card_is_given_up_only_when_it_stays_stuck() {
+        let (ms, s) = (Duration::from_millis, Duration::from_secs);
+        assert_eq!(count(None, 1), (0, false), "through with it");
+        assert_eq!(count(Some(ms(300)), 1), (0, false), "busy with a game");
+        assert_eq!(count(Some(s(3600)), 0), (1, false), "just woken from sleep");
+        assert_eq!(count(Some(s(3)), 1), (2, true));
+    }
+    /// On the processor, so that no graphics card is needed.
+    #[test]
+    fn a_device_says_when_it_is_through() {
+        let (mut d3d, mut context, mut done) = (None, None, None);
+        unsafe {
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, Some(&mut context)).unwrap();
+            d3d.unwrap().CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut done)).unwrap();
+        }
+        let (context, done): (ID3D11DeviceContext, ID3D11Query) = (context.unwrap(), done.unwrap());
+        unsafe { context.End(&done) };
+        let since = Instant::now();
+        while !through(&context, &done) {
+            assert!(since.elapsed() < Duration::from_secs(10), "it never answers");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }

@@ -725,6 +725,9 @@ fn liquid(l: &mut List) {
     let lq = &st.cfg.look.liquid;
     let preset = |p: LiquidPreset| -> Pick { (preset_name(p), lq.preset == p, Rc::new(move |c: &mut Config| c.look.liquid.apply(p))) };
     l.pick(tr("Liquid glass"), if lq.preset == LiquidPreset::Custom && lq.slot.is_none() { tr("Set by hand") } else { "" }, &LiquidPreset::ALL.map(preset));
+    if !lq.off() {
+        l.note(&tr("Liquid glass asks more of the graphics card than plain glass. If things stutter, choose “{}”.").replace("{}", tr("No effects")));
+    }
     // Looks of one's own: up to three, put on with a click, the next one kept from what is set now.
     let names: Vec<String> = (0..lq.saved.len()).map(|i| look_name(lq, i)).collect();
     let mut mine: Vec<Pick> = names.iter().enumerate().map(|(i, n)| -> Pick { (n.as_str(), lq.slot == Some(i), Rc::new(move |c: &mut Config| c.look.liquid.take(i))) }).collect();
@@ -767,7 +770,7 @@ fn liquid(l: &mut List) {
     }
     // Only what is behind the window can be looked at instead.
     if st.cfg.look.glass == Glass::Live {
-        l.toggle(tr("Bend what is really behind"), tr("Sharp, from the screen; uses the graphics card"), lq.honest, |c| c.look.liquid.honest ^= true);
+        l.toggle(tr("Bend what is really behind"), tr("Sharp, from the screen. The heaviest load on the graphics card: not for weak or overclocked ones"), lq.honest, |c| c.look.liquid.honest ^= true);
         if lq.honest && !lq.off() {
             l.note(if st.honest {
                 tr("Glide Island is now left out of screenshots and streams, so that the glass does not see itself.")
@@ -1769,7 +1772,8 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.toggle(tr("Update automatically"), tr("A new version from GitHub is installed while you are away"), cfg.general.auto_update, |c| c.general.auto_update ^= true);
+            l.toggle(tr("Tell me about updates"), tr("A notification at most once in 3 days"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section(g::PERSON, tr("Authors"));

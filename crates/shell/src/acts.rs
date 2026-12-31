@@ -876,7 +876,7 @@ impl App {
                     self.st.reset_kept = path.exists();
                     return self.say(tr("The earlier settings could not be read"), "");
                 };
-                old.general.updates = self.st.cfg.general.updates;
+                (old.general.updates, old.general.auto_update) = (self.st.cfg.general.updates, self.st.cfg.general.auto_update);
                 self.set(|c| *c = old);
                 self.drafts();
                 // The copy goes only once what was in it is safely on the disk.
@@ -969,11 +969,8 @@ impl App {
             }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
+                self.by_itself = false;
+                self.fetch_update();
             }
             Act::ColorPicker => {
                 self.close(false);

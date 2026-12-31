@@ -2,7 +2,7 @@
 <h1 align="center"><img src="crates/shell/res/logo.svg" width="36" height="36" align="absmiddle" alt=""> Glide Island</h1>
 <p align="center">A living bar for Windows 11: glass islands, one that changes with what is going on, and the everyday tools behind them.</p>
 <p align="center"><a href="https://github.com/Kraucifer/glide-island/releases/download/test-2026-12-31.3/glide-island.exe"><img src="docs/media/download-en.svg" width="420" alt="Download glide-island.exe"></a></p>
-<p align="center"><sub>The program has no digital signature, so Windows will warn about it when you first open it.<br>Press “More info”, then “Run anyway”.</sub></p>
+<p align="center"><sub>The program has no digital signature, so Windows will warn about it when you first open it.<br>Press “More info”, then “Run anyway”.<br><a href="#system-requirements">System requirements</a></sub></p>
 <p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/FEATURES.md">Everything it does, with pictures</a> · Films: <a href="docs/media/short-en.mp4">short</a>, <a href="docs/media/tour-en.mp4">the whole tour</a>, <a href="docs/media/snip-film-en.mp4">screenshots</a></p>
 
 > [!NOTE]
@@ -161,9 +161,27 @@ tried on the devices themselves**. If yours is silent or shows nonsense, open an
 
 Most of these can be handed back to Windows in the settings. *Settings → Shortcuts* changes the last ones and adds others.
 
+## System requirements
+
+| | Needed | Better |
+|---|---|---|
+| System | Windows 11, 64-bit | the newest update of Windows 11 |
+| Processor | any that runs Windows 11, x64 | |
+| Memory | about 200 MB free | |
+| Graphics card | any that runs Windows 11 | a separate one for *Bend what is really behind* |
+| Disk | 10 MB, and some more for what you copy and note | |
+| Internet | not needed | for weather, maps, covers and updates |
+
+The figure for memory was measured on one computer. Administrator rights are not needed. **Windows 10** and ARM64 have not been tried.
+
+**Liquid glass and the graphics card.** Liquid glass asks more of the card than plain glass; *No effects* in *Settings → Appearance* turns it off.
+*Bend what is really behind* asks the most: it copies the screen all the time. It is off until you turn it on, and is not for weak or overclocked cards.
+From version 0.5.1 on, if the driver fails or the card falls behind, the program turns it off by itself, and it stays off if the last session ended in a freeze. This lowers the
+risk but cannot cure a driver or an unstable overclock.
+
 ## Getting it
 
-Needs Windows 11 on x64. A test build is under [Releases](https://github.com/Kraucifer/glide-island/releases): one file, `glide-island.exe`. It is not signed, so Windows may warn
+A test build is under [Releases](https://github.com/Kraucifer/glide-island/releases): one file, `glide-island.exe`. It is not signed, so Windows may warn
 about it. To build it yourself, get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then
 
 ```

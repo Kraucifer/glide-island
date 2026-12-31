@@ -6,6 +6,7 @@ mod clips;
 mod connect;
 mod drop;
 mod flow;
+mod fuse;
 mod guard;
 mod icons;
 mod input;

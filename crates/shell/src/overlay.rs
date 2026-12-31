@@ -415,6 +415,10 @@ impl Overlay {
     pub fn seeing(&self) -> bool {
         self.screen.is_some()
     }
+    /// The graphics card cannot keep up with that, or its driver is gone.
+    pub fn trouble(&self) -> Option<smooth_compose::screen::Trouble> {
+        self.screen.as_ref()?.trouble()
+    }
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool, sides: &[Rim]) {
         self.reserve_sides(sides);

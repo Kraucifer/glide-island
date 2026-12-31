@@ -229,8 +229,10 @@ process means nothing. An app counts as gone when its entry is, and only then do
 
 ## Updating
 
-`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks 40 seconds after it starts and every six hours, and tells about each
-version once. It never installs anything by itself.
+`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks 40 seconds after it starts and every six hours, if either switch under
+*Settings → About* is on. *Tell me about updates* (`updates`) shows a notification at most once in three days. *Update automatically* (`auto_update`, off
+unless turned on) puts a new version in place while nobody has touched the computer for five minutes or the screen is locked, and never over a game, a
+full-screen window, a timer or an alarm. A version that did not start and was taken back is not tried again by itself.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `glide-island.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
@@ -261,7 +263,8 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
-| `update.json` | which version ran last, and which one you have been told about |
+| `update.json` | which version ran last, which one you have been told about and when, and one that did not start |
+| `glass.on` | there only while the glass looks at the screen; left behind by a freeze, it keeps that glass off at the next start |
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
@@ -281,5 +284,4 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Updates that install themselves: a shell should not restart in the middle of something.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

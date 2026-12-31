@@ -807,8 +807,10 @@ pub struct General {
     pub date_below: bool,
     pub week_starts_monday: bool,
     pub welcomed: bool,
-    /// Ask GitHub for new versions.
+    /// Tell about new versions. GitHub is asked for them if this or `auto_update` is on.
     pub updates: bool,
+    /// Put a new version in place without being asked, while nobody is at the computer.
+    pub auto_update: bool,
     /// Where the settings window was dragged to: how far across and down the room it has, 0 to 1.
     /// Below 0 it stays in the middle of the screen.
     pub settings_x: f32,
@@ -2198,6 +2200,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            auto_update: false,
             settings_x: -1.0,
             settings_y: -1.0,
             settings_big: false,
@@ -2542,7 +2545,7 @@ impl Config {
         let was = self.clone();
         let mut c = Config::default();
         let (g, w) = (&mut c.general, was.general);
-        (g.language, g.name, g.picture, g.welcomed, g.updates) = (w.language, w.name, w.picture, w.welcomed, w.updates);
+        (g.language, g.name, g.picture, g.welcomed, g.updates, g.auto_update) = (w.language, w.name, w.picture, w.welcomed, w.updates, w.auto_update);
         (g.settings_x, g.settings_y, g.settings_big) = (w.settings_x, w.settings_y, w.settings_big);
         (c.look.liquid.saved, c.look.liquid.names) = (was.look.liquid.saved, was.look.liquid.names);
         let (b, w) = (&mut c.bar, was.bar);
@@ -2949,6 +2952,7 @@ mod tests {
         // A config from before the window could move keeps it in the middle.
         let old = Config::parse("[general]\nupdates = false\n");
         assert!(old.general.settings_x < 0.0 && old.general.settings_y < 0.0 && !old.general.updates);
+        assert!(!old.general.auto_update, "who turned the search for versions off gets none by itself");
         for (x, y, want) in [(0.25, 0.75, (0.25, 0.75)), (3.0, 0.5, (1.0, 0.5)), (0.5, -2.0, (-1.0, -1.0)), (f32::NAN, 0.5, (-1.0, -1.0))] {
             (c.general.settings_x, c.general.settings_y) = (x, y);
             c.repair();

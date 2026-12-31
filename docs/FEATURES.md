@@ -160,6 +160,7 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 - **Shake the mouse:** a magnifier opens, or the pointer grows.
 - **AI limits** of Claude and Codex, activity on GitHub, screen time.
 - **Shortcuts of your own** for panels and actions.
+- **Updates** by themselves while you are away, or a word about them at most once in 3 days.
 - **18 languages.** The translations were made with AI and not checked by native speakers.
 - **Privacy:** no telemetry, no account, no server of its own. [Every request to the network](../PRIVACY.md).
 

@@ -57,7 +57,7 @@ Every service sees your IP address, as any website does, and has rules of its ow
 
 | Function | Where | What is sent |
 |---|---|---|
-| New versions | GitHub, the repository of the modification | Name and version of the program. Can be switched off under *Settings → About* |
+| New versions | GitHub, the repository of the modification | Name and version of the program. Not asked when both switches for updates under *Settings → About* are off |
 | Weather | [Open-Meteo](https://open-meteo.com) | The town you look for, then its coordinates |
 | Air quality | [IQAir](https://www.iqair.com) | Your key and the coordinates of the town |
 | What is in the air (PM2.5, ozone and others) | [Open-Meteo](https://open-meteo.com) | The coordinates of the town |

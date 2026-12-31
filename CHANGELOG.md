@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 1.77
+
+Glide Island: Smooth 0.5.0 and 77 rounds of changes. All of them are in [PATCHES.md](PATCHES.md).
+
+### New
+
+- Two switches for updates: install a new version while nobody is at the computer, and tell about it at most once in 3 days.
+- Liquid glass warns about the load on the graphics card. Bending the real background turns itself off when the graphics driver fails, the card falls
+  behind or the last session ended in a freeze.
+
+### Fixed
+
+- The program starts on a clean Windows 11: it no longer needs the Visual C++ runtime.
+
 ## 0.5.0
 
 ### New

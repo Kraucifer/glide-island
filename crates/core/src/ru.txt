@@ -350,6 +350,7 @@ What goes online = Сетевые запросы
 Your data = Ваши данные
 Open folder = Открыть папку
 Version = Версия
+Based on Smooth {}, round of changes {} = На основе Smooth {}, раунд правок {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Свободное ПО под лицензией GPL 3.0. Независимый проект, не связанный с Microsoft.
 The Windows taskbar comes back at once = Восстанавливает панель задач Windows
 Accent = Акцент

@@ -340,6 +340,7 @@ What goes online = 會連上網路的功能
 Your data = 你的資料
 Open folder = 開啟資料夾
 Version = 版本
+Based on Smooth {}, round of changes {} = 基於 Smooth {}，第 {} 輪修改
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = 依 GPL 3.0 授權的自由軟體。本專案獨立開發，與 Microsoft 無關。
 The Windows taskbar comes back at once = Windows 工作列會立即恢復
 Accent = 輔色

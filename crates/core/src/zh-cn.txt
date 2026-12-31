@@ -340,6 +340,7 @@ What goes online = 联网功能
 Your data = 你的数据
 Open folder = 打开文件夹
 Version = 版本
+Based on Smooth {}, round of changes {} = 基于 Smooth {}，第 {} 轮修改
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Glide Island 是采用 GPL 3.0 许可证的自由软件，属独立项目，与微软无关。
 The Windows taskbar comes back at once = 退出后立即恢复 Windows 任务栏
 Accent = 强调色

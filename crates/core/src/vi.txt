@@ -340,6 +340,7 @@ What goes online = Những gì cần kết nối mạng
 Your data = Dữ liệu của bạn
 Open folder = Mở thư mục
 Version = Phiên bản
+Based on Smooth {}, round of changes {} = Dựa trên Smooth {}, vòng chỉnh sửa {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Phần mềm tự do theo giấy phép GPL 3.0. Dự án độc lập, không liên quan đến Microsoft.
 The Windows taskbar comes back at once = Thanh tác vụ Windows trở lại ngay lập tức
 Accent = Màu nhấn

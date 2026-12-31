@@ -336,6 +336,7 @@ What goes online = Internetga chiqadi
 Your data = Sizning ma’lumotlaringiz
 Open folder = Jildni ochish
 Version = Versiya
+Based on Smooth {}, round of changes {} = Smooth {} asosida, o‘zgarishlar bosqichi {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = GPL 3.0 litsenziyasidagi erkin dastur. Microsoft bilan bog‘liq bo‘lmagan mustaqil loyiha.
 The Windows taskbar comes back at once = Windows vazifalar paneli darhol qaytadi
 Accent = Urg‘u rangi

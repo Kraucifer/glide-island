@@ -10,6 +10,10 @@ const FILE: &str = "glide-island.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
+/// The version of Smooth this modification is made from. The second number of our own version counts the rounds of
+/// changes made since.
+pub const BASE: &str = "0.5.0";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 impl Version {
@@ -22,6 +26,13 @@ impl Version {
     /// The one that is running.
     pub fn own() -> Version {
         Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+    }
+    /// For people: a last number of 0 goes without saying. Programs compare the whole of it.
+    pub fn name(&self) -> String {
+        match self.2 {
+            0 => format!("{}.{}", self.0, self.1),
+            _ => self.to_string(),
+        }
     }
 }
 impl fmt::Display for Version {
@@ -194,6 +205,8 @@ mod tests {
             assert_eq!(v(bad), None, "{bad}");
         }
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        assert!(Version::own() > v(BASE).unwrap());
+        assert_eq!((v("1.77.0").unwrap().name(), v("1.77.2").unwrap().name()), ("1.77".into(), "1.77.2".into()));
     }
     #[test]
     fn a_release() {

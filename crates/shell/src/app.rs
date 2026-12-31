@@ -3051,12 +3051,12 @@ impl App {
         self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
-        let own = own.to_string();
+        let own = own.name();
         match news {
             // Put in place unseen, and nobody wants to hear of versions.
             Some(News::Updated) if self.st.cfg.general.auto_update && !self.st.cfg.general.updates => {}
             Some(News::Updated) => self.say_update(&tr("Glide Island is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Glide Island {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Failed(v)) => self.say_update(&tr("Glide Island {} did not start").replace("{}", &Version::parse(&v).map_or(v, |v| v.name())), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -3132,7 +3132,7 @@ impl App {
         } else if self.st.cfg.general.updates && !self.quiet() && !self.game && self.memory.tell(v, util::now()) {
             // Not while somebody wants quiet. A later look tells it then.
             let _ = store::save(&crate::update::memory_file(), &self.memory);
-            self.say_update(&tr("Glide Island {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Glide Island {} is here").replace("{}", &v.name()), tr("Click to see what is new"));
         }
     }
     /// A timer goes on in the next copy.

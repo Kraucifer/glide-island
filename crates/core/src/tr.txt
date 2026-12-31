@@ -336,6 +336,7 @@ What goes online = İnternete gidenler
 Your data = Verileriniz
 Open folder = Klasörü aç
 Version = Sürüm
+Based on Smooth {}, round of changes {} = Smooth {} temelli, değişiklik turu {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = GPL 3.0 lisanslı özgür yazılım. Microsoft ile bağlantısı olmayan bağımsız bir proje.
 The Windows taskbar comes back at once = Windows görev çubuğu hemen geri gelir
 Accent = Vurgu rengi

@@ -1759,11 +1759,11 @@ fn rows(l: &mut List, p: Page) {
         Page::About => {
             l.section(g::LOGO, crate::logo::NAME);
             let u = &st.update;
-            let title = format!("{} {}", tr("Version"), Version::own());
+            let title = format!("{} {}", tr("Version"), Version::own().name());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Glide Island {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Glide Island {} is here").replace("{}", &r.version.name()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() && u.release.is_none() => {
@@ -1774,6 +1774,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Update automatically"), tr("A new version from GitHub is installed while you are away"), cfg.general.auto_update, |c| c.general.auto_update ^= true);
             l.toggle(tr("Tell me about updates"), tr("A notification at most once in 3 days"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.note(&tr("Based on Smooth {}, round of changes {}").replacen("{}", smooth_core::release::BASE, 1).replacen("{}", &Version::own().1.to_string(), 1));
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             l.section(g::PERSON, tr("Authors"));

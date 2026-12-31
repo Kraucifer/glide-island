@@ -340,6 +340,7 @@ What goes online = 通信するもの
 Your data = あなたのデータ
 Open folder = フォルダーを開く
 Version = バージョン
+Based on Smooth {}, round of changes {} = Smooth {} ベース、改良ラウンド {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = GPL 3.0ライセンスのフリーソフトウェアです。Microsoftとは関係のない独立したプロジェクトです。
 The Windows taskbar comes back at once = Windowsのタスク バーがすぐに戻ります
 Accent = アクセントカラー

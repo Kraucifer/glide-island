@@ -340,6 +340,7 @@ What goes online = Co jde na internet
 Your data = Vaše data
 Open folder = Otevřít složku
 Version = Verze
+Based on Smooth {}, round of changes {} = Založeno na Smooth {}, kolo změn {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Svobodný software pod licencí GPL 3.0. Nezávislý projekt nespojený se společností Microsoft.
 The Windows taskbar comes back at once = Hlavní panel Windows se okamžitě vrátí
 Accent = Akcent

@@ -336,6 +336,7 @@ What goes online = Ce qui va en ligne
 Your data = Vos données
 Open folder = Ouvrir le dossier
 Version = Version
+Based on Smooth {}, round of changes {} = Basé sur Smooth {}, série de modifications {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Logiciel libre sous licence GPL 3.0. Projet indépendant, sans lien avec Microsoft.
 The Windows taskbar comes back at once = La barre des tâches de Windows revient aussitôt
 Accent = Accentuation

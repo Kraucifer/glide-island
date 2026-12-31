@@ -340,6 +340,7 @@ What goes online = Mi megy online
 Your data = Adataid
 Open folder = Mappa megnyitása
 Version = Verzió
+Based on Smooth {}, round of changes {} = A Smooth {} alapján, módosítási kör: {}
 Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft. = Szabad szoftver GPL 3.0 licenc alatt. Független projekt, nem kapcsolódik a Microsofthoz.
 The Windows taskbar comes back at once = A Windows tálcája azonnal visszatér
 Accent = Kiemelőszín

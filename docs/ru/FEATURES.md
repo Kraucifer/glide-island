@@ -1,6 +1,6 @@
 # Glide Island: все возможности
 
-[English](../FEATURES.md) · [О программе](README.md) · [Короткий ролик, 37 секунд](../media/short-ru.mp4)
+[English](../FEATURES.md) · [О программе](README.md) · Ролики: [короткий](../media/short-ru.mp4), [полный](../media/tour-ru.mp4), [про скриншотер](../media/snip-film-ru.mp4)
 
 Glide Island заменяет панель задач, «Пуск», Alt+Tab, быстрые настройки и «Ножницы» в Windows 11. Это неофициальная модификация
 [Smooth](https://github.com/fursonek/smooth), автор оригинала [fursonek](https://github.com/fursonek). Имена, сообщения и файлы на картинках придуманы.
@@ -12,6 +12,8 @@ Glide Island заменяет панель задач, «Пуск», Alt+Tab, б
 
 ## Панель и острова
 
+<img src="../media/groups-ru.webp" width="720" alt="Острова соединяют, переносят группой и разъединяют">
+<img src="../media/edges-ru.webp" width="720" alt="Острова у краёв экрана прячутся и возвращаются">
 <img src="../media/shots/ru/bar-near.webp" width="100%" alt="Группа островов: раскладка, сеть, дата, время и музыка">
 <img src="../media/shots/ru/bar-dock.webp" width="100%" alt="Те же острова одним доком">
 
@@ -74,6 +76,8 @@ Glide Island заменяет панель задач, «Пуск», Alt+Tab, б
 
 ## Скриншотер
 
+[Ролик про скриншотер](../media/snip-film-ru.mp4)
+
 <img src="../media/shots/ru/snip.webp" width="720" alt="Редактор снимка с пометками">
 
 - <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> или <kbd>PrtScn</kbd>. Есть задержка 3 или 5 секунд.
@@ -133,6 +137,9 @@ Glide Island заменяет панель задач, «Пуск», Alt+Tab, б
 
 <img src="../media/shots/ru/settings-look.webp" width="680" alt="Настройки внешнего вида">
 
+<img src="../media/signs-ru.webp" width="680" alt="Знаки «Пуска», их цвета и смена иконки программы">
+
+- Любой программе на панели можно поставить свою иконку: правая кнопка, «Сменить значок…».
 - Тёмная и светлая тема, любой акцент, цвет окон, матовое или жидкое стекло, тени.
 - Пять ступеней закругления, три плотности отступов, семь способов появления панелей.
 - Профили: весь вид сохраняется и включается одним нажатием.

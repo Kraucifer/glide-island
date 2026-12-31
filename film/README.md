@@ -53,6 +53,7 @@ node film/tour/make.mjs still film/out/a.jpg en 12.5,40     # single frames
 sh film/tour/cut.sh en                                      # the pictures of the README
 ```
 
-The short film, half a minute, is the same with `SHORT=1` before `node`.
+`FILM=short` before `node` makes the short film (`film/out/short-en.mp4`), `FILM=snip` the one about screenshots (`film/out/snip-en.mp4`); `cut.sh` wants all three.
+`make.mjs times - en` says when every scene begins. The sign of the program comes from `crates/shell/res/signs.bin`; `film/tour/logo.py` writes it as `logo.svg`.
 
 `en` can be `ru`. The scenes and their times are in `tour/tour.js`. All names, messages and devices in it are made up.

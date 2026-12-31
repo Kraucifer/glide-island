@@ -2,7 +2,8 @@
 //   desk out.png          the page the screenshot is taken of
 //   still out.jpg en 12.5 one frame
 //   film out.mp4 en       the whole of it, or the seconds from…to
-// With SHORT=1 it is the short film: half a minute of the same scenes and two of its own.
+//   times - en            when every scene begins
+// FILM=short is the short film, FILM=snip the one about screenshots.
 // The page is drawn by Edge without the graphics card, several at a time, and ffmpeg puts the frames together.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -18,7 +19,7 @@ const kinds = { html: 'text/html', js: 'text/javascript', json: 'application/jso
 const server = createServer((q, r) => {
     const p = normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/^[\\/]+/, '');
     try {
-        const file = p.startsWith('layers') ? join(layers, p.slice(7)) : join(here, p);
+        const file = p === 'signs.bin' ? join(here, '../../crates/shell/res/signs.bin') : p.startsWith('layers') ? join(layers, p.slice(7)) : join(here, p);
         const body = readFileSync(file); r.writeHead(200, { 'content-type': kinds[p.split('.').pop()] ?? '' }); r.end(body);
     } catch { r.writeHead(404); r.end(); }
 }).listen(0, '127.0.0.1');
@@ -32,7 +33,7 @@ let id = 0; const wait = new Map();
 ws.onmessage = m => { const d = JSON.parse(m.data), w = wait.get(d.id); if (w) { wait.delete(d.id); d.error ? w[1](new Error(d.error.message)) : w[0](d.result); } };
 const send = (method, params = {}, sessionId) => new Promise((ok, no) => { wait.set(++id, [ok, no]); ws.send(JSON.stringify({ id, method, params, sessionId })); });
 async function open(query) {
-    const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${server.address().port}/tour.html?${query}${process.env.SHORT ? '&short' : ''}`, newWindow: true });
+    const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${server.address().port}/tour.html?${query}${process.env.FILM ? `&film=${process.env.FILM}` : ''}`, newWindow: true });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const run = async expression => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
     for (let n = 0; !await run('typeof shot === "function"').catch(() => false); n++) {
@@ -47,6 +48,8 @@ try {
     } else if (what === 'still') {
         const run = await open(`lang=${lang}`), many = from.split(',');
         for (const t of many) writeFileSync(many.length > 1 ? out.replace('.', `-${t}.`) : out, Buffer.from(await run(`shot(${t})`), 'base64'));
+    } else if (what === 'times') {
+        const run = await open(`lang=${lang}`); console.log((await run('SCENES.map(s => `${s[0]} ${s.start.toFixed(2)} ${s[1].toFixed(2)}`)')).join('\n'));
     } else {
         const pages = await Promise.all(Array.from({ length: +(process.env.PAGES ?? 6) }, () => open(`lang=${lang}`)));
         const total = await pages[0]('total'), a = +(from ?? 0), n = Math.round(((to ? +to : total) - a) * fps);

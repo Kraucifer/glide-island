@@ -1,6 +1,6 @@
 # Glide Island: everything it does
 
-[Русский](ru/FEATURES.md) · [About the program](../README.md) · [A short film, 37 seconds](media/short-en.mp4)
+[Русский](ru/FEATURES.md) · [About the program](../README.md) · Films: [short](media/short-en.mp4), [the whole tour](media/tour-en.mp4), [screenshots](media/snip-film-en.mp4)
 
 Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings and the Snipping Tool of Windows 11. It is an unofficial modification of
 [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek). The names, messages and files in the pictures are made up.
@@ -12,6 +12,8 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 ## The bar and its islands
 
+<img src="media/groups-en.webp" width="720" alt="Islands are joined, moved as a group and taken apart">
+<img src="media/edges-en.webp" width="720" alt="Islands at the edges, hidden and back again">
 <img src="media/shots/en/bar-near.webp" width="100%" alt="A group of islands: layout, network, date, time and music">
 <img src="media/shots/en/bar-dock.webp" width="100%" alt="The same islands as one dock">
 
@@ -74,6 +76,8 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 ## Screenshots
 
+[The film about screenshots](media/snip-film-en.mp4)
+
 <img src="media/shots/en/snip.webp" width="720" alt="The editor with marks on a screenshot">
 
 - <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>PrtScn</kbd>. There is a delay of 3 or 5 seconds.
@@ -133,6 +137,9 @@ Glide Island takes the place of the taskbar, Start, Alt+Tab, the quick settings 
 
 <img src="media/shots/en/settings-look.webp" width="680" alt="The settings of the look">
 
+<img src="media/signs-en.webp" width="680" alt="Signs of Start, their colours, and an icon that is changed">
+
+- Any app on the bar can have a picture of its own as the icon: right click, "Change icon…".
 - Dark and light, any accent, colours of windows, frosted or liquid glass, shadows.
 - Five steps of rounding, three densities, seven ways for panels to appear.
 - Profiles: all of the look is kept and put on with one click.

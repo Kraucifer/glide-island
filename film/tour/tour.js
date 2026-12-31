@@ -88,7 +88,7 @@ function layer(c, v, x, y, a = 1, over) {
     c.drawImage(v.pic, x, y, v.at[2], v.at[3]);
     for (const s of v.sprites) {
         let [sx, sy, w, h] = s.at; const o = over?.(s) || {};
-        const z = o.z ?? 1; c.drawImage(s.pic, x + sx + w * (1 - z) / 2, y + sy + h * (1 - z) + (o.y ?? 0), w * z, h * z);
+        const z = o.z ?? 1; if (o.draw) o.draw(c, x + sx, y + sy + (o.y ?? 0), w * z, h * z); else c.drawImage(s.pic, x + sx + w * (1 - z) / 2, y + sy + h * (1 - z) + (o.y ?? 0), w * z, h * z);
     }
     c.restore();
 }
@@ -124,6 +124,58 @@ function pointer(c, t, marks, z = 1) {
     c.save(); c.globalAlpha *= clamp((t - marks[0][0]) * 6) * clamp((last[0] - t) * 6); cursor(c, x, y, z, clamp(press)); c.restore();
 }
 
+// ---- The signs of Start -------------------------------------------------------------------------
+// Read from the file the program has them in, see `crates/shell/src/sign.rs`.
+let SIGNS; const strips = {};
+function strip(name) {
+    if (strips[name]) return strips[name];
+    const b = SIGNS, two = p => b[p] | b[p + 1] << 8; let p = 2;
+    for (let n = two(0); n--;) {
+        const l = b[p], found = String.fromCharCode(...b.subarray(p + 1, p + 1 + l)); p += 1 + l; const size = two(p) + two(p + 2) * 65536; p += 4;
+        if (found !== name) { p += size; continue; }
+        const ms = two(p), parts = b[p + 4], count = two(p + 5), last = Array.from({ length: parts * 2 }, () => []); p += 7;
+        const number = () => { let v = 0, by = 0, c; do { c = b[p++]; v += (c & 127) * 2 ** by; by += 7; } while (c > 127); return v % 2 ? -(v - 1) / 2 - 1 : v / 2; };
+        const path = z => {
+            const head = b[p++];
+            if (head !== 255) {
+                if (!(head & 128)) last[z] = Array.from({ length: head & 127 }, () => null);
+                last[z] = last[z].map(f => { if (!f) { f = new Array(two(p) * 2).fill(0); p += 2; } const step = [0, 0]; return f.map((v, j) => v + (step[j & 1] += number())); });
+            }
+            return last[z];
+        };
+        const keys = Array.from({ length: count }, () => { const t = two(p) / 10; p += 2; return [t, Array.from({ length: parts }, (_, n) => { const a = b[p++] / 255, shape = path(n * 2), clip = path(n * 2 + 1); return { a, shape, clip }; })]; });
+        return strips[name] = { ms, keys };
+    }
+}
+/** The shapes of a movement `t` milliseconds after its start. */
+function figure(name, t) {
+    const { keys } = strip(name); let i = keys.length - 1; while (i && keys[i][0] > t) i--;
+    const a = keys[i], b = keys[i + 1]; if (!b) return a[1];
+    const k = clamp((t - a[0]) / Math.max(b[0] - a[0], .001)), same = (x, y) => x.length === y.length && x.every((f, n) => f.length === y[n].length);
+    if (!a[1].every((q, n) => same(q.shape, b[1][n].shape) && same(q.clip, b[1][n].clip))) return k > .999 ? b[1] : a[1];
+    const both = (x, y) => x.map((f, n) => f.map((v, j) => mix(v, y[n][j], k)));
+    return a[1].map((q, n) => ({ a: mix(q.a, b[1][n].a, k), shape: both(q.shape, b[1][n].shape), clip: both(q.clip, b[1][n].clip) }));
+}
+const TONES = { violet: ['#e2dcff', '#9d8cff', '#6f4ee6'], coral: ['#ffdccf', '#ff7d5c', '#cf4426'], mint: ['#b8f4e5', '#2fd0b0', '#0a987f'], light: ['#a38cff', '#7043e0', '#4a1fb0'],
+    dusk: ['#a690ff', '#e08ad6', '#ffb795'], ocean: ['#a5edff', '#56a0ff', '#6f62ff'], sunset: ['#ffdc93', '#ff8f62', '#e25aa2'], white: ['#ffffff', '#f1ecff', '#d9ceff'] };
+const outline = f => { const p = new Path2D; for (const q of f) { for (let i = 0; i < q.length; i += 2) i ? p.lineTo(q[i] / 8, q[i + 1] / 8) : p.moveTo(q[0] / 8, q[1] / 8); p.closePath(); } return p; };
+/** A sign in the middle of `cx, cy`: `name` is its movement, such as `H2.appear`. */
+function sign(c, name, t, cx, cy, size, tones, a = 1) {
+    if (a <= .004) return;
+    c.save(); c.translate(cx, cy); c.scale(size * 1.12 / 700, size * 1.12 / 700); c.translate(-350, -350); const base = c.globalAlpha * a;
+    const f = c.createLinearGradient(150, 40, 540, 650); tones.forEach((v, i) => f.addColorStop(i / 2, v)); c.fillStyle = f;
+    for (const q of figure(name, t)) { if (q.a < .004 || !q.shape.length) continue; c.save(); c.globalAlpha = base * q.a; if (q.clip.length) c.clip(outline(q.clip)); c.fill(outline(q.shape)); c.restore(); }
+    c.restore();
+}
+/** The sign of the program on its tile: comes up, and moves once more `again` seconds later. */
+function logo(c, t, cx, cy, size, again = 1.7) {
+    const e = spring(t, .7, .16); if (t <= 0) return; const w = size * mix(.6, 1, e), r = [cx - w / 2, cy - w / 2, w, w];
+    c.save(); c.globalAlpha *= clamp(t * 4); c.shadowColor = 'rgba(20,8,60,.55)'; c.shadowBlur = size * .22 * c.getTransform().a; c.shadowOffsetY = size * .07;
+    const f = c.createLinearGradient(cx - w * .22, r[1], cx + w * .22, r[1] + w); f.addColorStop(0, '#9d84ff'); f.addColorStop(.55, '#7748e4'); f.addColorStop(1, '#4f28b0'); c.fillStyle = f; round(c, r, w * .26); c.fill();
+    c.shadowColor = 'transparent'; c.lineWidth = 1.5; c.strokeStyle = 'rgba(255,255,255,.28)'; round(c, [r[0] + 1, r[1] + 1, w - 2, w - 2], w * .26); c.stroke();
+    if (t > .2) t < again ? sign(c, 'H2.appear', (t - .2) * 560, cx, cy, w * .72, TONES.white) : sign(c, 'H2.hover', (t - again) * 460, cx, cy, w * .72, TONES.white); c.restore();
+}
+
 // ---- The bar ------------------------------------------------------------------------------------
 const PILLS = { code: 'bar/pill', music: 'pill-music', toast: 'pill-toast', timer: 'pill-timer:590' };
 /** The islands; `pill` is [what, from when]… and the camera may stand anywhere. */
@@ -156,9 +208,15 @@ function bar(c, look, t, o = {}) {
         const mine = !sp.key.startsWith('dot:'), k = mine ? n++ : n, e = spring(t - (o.from ?? -9) - .25 - k * .05, .5, .2);
         const near = o.near !== undefined && mine ? Math.exp(-((((sp.at[0] + a + sp.at[2] / 2) - o.near) / 46) ** 2)) * (o.nearness ?? 1) : 0;
         const hop = o.hop && sp.key.includes(o.hop[0]) && mine ? Math.abs(Math.sin(clamp((t - o.hop[1]) / .9) * Math.PI * 2)) * 13 * (1 - clamp((t - o.hop[1]) / .9)) : 0;
-        return { z: Math.max(0, e) * (1 + near * .42), y: -hop - near * 2 };
+        return { z: Math.max(0, e) * (1 + near * .42), y: -hop - near * 2, draw: own(look, sp, o.sign ?? {}, t) };
     });
     return spots;
+}
+/** Start has the sign of the program, not the picture from the layer; another app may get an icon of its own. */
+function own(look, sp, o, t) {
+    if (sp.key.startsWith('dot:')) return;
+    if (sp.key.includes('start')) return (c, x, y, w, h) => sign(c, o.name ?? 'H2.rest', o.t ?? 0, x + w / 2, y + h / 2, w, TONES[o.tones ?? look]);
+    return o.icon?.(sp);
 }
 function waves(c, look, v, x, y, t, a) {
     if (!v.wave) return;
@@ -204,10 +262,18 @@ const DOC = [250, 156, 1100, 34 + 1100 * 972 / 1920];
 // ---- Words and camera ---------------------------------------------------------------------------
 function words(t, from, to, title, sub, where = 'top', ink = [255, 255, 255]) {
     const q = spring(t - from, .7, .04), a = clamp((t - from) * 3) * (1 - smooth((t - to) / .3)); if (a <= 0 || t < from) return;
-    g.save(); g.globalAlpha = a; const [cx, cy, big, small, gap] = { top: [OW / 2, 98, 60, 30, 48], middle: [OW / 2, 560, 120, 38, 72], side: [120, 500, 60, 30, 50] }[where], y = cy + (1 - q) * 34;
+    g.save(); g.globalAlpha = a; const [cx, cy, big, small, gap] = { top: [OW / 2, 98, 60, 30, 48], middle: [OW / 2, 640, 120, 38, 72], centre: [OW / 2, 520, 64, 32, 54], side: [120, 500, 60, 30, 50] }[where], y = cy + (1 - q) * 34;
     g.textAlign = where === 'side' ? 'left' : 'center';
     g.shadowColor = `rgba(0,0,0,${.45 * ink[0] / 255})`; g.shadowBlur = 28; g.fillStyle = `rgb(${ink})`; g.font = `650 ${big}px ${FONT}`; title.split('\n').forEach((l, i, all) => g.fillText(l, cx, y - (all.length - 1 - i) * big * 1.15));
     g.font = `400 ${small}px ${FONT}`; g.fillStyle = `rgba(${ink},.86)`; sub.split('\n').forEach((l, i) => g.fillText(l, cx, y + gap + i * small * 1.35)); g.restore();
+}
+/** A word about what is on the screen, readable on anything. */
+function chip(t, from, to, title, sub = '', y = 92) {
+    const q = spring(t - from, .5, .08), a = clamp((t - from) * 5) * (1 - smooth((t - to) / .25)); if (t < from || a <= 0) return;
+    g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.font = `600 38px ${FONT}`; let w = g.measureText(title).width; g.font = `400 26px ${FONT}`; w = Math.max(w, sub ? g.measureText(sub).width : 0) + 84;
+    const h = sub ? 118 : 78, r = [OW / 2 - w / 2, y - h / 2 + (1 - q) * 26, w, h]; g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 40; g.shadowOffsetY = 12; g.fillStyle = 'rgba(19,14,38,.88)'; round(g, r, 34); g.fill();
+    g.shadowColor = 'transparent'; g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.16)'; round(g, r, 34); g.stroke();
+    g.fillStyle = '#fff'; g.font = `600 38px ${FONT}`; g.fillText(title, OW / 2, r[1] + (sub ? 50 : 52)); if (sub) { g.fillStyle = 'rgba(255,255,255,.8)'; g.font = `400 26px ${FONT}`; g.fillText(sub, OW / 2, r[1] + 91); } g.restore();
 }
 /** Camera marks: [time, x and y of the middle, how close]. */
 function camera(t, marks) {
@@ -227,9 +293,9 @@ function world(t, marks, look, draw) {
 const at = (key, name, look = 'violet') => { const s = sets[look][key].spots.find(s => s.name === name); return s ? [s.at[0] + s.at[2] / 2, s.at[1] + s.at[3] / 2] : [0, 0]; };
 const seat = (key, x) => { const v = sets.violet[key]; return [x ?? (W - v.at[2]) / 2, BAR - 14 - v.at[3]]; };
 const SCENES = [
-    ['intro', 4.2, t => {
-        world(t, [[0, 800, 450, 1.12], [4.2, ...WIDE]], 'violet', c => bar(c, 'violet', t, { from: .5 }));
-        words(t, .9, 3.8, 'Glide Island', say('A living bar for Windows 11', 'Живая панель для Windows 11'), 'middle');
+    ['intro', 4.6, t => {
+        world(t, [[0, 800, 450, 1.12], [4.6, ...WIDE]], 'violet', c => bar(c, 'violet', t, { from: .5 }));
+        g.save(); g.globalAlpha = 1 - smooth((t - 4.2) / .3); logo(g, t - .4, OW / 2, 372, 250, 2.5); g.restore(); words(t, .9, 4.2, 'Glide Island', say('A living bar for Windows 11', 'Живая панель для Windows 11'), 'middle');
     }],
     ['island', 9.4, t => {
         world(t, [[0, ...WIDE], [1.4, ...WIDE], [2.5, 800, 800, 2.5], [5.5, 800, 800, 2.5], [6.5, ...WIDE]], 'violet', c => {
@@ -242,6 +308,8 @@ const SCENES = [
             pointer(c, t, [[5.4, 1040, 640], [6.2, s.pill[0] + s.pill[2] / 2, 858, 1], [7.2, 560, 420], [8.6, x + 280, y + 170, 1], [9.3, x + 330, y + 210]]);
         });
         words(t, .15, 1.9, say('One island for everything', 'Один остров на всё'), say('Music, messages, timers and codes', 'Музыка, сообщения, таймеры и коды'));
+        chip(t, 2.45, 3.5, say('Music with a live wave', 'Музыка с живой волной')); chip(t, 3.7, 4.9, say('A message comes, its neighbours stay', 'Пришло сообщение, соседи на месте')); chip(t, 5.1, 6.1, say('A timer counts down', 'Таймер идёт прямо на панели'));
+        chip(t, 7.0, 9.0, say('A click opens the home panel', 'Щелчок открывает главную панель'), say('Player, timers, clipboard, notifications', 'Плеер, таймеры, скопированное, уведомления'));
     }],
     ['looks', 7.6, t => {
         const steps = [['violet', -9], ['coral', 1.9], ['mint', 3.3], ['light', 4.7]]; let i = 3; while (i && t < steps[i][1]) i--;
@@ -262,7 +330,7 @@ const SCENES = [
             else panel(c, 'violet', 'start', x, y, t, .5, 9);
             pointer(c, t, [[0, 1000, 700], [.4, s.apps[0] + 27, 858, 1], [1.7, ...spot, 1], [2.2, spot[0] + 60, spot[1] + 40]]);
         });
-        words(t, .15, 1.9, say('Start that understands you', '«Пуск», который понимает'), say('Programs, files, sums, commands', 'Программы, файлы, расчёты, команды'));
+        words(t, .15, 1.9, say('Start that understands you', '«Пуск», который понимает'), say('Programs, files, sums, commands', 'Программы, файлы, расчёты, команды')); chip(t, 3.0, 5.9, say('Type “timer 10”', 'Наберите «timer 10»'), say('Enter, and it is on the island', 'Enter, и таймер уже на острове'));
     }],
     ['tasks', 7.2, t => {
         const [x, y] = [860, BAR - 14 - 730], find = 'widget-system';
@@ -270,7 +338,7 @@ const SCENES = [
             const s = bar(c, 'violet', t); panel(c, 'violet', find, x, y, t, .45, 6.8, { crop: 1 });
             pointer(c, t, [[0, 900, 620], [.4, s['bar/memory'][0] + 70, 858, 1], [2.2, x + 150, y + 150], [3.4, x + 420, y + 160], [4.6, x + 300, y + 440], [5.6, x + 210, y + 470], [6.6, x + 280, y + 520]]);
         });
-        words(t, .15, 1.9, say('A task manager\nof its own', 'Свой\nдиспетчер задач'), say('Load, search,\nend a task in two clicks', 'Нагрузка, поиск,\nснятие задачи в два клика'), 'side');
+        words(t, .15, 1.9, say('A task manager\nof its own', 'Свой\nдиспетчер задач'), say('Load, search,\nend a task in two clicks', 'Нагрузка, поиск,\nснятие задачи в два клика'), 'side'); chip(t, 2.7, 4.0, say('Processor, memory, disk, network', 'Процессор, память, диск и сеть'), '', 990); chip(t, 4.6, 6.4, say('What loads the computer', 'Видно, что нагружает компьютер'));
     }],
     ['magnifier', 7.4, t => {
         const p0 = [560, 470], shake = t > 1.9 && t < 2.75, open = inout(t, 2.6, 6.6, .45, .25);
@@ -290,7 +358,7 @@ const SCENES = [
             }
             c.save(); c.globalAlpha = clamp((t - .5) * 5) * clamp((7.3 - t) * 6); cursor(c, x, y, 1.3); c.restore();
         });
-        words(t, .15, 2.2, say('Shake the mouse: a magnifier opens', 'Встряхните мышь: откроется лупа'), say('Or a large pointer, as on a Mac', 'Или большой указатель, как на Mac'));
+        words(t, .15, 2.2, say('Shake the mouse: a magnifier opens', 'Встряхните мышь: откроется лупа'), say('Or a large pointer, as on a Mac', 'Или большой указатель, как на Mac')); chip(t, 3.5, 6.2, say('Anything small, up close', 'Мелкое становится крупным'), say('It closes when the mouse rests', 'Закроется сама, когда мышь остановится'));
     }],
     ['snip', 13.2, t => {
         const inner = [DOC[0], DOC[1] + 34, DOC[2], DOC[3] - 34], sel = [inner[0] + 40, inner[1] + 14, inner[2] - 80, inner[3] - 30];
@@ -313,7 +381,7 @@ const SCENES = [
             // Words are chosen right in the picture, and copied.
             pointer(c, t, [[8.4, 700, 660], [9.4, 414, 561, 1], [9.95, 500, 561], [10.5, 588, 562], [11.3, 801, 762, 1], [12.3, 830, 700]]);
         });
-        words(t, .15, 1.6, say('Screenshots with an editor', 'Скриншотер с редактором'), say('Arrows, numbers, blur, search by picture, and text you can select', 'Стрелки, номера, размытие, поиск по картинке и текст, который можно выделить'));
+        words(t, .15, 1.6, say('Screenshots with an editor', 'Скриншотер с редактором'), say('Arrows, numbers, blur, search by picture, and text you can select', 'Стрелки, номера, размытие, поиск по картинке и текст, который можно выделить')); chip(t, 4.0, 7.9, say('Arrows, boxes, numbers, blur', 'Стрелки, рамки, номера, размытие'), '', 990); chip(t, 9.1, 12.2, say('Text in the picture can be copied', 'Текст на снимке можно скопировать'));
     }],
     ['clean', 6.0, t => {
         const [x, y] = [348, BAR - 14 - 680];
@@ -321,25 +389,25 @@ const SCENES = [
             bar(c, 'violet', t); panel(c, 'violet', 'settings-clean', x, y, t, .1, 5.6, { crop: 1 });
             pointer(c, t, [[1.4, 900, 700], [2.9, x + 780, y + 330], [3.6, x + 780, y + 400], [4.5, x + CLEAN[0], y + CLEAN[1], 1], [5.2, x + CLEAN[0] - 40, y + CLEAN[1] + 70]]);
         });
-        words(t, .15, 1.9, say('Cleaning', 'Очистка'), say('Caches, temporary files, crash reports', 'Кэши, временные файлы, отчёты о сбоях'));
+        words(t, .15, 1.9, say('Cleaning', 'Очистка'), say('Caches, temporary files, crash reports', 'Кэши, временные файлы, отчёты о сбоях')); chip(t, 2.8, 5.2, say('First it shows how much can be freed', 'Сначала видно, сколько освободится'), '', 990);
     }],
     ['widgets', 6.8, t => {
         const y = BAR - 14; world(t, [[0, ...WIDE], [1.8, ...WIDE], [2.8, 560, 480, 1.6], [4.0, 560, 480, 1.6], [5.1, 1240, 680, 1.9], [6.0, 1240, 680, 1.9], [6.7, ...WIDE]], 'violet', c => {
             panel(c, 'violet', 'weather-big', 150, y - 640, t, .15, 6.5, { crop: 1 }); panel(c, 'violet', 'widget-charge-color', 1070, y - 280, t, .35, 6.5); bar(c, 'violet', t, { charge: 1 });
         });
-        words(t, .15, 1.6, say('Weather, air, charge of devices', 'Погода, воздух, заряд устройств'), 'Logitech, SteelSeries, ASUS ROG, Razer, Corsair, HyperX, Elgato', 'top');
+        words(t, .15, 1.6, say('Weather, air, charge of devices', 'Погода, воздух, заряд устройств'), 'Logitech, SteelSeries, ASUS ROG, Razer, Corsair, HyperX, Elgato', 'top'); chip(t, 2.7, 4.0, say('Forecast, wind, quality of the air', 'Прогноз, ветер, качество воздуха'), '', 990); chip(t, 4.9, 6.2, say('Headset, mouse, gamepad', 'Наушники, мышь, геймпад'), say('Green, yellow, red', 'Зелёный, жёлтый, красный'));
     }],
     ['end', 5.0, t => {
-        const list = [['home', 40, 40], ['weather-big', 920, 20], ['widget-system', 1790, 60], ['settings-look', -330, 640], ['clips', 620, 660], ['start', 1470, 820], ['quick', -400, 110], ['calendar', 2380, 160], ['switcher:1', 280, 1270], ['games', 0, 0]].slice(0, 9);
+        const list = [['home', 40, 40], ['weather-big', 920, 20], ['widget-system', 1790, 60], ['settings-look', -330, 640], ['clips', 620, 660], ['start', 1470, 820], ['quick', -400, 110], ['calendar', 2380, 160], ['switcher:1', 280, 1270]];
         const z = mix(1.15, .62, smooth(t / 3.2)); g.save(); g.fillStyle = '#000'; g.fillRect(0, 0, OW, OH); g.drawImage(walls.violet.blur, -60, -30, OW + 120, OH + 60);
         g.translate(OW / 2, OH / 2); g.rotate(-.10); g.scale(z, z); g.translate(-1170, -880 - t * 12);
         list.forEach(([k, x, y], i) => { const v = sets.violet[k], e = spring(t - i * .06, .6, .08); if (e <= .01) return; g.save(); g.globalAlpha = clamp(e * 1.5); g.translate(x, y + (1 - e) * 80); const p = sets.violet.palette; g.fillStyle = rgba([...p.bottom.slice(0, 3), .82]); round(g, [0, 0, v.at[2], v.at[3]], 36); g.fill(); g.strokeStyle = rgba(p.rim); g.stroke(); g.clip(); layer(g, v, 0, 0); g.restore(); });
         g.restore(); const d = smooth((t - 1.7) / .8); g.fillStyle = `rgba(12,8,30,${.72 * d})`; g.fillRect(0, 0, OW, OH);
-        words(t, 2.0, 9, 'Glide Island', say('Free and open. A modification of Smooth by fursonek', 'Бесплатно и с открытым кодом. Модификация Smooth от fursonek'), 'middle');
+        logo(g, t - 1.9, OW / 2, 372, 230, 1.6); words(t, 2.0, 9, 'Glide Island', say('Free and open. A modification of Smooth by fursonek', 'Бесплатно и с открытым кодом. Модификация Smooth от fursonek'), 'middle');
         const out = smooth((t - 4.6) / .4); if (out > 0) { g.fillStyle = `rgba(0,0,0,${out})`; g.fillRect(0, 0, OW, OH); }
     }],
 ];
-// ---- Scenes of the short film -------------------------------------------------------------------
+// ---- More scenes -------------------------------------------------------------------
 /** The six dots by which islands put together are moved. */
 function dots(c, x, on, a) {
     c.save(); c.globalAlpha *= a; c.fillStyle = rgba(sets.violet.palette[on ? 'accent' : 'dim']);
@@ -354,7 +422,7 @@ const EXTRA = {
         const go = smooth((t - TAKE) / .75), far = smooth((t - HOLD - .1) / 1.5);
         const gx = mix(x0 + 554 * far, x0 + cpu + pill + 24, after), gy = BAR - 26 * far * (1 - after);
         world(t, [[0, ...WIDE], [.9, 800, 740, 1.28], [5.3, 800, 740, 1.28], [6.2, ...WIDE]], 'violet', c => {
-            const isle = (k, x, y = BAR) => { glass(c, 'violet', [x, y, w(k), 44], 22); layer(c, s[k], x, y); };
+            const isle = (k, x, y = BAR) => { glass(c, 'violet', [x, y, w(k), 44], 22); layer(c, s[k], x, y, 1, sp => ({ draw: own('violet', sp, {}, t) })); };
             isle('bar/cpu', mix(x0 + all + 12, x0, after)); isle('bar/pill', mix(x0 + all + cpu + 24, x0 + cpu + 12, after)); waves(c, 'violet', s['bar/pill'], mix(x0 + all + cpu + 24, x0 + cpu + 12, after), BAR, t, 1); isle('bar/apps', x0 + all + cpu + pill + 36);
             const centre = gx + all / 2, line = t > HOLD && t < LET ? (centre > x0 + all + cpu + 24 + pill / 2 ? x0 + all + cpu + pill + 30 : centre > x0 + all + 12 + cpu / 2 ? x0 + all + cpu + 18 : 0) : 0;
             glass(c, 'violet', [gx, gy, mix(net, all, one), 44], 22);
@@ -385,11 +453,148 @@ const EXTRA = {
         words(t, .15, 4.2, say('Notes and reminders', 'Заметки и напоминания'), say('A reminder can even shut the computer down', 'Напоминание может даже выключить компьютер'));
     },
 };
-/** Which part of a scene the short film shows, and how much faster. */
-const SHORT = [['intro', 0, 4.2, 1.15], ['island', 0, 9.4, 1.4], ['groups', 0, 6.3, 1], ['looks', 0, 7.6, 1.35], ['notes', 0, 4.4, 1], ['snip', 0, 8.4, 1.4], ['end', 0, 5, 1]];
-if (Q.has('short')) {
-    const full = Object.fromEntries(SCENES.map(s => [s[0], s[2]]));
-    SCENES.splice(0, SCENES.length, ...SHORT.map(([k, a, b, fast]) => [k, (b - a) / fast, t => (EXTRA[k] ?? full[k])(a + t * fast)]));
+/** One island taken out of its group again. */
+EXTRA.apart = t => {
+    const s = sets.violet, w = k => s[k].at[2], net = w('bar/status'), clock = w('bar/clock'), cpu = w('bar/cpu'), pill = w('bar/pill'), apps = w('bar/apps'), all = net + clock + 6, mid = BAR + 22;
+    const a0 = (W - (all + cpu + pill + apps + 36)) / 2, b0 = (W - (net + clock + cpu + pill + apps + 48)) / 2, TAKE = 1.0, DROP = 2.7;
+    const go = smooth((t - TAKE) / 1.4), q = spring(t - DROP, .5, .08), off = spring(t - TAKE - .15, .4, .08);
+    const cx = mix(mix(a0 + cpu + pill + 24 + 6 + net, a0 - clock * .35, go), b0, q), cy = BAR - 30 * smooth((t - TAKE) / .4) * (1 - q);
+    world(t, [[0, ...WIDE], [.8, 700, 740, 1.28], [3.0, 700, 740, 1.28], [3.8, ...WIDE]], 'violet', c => {
+        const isle = (k, x) => { glass(c, 'violet', [x, BAR, w(k), 44], 22); layer(c, s[k], x, BAR, 1, sp => ({ draw: own('violet', sp, {}, t) })); };
+        const x1 = mix(a0, b0 + clock + 12, q); isle('bar/cpu', x1); isle('bar/pill', x1 + cpu + 12); waves(c, 'violet', s['bar/pill'], x1 + cpu + 12, BAR, t, 1);
+        const g0 = x1 + cpu + pill + 24; glass(c, 'violet', [g0, BAR, mix(all, net, off), 44], 22); layer(c, s['bar/status'], g0 + 6 * (1 - off), BAR); isle('bar/apps', mix(a0 + all + cpu + pill + 36, b0 + clock + cpu + pill + net + 48, q));
+        if (t > TAKE + .5 && t < DROP) { c.fillStyle = rgba(s.palette.accent); round(c, [a0 - 8, BAR + 4, 3, 36], 1.5); c.fill(); }
+        if (t > TAKE) glass(c, 'violet', [cx, cy, clock, 44], 22, off); layer(c, s['bar/clock'], cx, cy);
+        if (t < TAKE + .1) pointer(c, t, [[.2, 700, 660], [TAKE, a0 + cpu + pill + 30 + net + clock / 2, mid, 1], [TAKE + .4, a0 + cpu + pill + 30 + net + clock / 2, mid]]);
+        else if (t < DROP) { c.save(); cursor(c, cx + clock / 2, cy + 22, 1, .6); c.restore(); } else pointer(c, t, [[DROP - .4, cx + clock / 2, mid - 8], [DROP, a0 + clock * .15, mid - 8, 1], [DROP + 1, 520, 640]]);
+    });
+    words(t, .15, 3.6, say('And come apart again', 'И так же разъединяются'), say('Any of them, with the mouse', 'Любой остров, просто мышью'));
+};
+/** The islands on their way from the foot of the screen to its edges: `go` for each, `hid` for each edge. */
+function around(c, t, go, hid) {
+    const s = sets.violet, u = k => s[`bar-upright/${k}`], names = ['memory', 'status', 'clock', 'pill', 'apps'], ws = names.map(k => s[`bar/${k}`].at[2]);
+    let x = (W - ws.reduce((a, b) => a + b + 12, -12)) / 2; const spots = {};
+    const to = { memory: ['system', 8, 60, 'left'], status: ['status', 8, H - 60 - 86 - 8 - 133, 'left'], clock: ['clock', 8, H - 60 - 86, 'left'], pill: ['pill', (W - s['bar/pill'].at[2]) / 2, 8, 'top'], apps: ['apps', W - 52, (H - 434) / 2, 'right'] };
+    const boxes = names.map((k, i) => { const [n, tx, ty, rim] = to[k], v = u(n), q = smooth(go(k)), h = hid(rim), arc = -Math.sin(q * Math.PI) * 60, b = [mix(x, tx, q) + (rim === 'left' ? -64 : rim === 'right' ? 64 : 0) * h, mix(BAR, ty, q) + arc + (rim === 'top' ? -64 : 0) * h, mix(ws[i], v.at[2], q), mix(44, v.at[3], q)]; x += ws[i] + 12; return [k, v, q, b]; });
+    for (const [k, v, q, b] of boxes) {
+        const flat = s[`bar/${k}`], over = sp => ({ draw: own('violet', sp, {}, t) }); glass(c, 'violet', b, 22); c.save(); round(c, b, 22); c.clip();
+        const put = (l, a) => { layer(c, l, b[0] + (b[2] - l.at[2]) / 2, b[1] + (b[3] - l.at[3]) / 2, a, over); if (l.wave) waves(c, 'violet', l, b[0] + (b[2] - l.at[2]) / 2, b[1] + (b[3] - l.at[3]) / 2, t, a); };
+        if (k === 'pill') put(flat, 1); else { put(flat, 1 - clamp(q * 2.4)); put(v, clamp(q * 2.4 - 1.4)); }
+        c.restore(); spots[k] = b;
+    }
+    return spots;
+}
+EXTRA.edges = t => {
+    const T = { apps: 1.0, memory: 2.5, status: 2.75, clock: 2.95, pill: 3.2 };
+    world(t, [[0, ...WIDE], [9, ...WIDE]], 'violet', c => {
+        const b = around(c, t, k => (t - T[k]) / 1.1, () => 0), a = b.apps;
+        if (t < 1.02) pointer(c, t, [[.2, 900, 600], [.95, a[0] + 22, a[1] + 22, 1], [1.4, a[0] + 22, a[1] + 22]]); else if (t < 2.1) { c.save(); cursor(c, a[0] + 22, a[1] + 26, 1, .6); c.restore(); } else pointer(c, t, [[1.8, W - 30, 259], [2.1, W - 30, 259, 1], [3.2, 1250, 520], [4.6, 1000, 560]]);
+    });
+    words(t, .15, 4.5, say('Put them at any edge', 'Ставьте к любому краю'), say('Of any screen, upright at the sides', 'Любого экрана: по бокам острова встают вертикально'), 'centre');
+};
+EXTRA.hide = t => {
+    const back = { left: [1.9, 3.1], right: [3.9, 5.1], top: [5.9, 7.0] };
+    world(t, [[0, ...WIDE], [9, ...WIDE]], 'violet', c => {
+        around(c, t, () => 1, rim => { const gone = smooth((t - .55) / .5), [a, b] = back[rim]; return gone * (1 - clamp(spring(t - a, .4, .06)) * (1 - smooth((t - b) / .4))); });
+        // The edge that was touched lights up for a moment.
+        for (const [rim, [a]] of Object.entries(back)) { const l = clamp((t - a + .15) * 6) * (1 - smooth((t - a - .15) / .4)); if (l > 0) { c.fillStyle = `rgba(190,170,255,${.8 * l})`; rim === 'top' ? c.fillRect(W / 2 - 110, 0, 220, 3) : c.fillRect(rim === 'left' ? 0 : W - 3, H / 2 - 110, 3, 220); } }
+        pointer(c, t, [[.3, 800, 640], [1.0, 700, 600], [1.8, 6, 450], [2.8, 30, 470], [3.8, W - 8, 450], [4.8, W - 34, 470], [5.8, 800, 4], [6.7, 810, 30], [7.6, 860, 560]]);
+    });
+    words(t, .15, 7.4, say('Hide them', 'Спрячьте их'), say('Touch the edge, and they come back', 'Коснитесь края, и острова появятся'), 'centre');
+};
+EXTRA.signs = t => {
+    const picks = [[1.3, 'H1', 1], [2.6, 'H3', 0], [3.9, 'H2', 0]], tints = [[4.9, 'dusk'], [5.6, 'ocean'], [6.3, 'sunset']], cards = ['H1', 'H2', 'H3'], X = i => 800 + (i - 1) * 270, Y = 380;
+    const now = picks.filter(p => t >= p[0]).pop() ?? [-9, 'H2', 0], tone = tints.filter(p => t >= p[0]).pop()?.[1] ?? 'violet', move = n => { const p = picks.filter(p => p[1] === n && t >= p[0]).pop(), d = p && (t - p[0]) * 1000; return p && d < 1500 ? [`${n}.open${p[2]}`, d < 900 ? d * .75 : Math.max(0, 1 - (d - 900) / 600) * 675] : [`${n}.appear`, Math.max(0, t - .35 - cards.indexOf(n) * .12) * 800]; };
+    const ICON = 7.6, tile = (tones, name) => (c, x, y, w, h) => { const q = spring(t - ICON, .5, .25), k = w * mix(.4, 1, q); const f = c.createLinearGradient(x, y, x + w, y + h); TONES[tones].forEach((v, i) => f.addColorStop(i / 2, v)); c.fillStyle = f; round(c, [x + (w - k) / 2, y + (h - k) / 2, k, k], k * .27); c.fill(); sign(c, name, 0, x + w / 2, y + h / 2, k * .74, TONES.white); };
+    world(t, [[0, ...WIDE], [6.9, ...WIDE], [7.5, 960, 800, 2.1], [9.0, 960, 800, 2.1], [9.6, ...WIDE]], 'violet', c => {
+        const out = 1 - smooth((t - 6.8) / .35);
+        const spots = bar(c, 'violet', t, { pill: [['music', -9]], sign: { name: now[1] === 'H2' && now[0] < 0 ? 'H2.rest' : move(now[1])[0], t: now[0] < 0 ? 0 : move(now[1])[1], tones: tone }, icon: 1 });
+        const seatOf = sets.violet['bar/apps'].sprites.filter(sp => !sp.key.startsWith('dot:')), swap = seatOf.find(sp => sp.key.includes('Notes')) ?? seatOf[seatOf.length - 3];
+        const at2 = [spots.apps[0] + swap.at[0], spots.apps[1] + swap.at[1], swap.at[2], swap.at[3]];
+        if (t > ICON) { c.save(); round(c, [at2[0] - 1, at2[1] - 1, at2[2] + 2, at2[3] + 2], 9); c.clip(); c.drawImage(walls.violet.blur, 0, 0, W, H); const p = sets.violet.palette; c.fillStyle = rgba(p.bottom); c.fillRect(at2[0] - 1, at2[1] - 1, at2[2] + 2, at2[3] + 2); c.restore(); tile('sunset', 'H1.rest')(c, ...at2); }
+        if (out > .01) { c.save(); c.globalAlpha = out;
+            cards.forEach((n, i) => { const e = spring(t - .15 - i * .1, .55, .12); if (e <= .01) return; const w = 230 * mix(.85, 1, e), r = [X(i) - w / 2, Y - w / 2, w, w]; glass(c, 'violet', r, 40, clamp(e * 1.6)); if (now[1] === n) { c.lineWidth = 2.5; c.strokeStyle = TONES[tone][1]; round(c, r, 40); c.stroke(); } sign(c, ...move(n), X(i), Y, 150, TONES[tone], clamp(e * 1.6)); });
+            ['violet', 'dusk', 'ocean', 'sunset', 'mint'].forEach((n, i) => { const e = spring(t - .5 - i * .05, .5, .2), x = 800 + (i - 2) * 58; if (e <= .01) return; const f = c.createLinearGradient(x - 16, 560 - 16, x + 16, 560 + 16); TONES[n].forEach((v, k) => f.addColorStop(k / 2, v)); c.fillStyle = f; c.beginPath(); c.arc(x, 560, 17 * e, 0, 7); c.fill(); if (n === tone) { c.lineWidth = 2; c.strokeStyle = '#fff'; c.beginPath(); c.arc(x, 560, 22, 0, 7); c.stroke(); } }); c.restore(); }
+        pointer(c, t, [[.7, 980, 660], [1.3, X(0) + 20, Y + 40, 1], [2.6, X(2) + 10, Y + 40, 1], [3.9, X(1) + 10, Y + 40, 1], [4.9, 744, 562, 1], [5.6, 802, 562, 1], [6.3, 860, 562, 1], [7.55, at2[0] + 14, at2[1] + 16, 1], [9.0, at2[0] + 40, at2[1] - 40]]);
+    });
+    words(t, .15, 6.7, say('Choose your sign', 'Выберите свой знак'), say('Three signs, their movements and colours', 'Три знака, их движения и цвета')); chip(t, 7.7, 9.3, say('Any app can have an icon of its own', 'Иконку любой программы можно сменить'));
+};
+EXTRA.clips = t => {
+    const [x, y] = seat('clips'), h = sets.violet.clips.at[3];
+    world(t, [[0, ...WIDE], [1.7, ...WIDE], [2.7, x + 300, y + 230, 1.7], [4.4, x + 300, y + 230, 1.7], [5.3, ...WIDE]], 'violet', c => { bar(c, 'violet', t); panel(c, 'violet', 'clips', x, y, t, .15, 5.1, { crop: 1 }); pointer(c, t, [[.8, 900, 700], [2.4, x + 240, y + 190], [3.6, x + 250, y + 290], [4.8, x + 300, y + h - 120]]); });
+    words(t, .15, 1.6, say('All you have copied', 'Всё, что вы скопировали'), say('Texts, pictures, files', 'Тексты, картинки, файлы')); chip(t, 2.6, 4.9, say('Search, and pin what you need', 'Ищите и закрепляйте нужное'), say('Sign-in codes are not written to the disk', 'Коды входа не пишутся на диск'), 970);
+};
+
+// ---- The film about screenshots -----------------------------------------------------------------
+const PH = 800, PW = PH * 2400 / 1720, spot = (x, y) => [800 + (x - .5) * PW, 450 + (y - .5) * PH];
+function editor(c, im, a = 1, z = 1, bare = false) {
+    if (a <= .004) return; c.save(); c.globalAlpha *= clamp(a); c.translate(800, 450); c.scale(z, z); const k = c.getTransform().a;
+    if (!bare) { c.save(); c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 60 * k; c.shadowOffsetY = 20 * k; c.fillStyle = '#15161a'; round(c, [-PW / 2, -PH / 2, PW, PH], 14); c.fill(); c.restore(); }
+    round(c, [-PW / 2, -PH / 2, PW, PH], 14); c.clip(); c.drawImage(im, -PW / 2, -PH / 2, PW, PH); c.restore();
+}
+/** Pictures one after another: [from when, which]. */
+function turns(c, t, list) { let i = list.length - 1; while (i && t < list[i][0]) i--; if (i) editor(c, list[i - 1][1]); editor(c, list[i][1], i ? clamp((t - list[i][0]) / .16) : 1, 1, i > 0); }
+const MARKS = [[[.41, .155], [.6, .155], 'Marker', 'Маркер', 'Highlight what matters', 'Выделите главное'], [[.645, .155], [.8, .262], 'Arrow', 'Стрелка', 'Shift keeps it straight', 'Shift выравнивает её'], [[.178, .338], [.35, .462], 'Box', 'Прямоугольник', 'Any colour and width', 'Любой цвет и толщина'], [[.408, .338], [.582, .462], 'Oval', 'Круг', '', ''],
+    [[.81, .46], [.812, .462], 'Numbers', 'Номера', 'They count by themselves', 'Считают себя сами'], [[.16, .525], [.36, .525], 'Blur', 'Размытие', 'Paint over what others must not see', 'Закрасьте то, что нельзя показывать'], [[.49, .61], [.655, .61], 'Words', 'Текст', 'Right in the picture', 'Прямо на снимке']];
+const SNIP = [
+    ['title', 3.8, t => {
+        world(t, [[0, 800, 450, 1.1], [3.8, ...WIDE]], 'violet', c => bar(c, 'violet', t, { from: .3 }));
+        g.save(); g.globalAlpha = 1 - smooth((t - 3.4) / .3); logo(g, t - .3, OW / 2, 372, 230, 2.2); g.restore(); words(t, .7, 3.4, say('Screenshots', 'Скриншотер'), 'Glide Island · Win + Shift + S', 'middle');
+    }],
+    ['frame', 4.8, t => {
+        const inner = [DOC[0], DOC[1] + 34, DOC[2], DOC[3] - 34], sel = [inner[0] + 40, inner[1] + 14, inner[2] - 80, inner[3] - 30], q = smooth((t - 1.6) / 1.2), shot = spring(t - 3.2, .6, .08), r = [sel[0], sel[1], sel[2] * q, sel[3] * q];
+        world(t, [[0, ...WIDE], [9, ...WIDE]], 'violet', c => {
+            bar(c, 'violet', t); if (t < 3.8) windowed(c, DOC, spring(t - .1, .5, .05), (c, a, b, w) => page(c, a, b, w));
+            if (t > 1.1 && t < 3.2) { c.save(); c.beginPath(); c.rect(0, 0, W, H); if (q > 0) c.roundRect(...r, 6); c.fillStyle = `rgba(0,0,0,${.5 * clamp((t - 1.1) * 5)})`; c.fill('evenodd'); if (q > 0) { c.strokeStyle = '#fff'; c.lineWidth = 2; round(c, r, 6); c.stroke(); } c.restore(); }
+            if (shot > .01) editor(c, pics.snip[0], shot * 1.6, mix(.84, 1, shot)); const f = 1 - clamp((t - 3.2) / .35); if (t > 3.2 && f > 0) { c.fillStyle = `rgba(255,255,255,${.5 * f})`; c.fillRect(0, 0, W, H); }
+            pointer(c, t, [[.7, 980, 700], [1.6, sel[0], sel[1], 1], [2.9, sel[0] + sel[2], sel[1] + sel[3], 1], [4.4, 900, 520]]);
+        });
+        chip(t, .3, 2.9, say('Choose a part of the screen', 'Выделите часть экрана'), say('It is copied at once', 'Она сразу скопируется'), 100);
+    }],
+    ['marks', 11.6, t => {
+        const step = 1.55, n = Math.min(6, Math.floor(Math.max(0, t - .3) / step)), s = t - .3 - n * step, m = MARKS[n], q = smooth((s - .55) / .6), cam = [[0, ...WIDE]];
+        MARKS.forEach(([a, b], i) => { const [x, y] = spot((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + .04), at = .3 + i * step; cam.push([at + .5, x, y, 1.75], [at + step - .1, x, y, 1.75]); }); cam.push([11.5, ...WIDE]);
+        world(t, cam, 'violet', c => {
+            bar(c, 'violet', t); editor(c, pics.snip[n]); const [x0, y0] = spot(...m[0]), [x1, y1] = spot(...m[1]);
+            // The mark comes out from under the pointer.
+            if (q > 0) { c.save(); c.beginPath(); if (n === 4 || q >= 1) c.rect(0, 0, W, H); else c.rect(0, 0, mix(x0 - 14, x1 + 16, q), H); c.clip(); editor(c, pics.snip[n + 1], 1, 1, true); c.restore(); }
+            c.save(); c.globalAlpha = clamp(t * 4) * clamp((11.2 - t) * 5); const from = n ? spot(...MARKS[n - 1][1]) : [900, 520], go = smooth(s / .5); cursor(c, q > 0 ? mix(x0, x1, q) : mix(from[0], x0, go), q > 0 ? mix(y0, y1, q) : mix(from[1], y0, go), .8, q > 0 && q < 1 ? .6 : 0); c.restore();
+        });
+        const at = .3 + n * step; chip(t, at + .3, n === 6 ? 11 : at + step - .15, say(m[2], m[3]), say(m[4], m[5]), n < 5 ? 970 : 100);
+    }],
+    ['tools', 8.2, t => {
+        const p = pics.tool, [tx, ty] = spot(.5, .72);
+        world(t, [[0, ...WIDE], [.7, tx, ty, 1.7], [7.4, tx, ty, 1.7], [8.1, ...WIDE]], 'violet', c => {
+            bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [.95, p.colour], [2.75, pics.snip[7]], [3.05, p.layers], [4.2, p.layer3], [5.4, pics.snip[4]], [5.8, p.hint], [7.5, pics.snip[7]]]);
+            pointer(c, t, [[.2, 860, 600], [.9, ...spot(.309, .95), 1], [2.0, ...spot(.45, .79)], [3.0, ...spot(.643, .872), 1], [4.2, ...spot(.55, .697), 1], [5.0, ...spot(.56, .71)], [5.75, ...spot(.291, .872), 1], [7.4, ...spot(.3, .885)]], .85);
+        });
+        chip(t, .9, 2.7, say('Any colour', 'Любой цвет')); chip(t, 3.1, 5.2, say('Layers', 'Слои'), say('Move or remove any mark later', 'Любую пометку можно сдвинуть или убрать')); chip(t, 5.9, 7.6, say('A right click explains a tool', 'Правый щелчок объясняет инструмент'));
+    }],
+    ['text', 8.4, t => {
+        const [ax, ay] = spot(.24, .62), P = [.105, .666], E = [.283, .667];
+        world(t, [[0, ...WIDE], [2.6, ...WIDE], [3.5, ax, ay, 2], [7.4, ax + 60, ay + 40, 1.7], [8.3, ...WIDE]], 'violet', c => {
+            bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [.8, pics.tool.read], [3.0, pics.pick[0]], [4.5, pics.pick[1]], [4.9, pics.pick[2]], [5.2, pics.pick[3]], [5.5, pics.pick[4]]]);
+            pointer(c, t, [[.1, ...spot(.5, .7)], [.75, ...spot(.695, .872), 1], [2.0, ...spot(.6, .75)], [4.0, ...spot(...P)], [4.4, ...spot(...P), 1], [5.6, ...spot(...E), 1], [6.9, ...spot(.501, .953), 1], [8.0, ...spot(.55, .9)]], .9);
+        });
+        chip(t, .5, 2.7, say('Text in the picture is recognised', 'Текст на снимке распознаётся'), say('On your computer, without the internet', 'На вашем компьютере, без интернета')); chip(t, 3.5, 7.6, say('Choose words with the mouse', 'Выделите слова мышью'), say('And copy them', 'И скопируйте'));
+    }],
+    ['seek', 3.6, t => {
+        const [x, y] = spot(.66, .72); world(t, [[0, ...WIDE], [.8, x, y, 1.7], [2.8, x, y, 1.7], [3.5, ...WIDE]], 'violet', c => { bar(c, 'violet', t); turns(c, t, [[-1, pics.snip[7]], [1.0, pics.tool.seek]]); pointer(c, t, [[.1, 760, 560], [.95, ...spot(.732, .872), 1], [2.0, ...spot(.72, .74)], [3.2, ...spot(.72, .76)]], .85); });
+        chip(t, .7, 3.2, say('Search by picture', 'Поиск по картинке'), say('In Google or Yandex', 'В Яндексе или Google'));
+    }],
+    ['last', 4.2, t => {
+        world(t, [[0, ...WIDE], [4.2, 800, 450, 1.08]], 'violet', c => bar(c, 'violet', t)); logo(g, t - .1, OW / 2, 372, 230, 1.5); words(t, .3, 9, 'Glide Island', say('Screenshots are one part of it', 'Скриншотер уже внутри'), 'middle');
+        const out = smooth((t - 3.8) / .4); if (out > 0) { g.fillStyle = `rgba(0,0,0,${out})`; g.fillRect(0, 0, OW, OH); }
+    }],
+];
+/** Which scenes a film has: [name, from, to, how much faster]. */
+const FILMS = {
+    whole: [['intro', 0, 4.6], ['island', 0, 9.4], ['groups', 0, 6.3], ['apart', 0, 3.9], ['edges', 0, 4.8], ['hide', 0, 7.6], ['looks', 0, 7.6], ['signs', 0, 9.7], ['start', 0, 6.4], ['notes', 0, 4.4], ['clips', 0, 5.4], ['tasks', 0, 7.2], ['magnifier', 0, 7.4], ['snip', 0, 13.2, 1.15], ['clean', 0, 6.0], ['widgets', 0, 6.8], ['end', 0, 5]],
+    short: [['intro', 0, 4.6, 1.2], ['island', 0, 9.4, 1.4], ['groups', 0, 6.3, 1.1], ['edges', 0, 4.8, 1.15], ['hide', 0, 7.6, 1.35], ['looks', 0, 7.6, 1.4], ['signs', 0, 6.8, 1.3], ['snip', 0, 8.4, 1.5], ['end', 0, 5]],
+};
+{
+    const full = Object.fromEntries(SCENES.map(s => [s[0], s[2]])), film = Q.get('film') || 'whole';
+    SCENES.splice(0, SCENES.length, ...(film === 'snip' ? SNIP : FILMS[film].map(([k, a, b, fast = 1]) => [k, (b - a) / fast, t => (EXTRA[k] ?? full[k])(a + t * fast)])));
 }
 // The button on the page of cleaning.
 const CLEAN = [834, 142];
@@ -404,8 +609,10 @@ function draw(t) {
 async function ready() {
     for (const k in WALL) walls[k] = wall(WALL[k]);
     if (Q.has('page')) return;
+    SIGNS = new Uint8Array(await (await fetch('signs.bin')).arrayBuffer());
     await Promise.all(['violet', 'coral', 'mint', 'light'].map(set));
     pics.snip = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(i => load(`layers/snip${i}.png`)));
+    pics.tool = Object.fromEntries(await Promise.all(['colour', 'layers', 'layer3', 'seek', 'read', 'hint'].map(async k => [k, await load(`layers/tool-${k}.png`)])));
     pics.pick = await Promise.all([0, 1, 2, 3, 4].map(i => load(`layers/pick${i}.png`)));
 }
 const shot = async (t, type = 'image/jpeg', q = .93) => { draw(t); return cv.toDataURL(type, q).split(',')[1]; };

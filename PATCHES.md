@@ -52,10 +52,11 @@ What is not listed here works as in the original and is described in its [README
 
 - Shows what is pinned in the Start of Windows, with folders, tiles or a list, and "All apps" by letters. The window can be resized and placed.
 - Pinned programs can be put into coloured groups.
-- The Start button has seven signs made of islands, three ways of colouring and six ways of moving under the pointer.
+- The Start button has three signs made of mountains, islands and water. Each moves when it appears, under the pointer and on a click, and turns into another
+  shape while Start is open. Glass, a gradient or one colour; the accent of the theme or a colour of its own.
   Its menu has terminals as administrator, Windows settings and graphics software.
 - The list of apps no longer waits for `Export-StartLayout`, which could hang and doubled pinned apps.
-- The sign can have a background, and turns into menu lines, squares or a cross while Start is open.
+- The sign can have a background, light and a shadow.
 
 ## Look
 

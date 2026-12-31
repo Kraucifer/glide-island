@@ -1,7 +1,7 @@
-<p align="center"><img src="docs/media/glide-island.webp" width="100%" alt="Glide Island: the bar, its island, the panels in four colours, the task manager, the magnifier, screenshots and cleaning"></p>
+<p align="center"><img src="docs/media/glide-island.webp" width="100%" alt="Glide Island: the sign of the program, islands that join, stand at any edge and hide, colours, signs, search and screenshots"></p>
 <h1 align="center"><img src="crates/shell/res/logo.svg" width="36" height="36" align="absmiddle" alt=""> Glide Island</h1>
 <p align="center">A living bar for Windows 11: glass islands, one that changes with what is going on, and the everyday tools behind them.</p>
-<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/FEATURES.md">Everything it does, with pictures</a> · <a href="docs/media/short-en.mp4">A short film</a> · <a href="docs/media/tour-en.mp4">The whole tour</a></p>
+<p align="center"><b>English</b> · <a href="docs/ru/README.md">Русский</a> · <a href="docs/FEATURES.md">Everything it does, with pictures</a> · Films: <a href="docs/media/short-en.mp4">short</a>, <a href="docs/media/tour-en.mp4">the whole tour</a>, <a href="docs/media/snip-film-en.mp4">screenshots</a></p>
 
 > [!NOTE]
 > **Glide Island is an unofficial modification of [Smooth](https://github.com/fursonek/smooth) by [fursonek](https://github.com/fursonek).**
@@ -21,6 +21,19 @@ Rust, drawn by the compositor Windows itself uses. No browser engine in the inte
 The island in the middle shows what matters now: music with a live wave, a timer or an alarm, the next event, a message, a sign-in code to copy, a
 microphone in use. A click opens the home panel with the player, timers, to-dos, notifications and what you copied.
 
+### Join, move and take apart
+
+<img src="docs/media/groups-en.webp" width="100%" alt="One island is dropped onto another, the group is moved by its dots, and one is taken out again">
+
+Drop one island onto another and they are one. The group moves by the dots at its left end: a line shows its place, and the others wait until it is let go.
+Any of them comes out again with the mouse.
+
+### Any edge, and out of sight
+
+<img src="docs/media/edges-en.webp" width="100%" alt="Islands go to the left, the right and the top edge, hide, and come back when the edge is touched">
+
+Islands stand at any edge of any screen, upright at the sides. Every edge can hide: touch it with the pointer, and its islands come back.
+
 ### Your colours, your shape
 
 <img src="docs/media/looks-en.webp" width="100%" alt="The same panels in violet, coral, mint and a light theme">
@@ -28,12 +41,30 @@ microphone in use. A click opens the home panel with the player, timers, to-dos,
 Dark and light, any accent, glass with its refraction, depth and light, shadows, five steps of rounding, three densities. Separate islands, a dock or a
 full strip, at any edge of any screen. Up to four looks can be kept as profiles.
 
+### Signs and icons
+
+<img src="docs/media/signs-en.webp" width="100%" alt="Three signs for Start, their colours, and an app that gets another icon">
+
+Three signs for the Start button, each with its movements, in any colour. Any app on the bar can have an icon of its own.
+
 ### Start and search
 
 <img src="docs/media/start-en.webp" width="100%" alt="Start opens, timer 10 is typed, and the timer appears on the island">
 
 Programs, folders of pins, files, settings, sums, the web, and short commands such as `timer 10` or `alarm 7:30`. A right click on the Start
 button opens a terminal as administrator, the control panel and the software of the graphics card.
+
+### Notes and reminders
+
+<img src="docs/media/notes-en.webp" width="100%" alt="Reminders by days and a note with a checklist">
+
+Notes with checklists and pictures, reminders that understand "tomorrow 15:00", and islands of their own for both.
+
+### Clipboard
+
+<img src="docs/media/clips-en.webp" width="100%" alt="The history of what was copied">
+
+Texts, pictures and files with a search and pins. Sign-in codes are not written to the disk.
 
 ### A task manager of its own
 
@@ -53,6 +84,7 @@ A magnifier opens around the pointer. Or only the pointer grows, as on a Mac.
 
 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>: brush, marker, line, arrow, shapes, text, numbers, a brush that blurs, layers and undo. Text is recognised on
 your computer: point at it in the picture, drag over it and copy. A part of the picture can be searched for in Google or Yandex.
+[The film about screenshots](docs/media/snip-film-en.mp4).
 
 ### Cleaning
 
@@ -69,9 +101,7 @@ A forecast with wind, pressure and sun, air quality, a rain map, and the charge 
 ### And also
 
 - **Games** from Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net, Riot and Rockstar, with covers, size and time played.
-- **Clipboard** with pictures, search and pins. Text that looks like a key can be shown as dots.
 - **Alt+Tab** with live windows and a filter.
-- **Notes and reminders** in a window of their own.
 - **Shut down, restart or open a program** when a timer, an alarm or a reminder comes to its end.
 - **Calendar** with to-dos and `.ics` calendars, a clock, a calculator, a colour picker.
 - **Keyboard layouts**: an island, a hint on <kbd>Win</kbd>+<kbd>Space</kbd>, search among the languages.

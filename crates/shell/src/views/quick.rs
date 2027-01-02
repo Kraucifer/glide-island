@@ -37,7 +37,7 @@ pub(super) fn toggle_pin(key: String) -> Act {
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     let tip = tray_label(ui.st, i);
     let key = format!("{TRAY}{}", ui.st.tray[i].pin_key);
-    let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+    let s = ui.spot(q, &tip, q.h / 2.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
     // It can be pulled onto the bar, along it and off it.

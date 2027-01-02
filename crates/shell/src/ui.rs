@@ -69,7 +69,9 @@ pub mod g {
     pub const MIC: char = '\u{E720}';
     pub const SUN: char = '\u{E706}';
     pub const NIGHT: char = '\u{F08C}';
-    pub const TIMER: char = '\u{E916}';
+    pub const STOPWATCH: char = '\u{E916}';
+    pub const TIMER: char = smooth_compose::painter::HOURGLASS;
+    pub const ALARM: char = smooth_compose::painter::ALARM;
     pub const CLOCK: char = '\u{E823}';
     pub const CPU: char = '\u{E950}';
     pub const MEMORY: char = '\u{EEA0}';

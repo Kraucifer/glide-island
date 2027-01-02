@@ -45,6 +45,22 @@ pub struct Cargo {
     pub home: Rect,
     /// Where it goes when it is let go now, if anywhere.
     pub to: Option<Landing>,
+    /// Or the list of notifications, and whether it is over its other place.
+    pub notes: Option<bool>,
+    /// Where that is: on which screen, and where on the desktop.
+    pub aim: Option<(isize, Rect)>,
+}
+impl Cargo {
+    fn what(&self) -> What {
+        match (self.notes, self.icon) {
+            (Some(over), _) => What::Ferried(over),
+            (_, Some(i)) => What::Lifted(i),
+            _ => What::Carried(self.win),
+        }
+    }
+    fn target(&self) -> Option<(isize, Rect)> {
+        self.to.map(|l| (l.monitor, l.seen)).or(self.aim)
+    }
 }
 
 /// Which island a panel grows out of, if it does: only when the user wants the islands dynamic. Otherwise every panel
@@ -62,7 +78,7 @@ pub fn floats(st: &State, w: &What) -> bool {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Changes => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -639,12 +655,17 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        // A notification stands above the pill, or in the corner while something else is open there.
-        let pill = places.iter().find(|i| i.0 == Island::Pill).map(|i| i.1);
+        // A notification stands above the pill or the clock, or in the corner while something else is open there.
+        let isle = |i: Island| places.iter().find(|p| p.0 == st.cfg.bar.host(i).unwrap_or(i)).map(|p| p.1);
+        let pill = match st.cfg.alerts.place {
+            AlertPlace::Corner => None,
+            AlertPlace::Clock => isle(Island::Clock).or_else(|| isle(Island::Pill)),
+            _ => places.iter().find(|i| i.0 == Island::Pill).map(|i| i.1),
+        };
         let busy: Vec<Rect> = places.iter().map(|i| i.1).chain(floating(&panel, false).or_else(|| floating(&panel, true)).map(|p| rect_of(&p))).collect();
         let note_at = || {
             let s = views::size(st, &sh, cx.ctx, &What::Note);
-            let above = pill.filter(|_| st.cfg.alerts.place != AlertPlace::Corner).map(|p| layout::above(st, cx.ctx, p, s, 10.0));
+            let above = pill.map(|p| layout::above(st, cx.ctx, p, s, 10.0));
             above.filter(|r| !busy.iter().any(|b| b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom())).unwrap_or_else(|| layout::corner(st, cx.ctx, s))
         };
         // Pulled away from the bar, or put back: the same surface goes on.
@@ -754,12 +775,16 @@ impl Overlay {
     /// The picture of a carried window, if any of it is on this screen.
     fn card(&self, c: &Cargo) -> Option<Rect> {
         let (x, y) = self.point(c.at.0 - self.m.x, c.at.1 - self.m.y);
-        let (w, h) = if c.icon.is_some() { views::quick::LIFTED } else { views::widgets::PREVIEW };
+        let (w, h) = match c.what() {
+            What::Ferried(_) => views::home::FERRIED,
+            What::Lifted(_) => views::quick::LIFTED,
+            _ => views::widgets::PREVIEW,
+        };
         let r = rect(x - c.grip.0, y - c.grip.1, w, h);
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
     pub fn concerns(&self, c: &Cargo) -> bool {
-        c.to.is_some_and(|l| l.monitor == self.m.id) || self.card(c).is_some()
+        c.target().is_some_and(|t| t.0 == self.m.id) || self.card(c).is_some()
     }
     /// The pointer moves with a window, or without one again. Screens next to each other each show
     /// their part of the picture.
@@ -769,7 +794,7 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
-        let card = cargo.and_then(|c| Some((c.icon.map_or(What::Carried(c.win), What::Lifted), self.card(c)?)));
+        let card = cargo.and_then(|c| Some((c.what(), self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {
@@ -795,7 +820,7 @@ impl Overlay {
         }
 
         let k = self.scale;
-        let to = cargo.and_then(|c| c.to).filter(|l| l.monitor == self.m.id).map(|l| l.seen.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
+        let to = cargo.and_then(|c| c.target()).filter(|t| t.0 == self.m.id).map(|t| t.1.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
         match (to, &self.target) {
             (Some(to), t) => {
                 if t.is_none() {

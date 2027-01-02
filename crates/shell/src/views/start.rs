@@ -362,14 +362,17 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let tall = pad() + 48.0 + kinds + 12.0 + list + 12.0 + 20.0 + pad();
         return (w, if h > 0.0 { h } else { tall });
     }
-    // The same for the pins, all apps and a folder, so that going from one to another moves nothing: as tall as
-    // the pins and recent files, and room enough for a good part of all apps.
+    // Fit the visible grid or list. Keep a usable viewport for the full application list.
     let z = sizes(st);
-    let groups = plates(st, 100.0).1;
-    let rows = loose(st).len().div_ceil(z.cols).clamp((groups == 0.0) as usize, 3) as f32 * z.tile;
-    // Many groups are scrolled, so that Start does not fill the screen.
-    let pins = if groups > 0.0 { (groups + plate_gap() + rows).min(5.5 * z.tile) } else { rows };
-    let list = (pins + recent_height(st)).max(4.0 * z.tile);
+    let list = if st.start_all {
+        4.0 * z.tile
+    } else if open_folder(st).is_some() {
+        content(st).min(4.0 * z.tile)
+    } else {
+        let (cols, row) = cells(st);
+        let pins = above(st) + pin_rows(st, cols) as f32 * row;
+        pins.min(5.5 * z.tile) + recent_height(st)
+    };
     let (w, h) = (st.cfg.bar.start_w, st.cfg.bar.start_h);
     let tall = if h > 0.0 { h } else { pad() + 48.0 + 12.0 + HEADING + list + 8.0 + 40.0 + pad() };
     (if w > 0.0 { w } else { WIDTH }.min(ctx.w - 24.0), tall.min(ctx.h - 24.0))
@@ -501,7 +504,7 @@ fn whereabouts(st: &State, id: &str) -> Option<String> {
     file(&app.target).or_else(|| file(&app.place)).or_else(game)
 }
 /// A path without some of the folders in its middle, if it does not fit: the drive and the end say the most.
-fn shortened(path: &str, fits: impl Fn(&str) -> bool) -> String {
+pub(super) fn shortened(path: &str, fits: impl Fn(&str) -> bool) -> String {
     if fits(path) {
         return path.into();
     }
@@ -1042,6 +1045,21 @@ fn results(ui: &mut Ui, mut a: Rect) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn start_fits_visible_pins_and_respects_manual_size() {
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: 0, accent: None });
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920., h: 1080., loose: false, slim: 0. };
+        st.cfg.bar.start_folded = false;
+        st.cfg.bar.start_pins = Some(vec!["a".into()]);
+        let h = size(&st, ctx).1;
+        let n = cells(&st).0;
+        st.cfg.bar.start_pins = Some((0..=n).map(|i| i.to_string()).collect());
+        assert_eq!(size(&st, ctx).1, h + cells(&st).1);
+        st.cfg.bar.start_h = 520.;
+        assert_eq!(size(&st, ctx).1, 520.);
+        st.start_all = true;
+        assert_eq!(size(&st, ctx).1, 520.);
+    }
     #[test]
     fn long_paths_lose_their_middle() {
         let p = r"C:\Program Files\Some Maker\App\bin\app.exe";

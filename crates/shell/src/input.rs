@@ -60,6 +60,13 @@ pub enum Grab {
         bar: bool,
         to: TrayTo,
     },
+    /// The list of notifications held by its heading: where the pointer was, and whether it is over its other place,
+    /// once it has moved.
+    Notes {
+        x: f32,
+        y: f32,
+        over: Option<bool>,
+    },
     /// A pin of Start being moved, on this surface; what and where are in the state.
     StartPin(Slot),
     Island(Island),
@@ -154,27 +161,57 @@ const TAKE_DRAG: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrayTo {
     Stay,
-    /// It is pinned among the others.
+    /// It stays on the island it is on, and only changes places with the others there.
     Bar,
-    /// So it is, and all of them go into that island, in front of what is there or after it.
+    /// It alone goes into that island, in front of what is there or after it.
     Into(Island, bool),
+    /// It gets an island of its own here, at this edge of the screen.
+    Alone(smooth_core::config::Rim),
     Off,
 }
-/// `over` is the island under the pointer and which half of it, `own` the one the pinned icons are in.
-fn tray_to(over: Option<(Island, bool)>, own: Island, strip: bool, panel: bool, from_bar: bool) -> TrayTo {
+/// `over` is the island under the pointer and which half of it, `own` the one this icon is on, if it is pinned.
+/// `edge` is the edge of the screen it is at.
+fn tray_to(over: Option<(Island, bool)>, own: Option<Island>, edge: Option<smooth_core::config::Rim>, panel: bool, from_bar: bool) -> TrayTo {
     match over {
-        _ if panel => {
-            if from_bar {
-                TrayTo::Off
-            } else {
-                TrayTo::Stay
-            }
-        }
-        Some((i, first)) if i != own && i != Island::Apps => TrayTo::Into(i, first),
-        Some(_) => TrayTo::Bar,
-        None if strip => TrayTo::Bar,
-        None if from_bar => TrayTo::Off,
-        None => TrayTo::Stay,
+        _ if panel && from_bar => TrayTo::Off,
+        _ if panel => TrayTo::Stay,
+        Some((i, _)) if own == Some(i) => TrayTo::Bar,
+        // The row of programs takes nothing in: beside it then.
+        Some((Island::Apps, _)) => TrayTo::Alone(edge.unwrap_or_default()),
+        Some((i, first)) => TrayTo::Into(i, first),
+        None => match edge {
+            Some(r) => TrayTo::Alone(r),
+            None if from_bar => TrayTo::Off,
+            None => TrayTo::Stay,
+        },
+    }
+}
+/// The edge a place is at, if it is at one. In a corner that of the bar comes first.
+fn edge_at(ctx: crate::ui::Ctx, own: smooth_core::config::Rim, x: f32, y: f32) -> Option<smooth_core::config::Rim> {
+    use smooth_core::config::Rim;
+    let far = |r: Rim| match r {
+        Rim::Bottom => ctx.h - y,
+        Rim::Top => y,
+        Rim::Left => x,
+        Rim::Right => ctx.w - x,
+    };
+    let near = |r: &Rim| far(*r) < crate::layout::STRIP;
+    Some(own).filter(near).or_else(|| Rim::ALL.iter().copied().filter(near).min_by(|a, b| far(*a).total_cmp(&far(*b))))
+}
+/// Where along the bar an icon gets an island of its own: between the two it was let go at, or where there is room
+/// right there. Over an island it goes to the nearer end of it.
+fn tray_gap(all: &[(f32, f32)], x: f32) -> f32 {
+    let x = match all.iter().find(|s| x >= s.0 && x <= s.1) {
+        Some((a, b)) if x < (a + b) / 2.0 => a - 1.0,
+        Some((_, b)) => b + 1.0,
+        None => x,
+    };
+    let left = all.iter().map(|s| s.1).filter(|b| *b <= x).fold(f32::NEG_INFINITY, f32::max);
+    let right = all.iter().map(|s| s.0).filter(|a| *a >= x).fold(f32::INFINITY, f32::min);
+    if right - left < 48.0 {
+        (left + right) / 2.0
+    } else {
+        x
     }
 }
 /// A click on a preview may be a hurried one.
@@ -357,7 +394,7 @@ impl App {
                         // An earlier press does not count.
                         util::pressed(VK_ESCAPE);
                         self.grab = Grab::Window;
-                        self.shown.cargo = Some(Cargo { win, icon: None, at: self.last, grip: (px - r.x, py - r.y), home, to: None });
+                        self.shown.cargo = Some(Cargo { win, icon: None, at: self.last, grip: (px - r.x, py - r.y), home, to: None, notes: None, aim: None });
                         self.haul();
                     }
                     _ => {}
@@ -395,6 +432,11 @@ impl App {
                 }
             }
             Grab::Tray { .. } => self.drag_tray(n, x, y),
+            Grab::Notes { x: px, y: py, over } => {
+                if over.is_some() || (x - px).hypot(y - py) > APP_DRAG {
+                    self.drag_notes(n, x, y);
+                }
+            }
             Grab::StartPin(slot) => {
                 let slot = *slot;
                 self.drag_start(n, slot, x, y);
@@ -587,7 +629,7 @@ impl App {
 
     /// The window on the pointer follows it, and where it would go is marked.
     pub fn haul(&mut self) {
-        let Some(mut c) = self.shown.cargo.filter(|c| c.icon.is_none()) else { return };
+        let Some(mut c) = self.shown.cargo.filter(|c| c.icon.is_none() && c.notes.is_none()) else { return };
         // The keyboard belongs to another program, so nobody tells us about its keys.
         self.later(Tick::Haul, 60);
         if util::pressed(VK_ESCAPE) || !wins::exists(c.win) {
@@ -634,7 +676,7 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
-        let near = hit.and_then(|h| if let Slot::Bar(i) = h.1 { Some(i) } else { None }).filter(|i| self.is_island(n, Slot::Bar(*i)) && self.st.cfg.bar.members(*i).len() > 1);
+        let near = hit.and_then(|h| if let Slot::Bar(i) = h.1 { Some(i) } else { None }).filter(|i| self.is_island(n, Slot::Bar(*i)) && crate::views::bar::has_handle(&self.st, *i));
         if near != self.st.near {
             self.st.near = near;
             self.dirty |= topic::VIEW;
@@ -700,6 +742,7 @@ impl App {
             Some(crate::ui::Spot { act: Act::ResizeStart(e), .. }) => self.resize_pointer(*e),
             Some(crate::ui::Spot { act: Act::ResizeShelf | Act::ResizeApps(_), .. }) => win::Pointer::Across,
             Some(crate::ui::Spot { act: Act::Open(What::Menu(Menu::Together(_))), .. }) => win::Pointer::All,
+            Some(crate::ui::Spot { act: Act::Open(What::Menu(Menu::Isle(i))), .. }) if i.tray() => win::Pointer::All,
             _ => win::Pointer::Arrow,
         });
         // Pointing chooses in the switcher only after the cursor has moved.
@@ -881,6 +924,12 @@ fn nearest_rim(ctx: crate::ui::Ctx, (x, y): (f32, f32), was: Option<smooth_core:
     let rim = Rim::ALL.iter().copied().min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or_default();
     let (a, b) = crate::layout::edge_of(ctx, rim);
     (rim, ((if rim.side() { y } else { x } - a) / (b - a).max(1.0)).clamp(0.0, 1.0))
+}
+
+/// Whether the list of notifications, let go at this point, goes to the island at `r`: on it or near it, unless the
+/// point is `still` on the panel the list came from.
+fn notes_land(r: Rect, still: bool, x: f32, y: f32) -> bool {
+    !still && r.inset(-80.0, -140.0).contains(x, y)
 }
 
 /// What pointing at a button of the bar opens by itself: the calendar at the date, the clock at the time, the
@@ -1080,7 +1129,7 @@ impl App {
             win::focus(h);
         }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
-        if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_) | Act::Dial(_) | Act::Slide(Slide::Alarm)) {
+        if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_) | Act::StopwatchOpen | Act::Dial(_) | Act::Slide(Slide::Alarm)) {
             self.keep_open(h);
         }
         match slot {
@@ -1113,6 +1162,10 @@ impl App {
                 let at = self.screens[n].surface(slot).map_or(rect(x, y, 1.0, 1.0), |s| s.rect);
                 self.hide_tip();
                 Grab::Shelf { x, at, moved: false }
+            }
+            (Act::MoveNotes, Button::Left) if !matches!(slot, Slot::Menu | Slot::Side) => {
+                self.hide_tip();
+                Grab::Notes { x, y, over: None }
             }
             (Act::ResizeShelf, Button::Left) => {
                 let all = self.screens[n].surface(slot).map_or(900.0, |s| s.rect.w);
@@ -1178,7 +1231,7 @@ impl App {
             _ => {
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     if let Slot::Bar(i) = slot {
-                        self.st.gripped = Some(i).filter(|i| self.is_island(n, slot) && self.st.cfg.bar.members(*i).len() > 1);
+                        self.st.gripped = Some(i).filter(|i| self.is_island(n, slot) && crate::views::bar::has_handle(&self.st, *i));
                         self.dirty |= if self.st.gripped.is_some() { topic::ALL } else { 0 };
                     }
                     self.squeeze(n, slot, true);
@@ -1287,6 +1340,12 @@ impl App {
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Tray { key, to, .. } => self.drop_tray(n, &key, to, x, y),
+            Grab::Notes { over, .. } => {
+                self.lay_notes();
+                if over == Some(true) {
+                    self.move_notes(!self.st.notes_aside(), monitor);
+                }
+            }
             Grab::Dial { i, moved, last, speed, .. } => {
                 let row = self.screens[n]
                     .hit(&self.st, x, y)
@@ -1370,7 +1429,11 @@ impl App {
                 self.roll_dial();
             }
             // Nothing is pinned, and nothing taken off, that was not let go.
-            Grab::Tray { .. } => self.lay_down(),
+            Grab::Tray { .. } => {
+                self.lay_down();
+                self.shut_spare();
+            }
+            Grab::Notes { .. } => self.lay_notes(),
             Grab::Text(..) | Grab::Resize { .. } | Grab::Shelf { .. } | Grab::ShelfEdge { .. } | Grab::AppsEdge { .. } | Grab::Settings { .. } => {}
             Grab::Panel { .. } => self.put_panel(false),
             Grab::Stretch { .. } => self.put_panel(true),
@@ -1541,30 +1604,31 @@ impl App {
     fn drag_tray(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Tray { key, bar, .. } = &self.grab else { return };
         let (key, bar) = (key.clone(), *bar);
+        let (n, x, y) = self.tray_over(n, x, y);
         let Some(icon) = self.st.tray.iter().position(|t| t.pin_key == key) else {
             // Its program was closed.
             win::capture(None);
             return self.let_go();
         };
-        let isle = if self.st.cfg.bar.tray_inside { Island::Status } else { Island::Tray };
-        let own = self.st.cfg.bar.host(isle).unwrap_or(isle);
+        let pin = self.st.tray_pin(&key);
+        let own = pin.as_ref().map(|p| self.tray_isle(p));
         let ctx = self.screens[n].ctx;
-        let strip = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { y > ctx.h - crate::layout::STRIP } else { y < crate::layout::STRIP };
+        let edge = edge_at(ctx, self.st.cfg.bar.edge.into(), x, y);
         let panel = self.screens[n].hit(&self.st, x, y).is_some_and(|h| !matches!(h.0, Slot::Bar(_)));
         let over = self.screens[n].bar.iter().filter(|b| matches!(b.1.what, What::Island(_)) && b.1.rect.inset(-4.0, -4.0).contains(x, y)).map(|b| (b.0, b.1.rect)).next_back();
         let over = over.map(|(i, r)| (i, if self.st.cfg.bar.upright(i) { y < r.cy() } else { x < r.cx() }));
-        let to = tray_to(over, own, strip, panel, bar);
-        let pin = self.st.tray_pin(&key);
-        if to == TrayTo::Bar && over.is_some_and(|o| o.0 == own) {
-            let pins = self.tray_order(n, &key, x, y);
-            if pin.is_some() && pins != self.st.cfg.bar.tray_pins {
+        // The row of programs may be at another edge.
+        let edge = over.filter(|o| o.0 == Island::Apps).map(|o| self.rim_of(o.0)).or(edge);
+        let to = tray_to(over, own, edge, panel, bar);
+        if let (TrayTo::Bar, Some(own)) = (to, own) {
+            let pins = self.tray_order(n, &key, own, x, y);
+            if pins != self.st.cfg.bar.tray_pins {
                 self.set(|c| c.bar.tray_pins = pins);
                 self.dirty |= topic::TRAY | topic::VIEW;
             }
         }
         let into = match to {
             TrayTo::Into(i, first) => (Some(i), first),
-            TrayTo::Bar if pin.is_none() => (over.map(|o| o.0).filter(|o| *o == own), false),
             _ => (None, false),
         };
         if into != (self.st.join_into, self.st.join_first) {
@@ -1574,17 +1638,107 @@ impl App {
         if let Grab::Tray { to: t, .. } = &mut self.grab {
             *t = to;
         }
-        // It stays on this screen.
+        // A line where it gets an island of its own, as for an island that is carried.
+        let line = match to {
+            TrayTo::Alone(rim) => {
+                use smooth_core::config::Rim;
+                let h = crate::views::bar::H;
+                let at = tray_gap(&self.tray_row(n, rim), if rim.side() { y } else { x }) - 1.5;
+                let near = match rim {
+                    Rim::Bottom => ctx.h - crate::layout::MARGIN - h,
+                    Rim::Right => ctx.w - crate::layout::MARGIN - h,
+                    Rim::Top | Rim::Left => crate::layout::MARGIN,
+                } + 6.0;
+                let (across, line) = (h - 12.0, 3.0);
+                Some((self.screens[n].m.id, if rim.side() { rect(near, at, across, line) } else { rect(at, near, line, across) }))
+            }
+            _ => None,
+        };
+        if line != self.shown.landing {
+            self.shown.landing = line;
+            self.dirty |= topic::VIEW;
+        }
         let m = &self.screens[n].m;
         let at = (self.last.0.clamp(m.x, m.x + m.w - 1), self.last.1.clamp(m.y, m.y + m.h - 1));
         let (w, h) = crate::views::quick::LIFTED;
-        self.show_cargo(Cargo { win: 0, icon: Some(icon), at, grip: (w / 2.0, h / 2.0), home: Rect::default(), to: None });
+        self.show_cargo(Cargo { win: 0, icon: Some(icon), at, grip: (w / 2.0, h / 2.0), home: Rect::default(), to: None, notes: None, aim: None });
     }
-    /// The pins, with this icon where the pointer is among them.
-    fn tray_order(&self, n: usize, key: &str, x: f32, y: f32) -> Vec<String> {
-        let isle = if self.st.cfg.bar.tray_inside { Island::Status } else { Island::Tray };
-        let host = self.st.cfg.bar.host(isle).unwrap_or(isle);
-        let down = self.st.cfg.bar.upright(isle);
+    /// The list of notifications hangs on the pointer; it has one other place to go to.
+    fn drag_notes(&mut self, n: usize, x: f32, y: f32) {
+        let s = &self.screens[n];
+        let aside = self.st.notes_aside();
+        let to = if aside { Island::Pill } else { Island::Clock };
+        let isle = s.island(self.st.cfg.bar.host(to).unwrap_or(to));
+        // The panel it was taken from may cover that place.
+        let from = self.st.notes_in();
+        let still = s.hit(&self.st, x, y).and_then(|h| s.surface(h.0)).is_some_and(|f| f.what == from);
+        let over = isle.is_some_and(|r| notes_land(r, still, x, y));
+        let k = s.scale;
+        let aim = isle.map(|r| {
+            let r = r.inset(-5.0, -5.0);
+            (s.m.id, rect(r.x * k + s.m.x as f32, r.y * k + s.m.y as f32, r.w * k, r.h * k))
+        });
+        // It stays on this screen.
+        let m = &s.m;
+        let at = (self.last.0.clamp(m.x, m.x + m.w - 1), self.last.1.clamp(m.y, m.y + m.h - 1));
+        if let Grab::Notes { over: o, .. } = &mut self.grab {
+            *o = Some(over);
+        }
+        if !self.st.notes_held {
+            self.st.notes_held = true;
+            self.dirty |= topic::NOTES | topic::VIEW;
+        }
+        self.show_cargo(Cargo { win: 0, icon: None, at, grip: (40.0, 24.0), home: Rect::default(), to: None, notes: Some(over), aim });
+    }
+    fn lay_notes(&mut self) {
+        self.shown.cargo = None;
+        self.st.notes_held = false;
+        self.dirty |= topic::NOTES | topic::VIEW;
+    }
+    /// Put the list of notifications by the clock or back into the home panel, and show it there.
+    pub fn move_notes(&mut self, clock: bool, monitor: isize) {
+        if !self.st.notes_movable() {
+            return;
+        }
+        self.set(|c| c.notes_to(clock));
+        let w = self.st.notes_in();
+        self.open(w, Some(monitor), None);
+    }
+    /// The screen an icon is carried over, and where on it. At the seam of two it holds on to the one it came from.
+    fn tray_over(&mut self, n: usize, x: f32, y: f32) -> (usize, f32, f32) {
+        let (gx, gy) = self.last;
+        if let Some(at) = crate::layout::held_by(&self.screens[n].m, (gx, gy)) {
+            let (x, y) = self.screens[n].desktop_point(at.0, at.1);
+            return (n, x, y);
+        }
+        self.open_screen(gx, gy);
+        let Some(to) = self.screens.iter().position(|s| s.m.holds(gx, gy)) else { return (n, x, y) };
+        let (x, y) = self.screens[to].desktop_point(gx, gy);
+        (to, x, y)
+    }
+    /// A screen that was only opened because an icon came over it goes again.
+    fn shut_spare(&mut self) {
+        if self.screens.len() != self.monitors().len() {
+            self.fit_screens();
+        }
+    }
+    /// The island a pinned icon is seen on.
+    fn tray_isle(&self, pin: &str) -> Island {
+        let b = &self.st.cfg.bar;
+        let isle = match b.tray_group(pin) {
+            Island::Tray if b.tray_inside => Island::Status,
+            g => g,
+        };
+        b.host(isle).unwrap_or(isle)
+    }
+    /// From where to where the islands at an edge are, along it.
+    fn tray_row(&self, n: usize, rim: smooth_core::config::Rim) -> Vec<(f32, f32)> {
+        let here = self.screens[n].bar.iter().filter(|i| self.st.cfg.bar.rim(i.0) == rim).map(|i| i.1.rect).filter(|r| r.w > 0.0);
+        here.map(|r| if rim.side() { (r.y, r.bottom()) } else { (r.x, r.right()) }).collect()
+    }
+    /// The pins, with this icon where the pointer is among those on that island.
+    fn tray_order(&self, n: usize, key: &str, host: Island, x: f32, y: f32) -> Vec<String> {
+        let down = self.st.cfg.bar.upright(host);
         let next = self.screens[n].surface(Slot::Bar(host)).and_then(|s| {
             let mid = |p: &crate::ui::Spot| if down { p.r.cy() + s.rect.y } else { p.r.cx() + s.rect.x };
             let others = s.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?.strip_prefix(crate::views::quick::TRAY)?, mid(p))));
@@ -1595,25 +1749,44 @@ impl App {
         pins
     }
     fn drop_tray(&mut self, n: usize, key: &str, to: TrayTo, x: f32, y: f32) {
+        let was = n;
+        let (n, x, y) = self.tray_over(n, x, y);
         self.lay_down();
         let me = self.st.tray_pin(key).unwrap_or(key.into());
         match to {
             TrayTo::Stay => {}
-            TrayTo::Off => self.set(|c| c.bar.tray_pins.retain(|k| *k != me)),
-            TrayTo::Bar | TrayTo::Into(..) => {
-                let at = self.tray_order(n, key, x, y).iter().position(|p| *p == me).unwrap_or(usize::MAX);
+            TrayTo::Off => self.set(|c| c.bar.unpin_tray(&me)),
+            // It has changed places already.
+            TrayTo::Bar => {}
+            TrayTo::Into(host, first) => {
+                let at = self.tray_order(n, key, host, x, y).iter().position(|p| *p == me).unwrap_or(usize::MAX);
+                self.set(|c| c.bar.tray_into(&me, at, host, first));
+            }
+            TrayTo::Alone(rim) => {
+                let x = tray_gap(&self.tray_row(n, rim), if rim.side() { y } else { x });
+                // The others stand where they are, and it goes between them.
+                self.stand_still(n, None);
+                let (from, to) = crate::layout::edge_of(self.screens[n].ctx, rim);
+                let w = crate::views::bar::H;
+                let at = ((x - w / 2.0 - from) / (to - from - w).max(1.0)).clamp(0.0, 1.0);
+                let mut isle = Island::Tray;
                 self.set(|c| {
-                    c.bar.pin_tray(&me, at);
-                    if let TrayTo::Into(host, first) = to {
-                        c.bar.tray_into(host, first);
-                    }
+                    isle = c.bar.tray_alone(&me, usize::MAX);
+                    c.bar.put(isle, rim, at);
                 });
+                let m = self.screens[n].m.id;
+                if n != was || !self.st.order_on(m).contains(&isle) {
+                    let send = self.st.send_to(isle, self.st.screen_key(m));
+                    self.set(send);
+                }
             }
         }
+        self.shut_spare();
     }
     /// Nothing hangs on the pointer any more.
     fn lay_down(&mut self) {
         self.shown.cargo = None;
+        self.shown.landing = None;
         self.st.join_into = None;
         self.dirty = topic::ALL;
     }
@@ -1995,12 +2168,13 @@ impl App {
         }
         // In the main panel the things kept scroll under the pointer, and the notifications only under it too.
         if let Some(lx) = self.screens[n].surface(slot).filter(|s| s.what == What::Home).and_then(|s| s.within(x, y)) {
-            if let Some((_, far)) = crate::views::home::stash_at(&self.st).filter(|(r, _)| r.contains(lx.0, lx.1)) {
+            let h = self.screens[n].surface(slot).map_or(0.0, |s| s.rect.h);
+            if let Some((_, far)) = crate::views::home::stash_at(&self.st, h).filter(|(r, _)| r.contains(lx.0, lx.1)) {
                 self.st.stash_down.1 = (self.st.stash_down.1.min(far) - delta as f32 / 120.0 * NOTCH).clamp(0.0, far);
                 self.hide_tip();
                 return self.roll_stash();
             }
-            if crate::views::home::notes_x(&self.st).is_some_and(|c| lx.0 < c) {
+            if crate::views::home::notes_at(&self.st, h).is_some_and(|r| !r.contains(lx.0, lx.1)) {
                 return;
             }
         }
@@ -2338,6 +2512,11 @@ impl App {
         if self.composing() {
             return;
         }
+        // It stays where it was.
+        if k == VK_ESCAPE && matches!(self.grab, Grab::Notes { over: Some(_), .. }) {
+            win::capture(None);
+            return self.let_go();
+        }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.at_hand().is_none() && self.shown.menu.is_none() {
             return;
@@ -2583,6 +2762,7 @@ impl App {
     }
     /// The wheels for the timer or the alarm come out under its field.
     fn open_dial(&mut self, alarm: bool) {
+        self.st.watch = false;
         if self.st.dial.is_some_and(|d| d.alarm == alarm) {
             return;
         }
@@ -2744,7 +2924,10 @@ impl App {
             // At once: what is open at the moment may be what is wanted in the picture.
             Key::Snip => self.snip(Duration::ZERO),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
-            Key::Notifications => toggle(self, What::Home),
+            Key::Notifications => {
+                let w = self.st.notes_in();
+                toggle(self, w)
+            }
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
                 // The icons only have places once Quick settings has been painted.
@@ -3172,6 +3355,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_list_of_notifications_lands_by_its_other_place_only() {
+        let clock = rect(1500.0, 1030.0, 120.0, 44.0);
+        assert!(notes_land(clock, false, 1560.0, 1050.0), "on it");
+        assert!(notes_land(clock, false, 1560.0, 920.0), "over it");
+        assert!(!notes_land(clock, false, 1200.0, 1050.0), "elsewhere on the bar");
+        assert!(!notes_land(clock, false, 1560.0, 400.0), "in the middle of the screen");
+        // The home panel may reach over the clock: what has not left it yet stays.
+        assert!(!notes_land(clock, true, 1560.0, 920.0));
+    }
+
+    #[test]
     fn islands_in_one_change_places_without_trembling() {
         use Island::*;
         let row = [(Layout, 60.0), (Status, 100.0), (Clock, 90.0), (Pill, 300.0)];
@@ -3286,16 +3480,32 @@ mod tests {
     }
     #[test]
     fn a_tray_icon_goes_where_it_is_let_go() {
-        let to = |over, strip, panel, bar| tray_to(over, Island::Tray, strip, panel, bar);
-        assert_eq!(to(Some((Island::Weather, true)), true, false, false), TrayTo::Into(Island::Weather, true));
-        assert_eq!(to(Some((Island::Weather, false)), false, false, true), TrayTo::Into(Island::Weather, false), "wherever that stands");
-        assert_eq!(to(Some((Island::Tray, true)), true, false, false), TrayTo::Bar);
-        assert_eq!(to(Some((Island::Apps, true)), true, false, false), TrayTo::Bar, "nothing goes into the row of programs");
-        assert_eq!(to(None, true, false, false), TrayTo::Bar);
+        use smooth_core::config::Rim;
+        let to = |over, edge, panel, bar| tray_to(over, Some(Island::Tray), edge, panel, bar);
+        assert_eq!(to(Some((Island::Weather, true)), Some(Rim::Bottom), false, false), TrayTo::Into(Island::Weather, true));
+        assert_eq!(to(Some((Island::Weather, false)), None, false, true), TrayTo::Into(Island::Weather, false), "wherever that stands");
+        assert_eq!(to(Some((Island::Tray, true)), Some(Rim::Bottom), false, false), TrayTo::Bar);
+        assert_eq!(tray_to(Some((Island::Tray, true)), None, Some(Rim::Bottom), false, false), TrayTo::Into(Island::Tray, true), "not pinned yet");
+        assert_eq!(to(Some((Island::Apps, true)), Some(Rim::Bottom), false, false), TrayTo::Alone(Rim::Bottom), "nothing goes into the row of programs");
+        assert_eq!(to(None, Some(Rim::Bottom), false, false), TrayTo::Alone(Rim::Bottom));
+        let row = [(8.0, 200.0), (208.0, 600.0), (900.0, 1200.0)];
+        assert_eq!(tray_gap(&row, 190.0), 204.0);
+        assert_eq!(tray_gap(&row, 210.0), 204.0);
+        assert_eq!(tray_gap(&row, 700.0), 700.0);
+        assert_eq!(tray_gap(&row, 1190.0), 1201.0);
         // Back in the panel nothing has happened; away from the bar it is taken off, if it was there.
-        assert_eq!(to(None, false, true, false), TrayTo::Stay);
-        assert_eq!(to(None, false, false, false), TrayTo::Stay);
-        assert_eq!(to(None, false, false, true), TrayTo::Off);
+        assert_eq!(to(None, None, true, false), TrayTo::Stay);
+        assert_eq!(to(None, None, false, false), TrayTo::Stay);
+        assert_eq!(to(None, None, false, true), TrayTo::Off);
+        // Any edge of the screen will do; only in the middle of it there is none.
+        for rim in Rim::ALL.iter().copied() {
+            assert_eq!(to(None, Some(rim), false, true), TrayTo::Alone(rim));
+        }
+        let ctx = crate::ui::Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
+        let at = |x, y| edge_at(ctx, Rim::Bottom, x, y);
+        assert_eq!([at(900.0, 10.0), at(10.0, 500.0), at(1910.0, 500.0), at(900.0, 1070.0)], [Rim::Top, Rim::Left, Rim::Right, Rim::Bottom].map(Some));
+        assert_eq!(at(3.0, 1070.0), Some(Rim::Bottom), "the bar has the corner");
+        assert_eq!(at(900.0, 500.0), None);
     }
     #[test]
     fn an_island_is_drawn_to_the_places_of_an_edge() {

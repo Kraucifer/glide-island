@@ -69,17 +69,18 @@ pub fn title(st: &State, w: &What) -> String {
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
+        What::Changes => tr("Changelog").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Calendar => tr("Calendar").into(),
         What::Planner => tr("Notes and reminders").into(),
         What::Clock => tr("Clock").into(),
-        What::Note => tr("Notifications").into(),
+        What::Note | What::Notes | What::Ferried(_) => tr("Notifications").into(),
         What::Layouts | What::Picker => tr("Keyboard layout").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Lifted(i) => st.tray.get(*i).map_or(String::new(), |t| t.tip.clone()),
-        What::Settings(_) => tr("Settings").into(),
+        What::Settings(_) | What::Tune(_) => tr("Settings").into(),
         What::Welcome(_) => crate::logo::NAME.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
@@ -95,8 +96,8 @@ pub fn topics_of(st: &State, w: &What) -> u32 {
     let parts = if let What::Island(i) = w { st.cfg.bar.parts(*i) } else { vec![] };
     // The icons of the tray may stand on the island of the network.
     let tray = if st.cfg.bar.tray_inside && *w == What::Island(smooth_core::config::Island::Status) { topic::TRAY | topic::ICONS } else { 0 };
-    // Those put together show their handle under the pointer.
-    let handle = if parts.is_empty() { 0 } else { topic::VIEW };
+    // What has a handle shows it as soon as the pointer comes: islands put together, and several icons of the tray.
+    let handle = if matches!(w, What::Island(i) if bar::has_handle(st, *i)) { topic::VIEW } else { 0 };
     parts.into_iter().fold(topics(w) | tray | handle, |t, i| t | topics(&What::Island(i)))
 }
 pub fn topics(w: &What) -> u32 {
@@ -106,7 +107,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Status) => NET | SOUND | POWER | PRIVACY | KEYBOARD,
         What::Island(I::Clock) => CLOCK | NOTES,
-        What::Island(I::Tray) => TRAY | ICONS,
+        What::Island(i) if i.tray() => TRAY | ICONS,
         What::Island(I::Charge) => CHARGE,
         What::Island(I::Timer | I::Alarm) => TIMER,
         What::Island(I::Weather) => WEATHER | CLOCK,
@@ -138,6 +139,7 @@ pub fn topics(w: &What) -> u32 {
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
+        What::Changes => VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER | VIEW,
@@ -145,12 +147,14 @@ pub fn topics(w: &What) -> u32 {
         What::Planner => LISTS | CLOCK | EDIT | VIEW,
         What::Clock => CLOCK | SECONDS | VIEW,
         What::Note => NOTES | ICONS,
+        What::Notes => NOTES | ICONS | CLOCK | VIEW,
+        What::Ferried(_) => NOTES,
         What::Layouts => KEYBOARD | VIEW,
         What::Picker => KEYBOARD | VIEW | EDIT,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Lifted(_) => TRAY | ICONS,
-        What::Menu(_) => VIEW,
+        What::Menu(_) | What::Tune(_) => VIEW,
         What::Tip(t) if t.starts_with(games::TIP) || t.starts_with(scene::TIP) => ICONS | VIEW,
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
@@ -301,6 +305,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
         What::Update => update::size(st, sh, ctx),
+        What::Changes => (520_f32.min(ctx.w - 32.), 510_f32.min(ctx.h - 48.)),
+        What::Tune(i) => settings::tune_size(st, *i),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(smooth_core::config::Island::Games) => games::size(st, ctx),
@@ -310,6 +316,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Planner => planner::size(ctx),
         What::Clock => clock::size(),
         What::Note => note::size(st, sh),
+        What::Notes => home::notes_size(st, ctx),
+        What::Ferried(_) => home::FERRIED,
         What::Layouts => hints::layouts_size(st),
         What::Picker => hints::picker_size(st, sh),
         What::Carried(_) => widgets::PREVIEW,
@@ -432,7 +440,7 @@ fn drawn_radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
-        What::Carried(_) | What::Lifted(_) => 15.0,
+        What::Carried(_) | What::Lifted(_) | What::Ferried(_) => 15.0,
         What::Tip(t) if t.starts_with(games::TIP) || t.starts_with(scene::TIP) => 18.0,
         What::Tip(t) if hints::keyed(t) => 14.0,
         What::Tip(_) => 11.0,
@@ -440,7 +448,7 @@ fn drawn_radius(w: &What, h: f32) -> f32 {
         What::Picker => 24.0,
         What::Clock => 30.0,
         What::Note => 22.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Widget(_) | What::Weather | What::Windows(_) | What::Tune(_) => 24.0,
         _ => 28.0,
     }
 }
@@ -454,6 +462,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
         What::Update => update::draw(ui),
+        What::Changes => update::history(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(smooth_core::config::Island::Games) => games::draw(ui),
@@ -465,6 +474,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Planner => planner::draw(ui),
         What::Clock => clock::draw(ui),
         What::Note => note::draw(ui),
+        What::Notes => home::notes(ui),
+        What::Ferried(over) => home::ferried(ui, *over),
         What::Layouts => hints::layouts(ui),
         What::Picker => hints::picker(ui),
         What::Tip(t) if t.starts_with(games::TIP) => {
@@ -488,6 +499,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.center(t, a.inset(tip_pad() - 2.0, 0.0), 12.5, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
+        What::Tune(i) => settings::tune(ui, *i),
         What::Welcome(n) => welcome::draw(ui, *n),
     }
 }
@@ -495,7 +507,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
-        What::Home => home::body(ui),
+        What::Home | What::Notes => home::body(ui),
         What::Calendar => calendar::body(ui),
         What::Planner => planner::body(ui),
         What::Start => start::body(ui),
@@ -503,6 +515,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Changes => update::history_body(ui),
         What::Widget(smooth_core::config::Island::Games) => games::body(ui),
         What::Widget(smooth_core::config::Island::Shelf) => games::every_body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),

@@ -21,18 +21,24 @@ const HALF: f32 = 40.0;
 const CARD: f32 = 8.0;
 /// A number on the wheels a time is set with.
 pub const DIAL_ROW: f32 = 36.0;
-/// The wheels, with the gap before them; the times most often wanted are under those of the timer.
+/// The wheels, with the gap before them.
 const DIAL: f32 = 4.0 + 148.0;
-const PRESETS: f32 = 8.0 + 32.0;
 /// The line of the day instead of the wheels: the time, the line and the hours under it, with the gaps before each.
 const DAY: f32 = 8.0 + 36.0 + 8.0 + LINE + 4.0 + 16.0;
 const LINE: f32 = 28.0;
-/// In minutes.
-const TIMES: [i64; 5] = [5, 10, 15, 30, 60];
+
+/// The times most often wanted: for a timer in minutes, for an alarm in hours of the day.
+const MINUTES: [i64; 6] = [1, 5, 10, 15, 30, 60];
+const HOURS: [i64; 6] = [6, 7, 8, 9, 10, 12];
+const CHIP: f32 = 32.0;
 
 /// The wheels, unless what they are for is running already.
 fn dial(st: &State) -> Option<&Dial> {
     st.dial.as_ref().filter(|d| if d.alarm { st.alarm.is_none() } else { st.timer.is_none() })
+}
+/// The stopwatch is out and waits to be started.
+fn watch(st: &State) -> bool {
+    st.watch && st.stopwatch.is_none()
 }
 fn day_line(st: &State, d: &Dial) -> bool {
     d.alarm && st.cfg.home.alarm == AlarmDial::Day
@@ -53,49 +59,90 @@ fn media_h(st: &State) -> f32 {
     PLAYER + if st.cfg.home.lyrics { WORD * WORDS as f32 + 8.0 } else { 0.0 }
 }
 fn timer_h(st: &State) -> f32 {
-    HALF + if st.stopwatch.is_some() { HALF } else { 0.0 } + 2.0 * CARD + dial(st).map_or(0.0, |d| dial_h(st, d) + 8.0 + 36.0 + if d.alarm { 0.0 } else { PRESETS })
+    let on = [st.timer.is_some(), st.alarm.is_some(), st.stopwatch.is_some()].into_iter().filter(|o| *o).count();
+    // What runs has a line of its own, under the names of the others.
+    let lines = on + (on < 3) as usize;
+    // And some room between the two.
+    let gap = if (on > 0 && on < 3) || watch(st) { 8.0 } else { 0.0 };
+    (lines + watch(st) as usize) as f32 * HALF + gap + 2.0 * CARD + dial(st).map_or(0.0, |d| 8.0 + CHIP + dial_h(st, d) + 8.0 + 36.0)
 }
 /// Notifications have a column of their own beside the rest, so that each is easier to take in.
 const NOTES_W: f32 = 360.0;
 const NOTES_MIN: f32 = 420.0;
-/// How much of the things kept is seen at once: three, and the edge of the next, which says that there are more.
-const STASH_SEEN: f32 = LIST - 28.0 - 8.0;
+const STASH_HEAD: f32 = 44.;
+const STASH_FOOT: f32 = 36.;
+
+/// A few notifications are among the rest, and no more than this many are seen there at once.
+const FEW: usize = 2;
+/// How the notifications are shown in the panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Notes {
+    No,
+    Among,
+    Column,
+}
+fn notes_form(st: &State) -> Notes {
+    match () {
+        _ if !st.cfg.home.notifications || st.notes_aside() => Notes::No,
+        _ if st.notes_wide => Notes::Column,
+        _ if st.notes.is_empty() && !st.notes_denied => Notes::No,
+        _ => Notes::Among,
+    }
+}
+/// Whether the panel needs a column for them, opened now on a screen `h` high: for more than a few, or where the rest
+/// leaves them no room.
+pub fn wants_column(st: &State, h: f32) -> bool {
+    st.notes.len() > FEW || !st.notes.is_empty() && upper_h(st) + among_h(st) + super::room(8.0) + lower_h(st) > h - 24.0
+}
+fn among_h(st: &State) -> f32 {
+    let rows = if st.notes.is_empty() { 64.0 } else { st.notes.len().min(FEW) as f32 * row_height(Tab::Notes) };
+    8.0 + 36.0 + 4.0 + rows + 8.0
+}
+/// What is above them, and what is below.
+fn upper_h(st: &State) -> f32 {
+    let (h, gap) = (&st.cfg.home, super::room(8.0));
+    let media = if h.media && st.track.is_some() { media_h(st) + gap } else { 0.0 };
+    pad() + 50.0 + 12.0 + media + if h.timer { timer_h(st) + gap } else { 0.0 }
+}
+fn lower_h(st: &State) -> f32 {
+    if st.cfg.home.stash {
+        36.0 + 8.0 + LIST + super::room(8.0)
+    } else {
+        0.0
+    }
+}
+/// Where the list of them is in the panel, which is this high: it scrolls only under the pointer.
+pub fn notes_at(st: &State, h: f32) -> Option<Rect> {
+    match notes_form(st) {
+        Notes::No => None,
+        Notes::Among => {
+            let reserve = if st.cfg.home.stash { STASH_HEAD + STASH_FOOT + super::room(8.) } else { 0. };
+            let room = (h - upper_h(st) - pad() - reserve).max(0.);
+            let height = among_h(st).min(room);
+            (height >= if st.notes_denied && st.notes.is_empty() { 120. } else { 80. }).then(|| rect(pad(), upper_h(st), W - 2. * pad(), height))
+        }
+        Notes::Column => Some(rect(W - pad() + super::air(16.0), 0.0, NOTES_W + pad(), h)),
+    }
+}
 
 /// Where the things kept are in the panel, and how far their list can be scrolled down.
-pub fn stash_at(st: &State) -> Option<(Rect, f32)> {
+pub fn stash_at(st: &State, height: f32) -> Option<(Rect, f32)> {
     let h = &st.cfg.home;
-    let mut y = pad() + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += media_h(st) + super::room(8.0);
+    let mut y = upper_h(st);
+    if notes_form(st) == Notes::Among {
+        if let Some(r) = notes_at(st, height) {
+            y = r.bottom() + super::room(8.);
+        }
     }
-    if h.timer {
-        y += timer_h(st) + super::room(8.0);
-    }
-    let far = (st.stash.items.len() as f32 * row_height(Tab::Stash) - STASH_SEEN).max(0.0);
-    h.stash.then_some((rect(pad(), y, W - 2.0 * pad(), 36.0 + 8.0 + LIST), far))
-}
-/// Where the column of notifications begins, if there is one.
-pub fn notes_x(st: &State) -> Option<f32> {
-    notes_column(st).then(|| W - pad() + super::air(16.0))
-}
-
-fn notes_column(st: &State) -> bool {
-    st.cfg.home.notifications
+    let room = (height - y - super::room(8.)).min(STASH_HEAD + LIST);
+    let seen = (room - STASH_HEAD - STASH_FOOT).max(0.);
+    let far = if seen >= 24. { (st.stash.items.len() as f32 * row_height(Tab::Stash) - seen).max(0.) } else { 0. };
+    (h.stash && room >= 28.).then_some((rect(pad(), y, W - 2. * pad(), room), far))
 }
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let h = &st.cfg.home;
-    let gap = super::room(8.0);
-    let mut y = pad() + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += media_h(st) + gap;
-    }
-    if h.timer {
-        y += timer_h(st) + gap;
-    }
-    if h.stash {
-        y += 36.0 + 8.0 + LIST + gap;
-    }
-    if notes_column(st) {
+    let form = notes_form(st);
+    let y = upper_h(st) + if form == Notes::Among { among_h(st) + super::room(8.0) } else { 0.0 } + lower_h(st);
+    if form == Notes::Column {
         let gap = super::air(16.0);
         return (W + gap + NOTES_W, y.max(NOTES_MIN).min(ctx.h - 24.0));
     }
@@ -106,7 +153,7 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
     let mut a = ui.p.area().inset(pad(), pad());
-    let notes = notes_column(st).then(|| {
+    let notes = (notes_form(st) == Notes::Column).then(|| {
         let col = a.cut_right(NOTES_W);
         a.cut_right(super::air(16.0));
         col
@@ -146,17 +193,29 @@ pub fn draw(ui: &mut Ui) {
         timer(ui, a.cut_top(timer_h(st)));
         a.cut_top(super::room(8.0));
     }
-    if let Some((r, far)) = stash_at(st) {
+    if notes_form(st) == Notes::Among {
+        if let Some(r) = notes_at(st, ui.p.area().h) {
+            notifications(ui, r, true);
+        }
+    }
+    if let Some((r, far)) = stash_at(st, ui.p.area().h) {
         stash(ui, r, far);
     }
     if let Some(col) = notes {
-        notifications(ui, col);
+        notifications(ui, col, true);
     }
 }
 
 /// What was copied lately, in a list of its own that scrolls; the clipboard panel has more room for it.
 fn stash(ui: &mut Ui, mut a: Rect, far: f32) {
     let (st, c) = (ui.st, ui.c);
+    if a.h < STASH_HEAD + STASH_FOOT + 24. {
+        if a.h >= STASH_HEAD + STASH_FOOT {
+            ui.text(tr("Stash"), a.cut_top(36.).inset(8., 0.), 14., 600, c.text);
+        }
+        stash_actions(ui, a);
+        return;
+    }
     let mut head = a.cut_top(36.0);
     a.cut_top(8.0);
     let n = st.stash.items.len();
@@ -167,7 +226,7 @@ fn stash(ui: &mut Ui, mut a: Rect, far: f32) {
         return ui.empty(a, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you"));
     }
     let h = row_height(Tab::Stash);
-    let seen = a.cut_top(STASH_SEEN);
+    let seen = a.cut_top(a.h - STASH_FOOT);
     let down = st.stash_down.0.clamp(0.0, far);
     ui.p.clip(seen);
     let first = ui.out.spots.len();
@@ -189,29 +248,89 @@ fn stash(ui: &mut Ui, mut a: Rect, far: f32) {
         let t = (seen.h * seen.h / (seen.h + far)).max(24.0);
         ui.p.fill(rect(seen.right() + 3.0, seen.y + (seen.h - t) * down / far, 3.0, t), 1.5, c.faint);
     }
+    stash_actions(ui, a);
+}
+fn stash_actions(ui: &mut Ui, mut a: Rect) {
     let [more, clear] = a.cut_bottom(28.0).center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
     ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
     ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear).tip = Some(tr("What is kept stays").into());
 }
 
-/// The notifications, in a column of their own that scrolls.
-fn notifications(ui: &mut Ui, col: Rect) {
+/// The list of notifications by the clock: as high as it needs to be, and no higher than this many of them.
+pub fn notes_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let rows = if st.notes.is_empty() { 180.0 } else { st.notes.len().min(7) as f32 * row_height(Tab::Notes) };
+    (NOTES_W + 2.0 * edge(), (2.0 * edge() + 8.0 + 36.0 + 4.0 + rows + 8.0).min(ctx.h - 24.0))
+}
+fn edge() -> f32 {
+    super::air(8.0)
+}
+pub fn notes(ui: &mut Ui) {
+    let a = ui.p.area().inset(edge(), edge());
+    notifications(ui, a, false);
+}
+/// The same on its way to its other place: the heading, and what letting go does.
+pub const FERRIED: (f32, f32) = (300.0, 64.0);
+pub fn ferried(ui: &mut Ui, over: bool) {
     let (st, c) = (ui.st, ui.c);
-    ui.card(col);
+    let mut a = ui.p.area().inset(super::clear(16.0, 15.0, FERRIED.1), 0.0);
+    ui.p.icon(g::BELL, a.cut_left(24.0), 16.0, if over { c.accent } else { c.text });
+    a.cut_left(10.0);
+    let say = match (over, st.notes_aside()) {
+        (true, _) => tr("Let go here"),
+        (_, false) => tr("Drag to the clock"),
+        (_, true) => tr("Drag to the dynamic island"),
+    };
+    ui.text(&notes_title(st), rect(a.x, a.cy() - 20.0, a.w, 20.0), 14.0, 600, c.text);
+    ui.text(say, rect(a.x, a.cy() + 1.0, a.w, 18.0), 12.5, 400, if over { c.accent } else { c.dim });
+}
+fn notes_title(st: &State) -> String {
+    match st.unread() {
+        0 => tr("Notifications").to_string(),
+        n => format!("{}  {n}", tr("Notifications")),
+    }
+}
+/// What takes the list to its other place.
+pub fn other_place(st: &State) -> &'static str {
+    if st.notes_aside() {
+        tr("Move to the home panel")
+    } else {
+        tr("Move to the clock")
+    }
+}
+
+/// The notifications, in a list of their own that scrolls.
+fn notifications(ui: &mut Ui, col: Rect, card: bool) {
+    let (st, c) = (ui.st, ui.c);
+    if card {
+        ui.card(col);
+    }
+    if st.notes_held {
+        // It hangs on the pointer.
+        return;
+    }
     let mut a = col.inset(8.0, 8.0);
     let mut head = a.cut_top(36.0);
     a.cut_top(4.0);
     let n = st.unread();
+    if st.notes_movable() {
+        let s = ui.spot(head, other_place(st), 12.0, Act::MoveNotes);
+        s.glow = None;
+        s.alt = Act::Open(What::Menu(Menu::Notes));
+        s.tip = Some(if st.notes_aside() { tr("Drag to the dynamic island") } else { tr("Drag to the clock") }.into());
+    }
     if n > 0 {
         let w = (ui.p.measure(tr("Clear everything"), 13.0, 600).ceil() + 20.0).max(110.0);
         let b = head.cut_right(w).center(w, 28.0);
         ui.button(b, None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
     }
     head.cut_left(8.0);
-    let title = if n > 0 { format!("{}  {n}", tr("Notifications")) } else { tr("Notifications").to_string() };
-    ui.text(&title, head, 14.0, 600, c.text);
+    ui.text(&notes_title(st), head, 14.0, 600, c.text);
     if n == 0 {
-        if st.notes_denied {
+        if st.notes_denied && a.h < 120.0 {
+            ui.text(tr("Windows is not sharing notifications"), rect(a.x + 8.0, a.y, a.w - 16.0, 20.0), 12.5, 400, c.dim);
+            let b = rect(a.x + 8.0, a.y + 26.0, 160.0, 32.0);
+            ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
+        } else if st.notes_denied {
             ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
             let b = rect(a.cx() - 80.0, a.bottom() - 44.0, 160.0, 32.0);
             ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
@@ -418,29 +537,46 @@ const END: f32 = HALF / 2.0;
 fn timer(ui: &mut Ui, r: Rect) {
     ui.card(r);
     let mut all = r.inset(CARD, CARD);
-    let mut top = all.cut_top(HALF);
-    if let Some(w) = &ui.st.stopwatch {
-        stopwatch(ui, all.cut_bottom(HALF), w);
-    } else {
-        let c = ui.c;
-        let b = top.cut_right(56.0);
-        top.cut_right(8.0);
-        ui.center("0:00", b, 13.5, 600, c.dim);
-        ui.spot(b, tr("Stopwatch"), 12.0, Act::Stopwatch).tip = Some(tr("Stopwatch").into());
+    let st = ui.st;
+    let open = dial(st).map(|d| d.alarm);
+    let idle = [
+        (st.timer.is_none(), g::TIMER, tr("Timer"), Act::Field(Field::Timer), open == Some(false)),
+        (st.alarm.is_none(), g::ALARM, tr("Alarm"), Act::Field(Field::Alarm), open == Some(true)),
+        (st.stopwatch.is_none(), g::STOPWATCH, tr("Stopwatch"), Act::StopwatchOpen, watch(st)),
+    ];
+    let idle: Vec<_> = idle.into_iter().filter(|i| i.0).collect();
+    if !idle.is_empty() {
+        let cells = all.cut_top(HALF).columns(idle.len(), 4.0);
+        for ((_, glyph, name, act, on), r) in idle.into_iter().zip(cells) {
+            starter(ui, r, glyph, name, act, on);
+        }
     }
-    let halves = top.columns(2, 8.0);
-    half(ui, halves[0], false);
-    half(ui, halves[1], true);
-    let Some(d) = dial(ui.st) else { return };
+    if let Some(w) = &st.stopwatch {
+        stopwatch(ui, all.cut_bottom(HALF), w);
+    } else if watch(st) {
+        let mut a = all.cut_bottom(HALF);
+        let label = tr("Start the stopwatch");
+        let w = ui.p.measure(label, 13.0, 600) + 32.0;
+        ui.button(a.cut_right(w).center(w, 36.0), None, label, Kind::Primary, Act::Stopwatch);
+        a.cut_left(END - 8.0);
+        ui.p.icon(g::STOPWATCH, a.cut_left(16.0), 14.0, ui.c.accent);
+        a.cut_left(8.0);
+        ui.text(&countdown(0), a, 18.0, 600, ui.c.text);
+    }
+    if st.alarm.is_some() {
+        counting(ui, all.cut_bottom(HALF), true);
+    }
+    if st.timer.is_some() {
+        counting(ui, all.cut_bottom(HALF), false);
+    }
+    let Some(d) = dial(st) else { return };
+    all.cut_top(8.0);
+    chips(ui, all.cut_top(CHIP), d.alarm);
     let room = all.cut_top(dial_h(ui.st, d));
     if day_line(ui.st, d) {
         day(ui, room, d);
     } else {
         wheels(ui, room, d);
-    }
-    if !d.alarm {
-        all.cut_top(8.0);
-        presets(ui, all.cut_top(32.0));
     }
     all.cut_top(8.0);
     // What is typed counts first; with neither there is nothing to start.
@@ -453,6 +589,49 @@ fn timer(ui: &mut Ui, r: Rect) {
     ending(ui, all, if d.alarm { For::Alarm } else { For::Timer });
 }
 
+/// What can be started: its icon and its name. The one that is being set is lit.
+fn starter(ui: &mut Ui, r: Rect, glyph: char, name: &str, act: Act, on: bool) {
+    let c = ui.c;
+    if on {
+        ui.p.fill(r, r.h / 2.0, c.track);
+    }
+    ui.spot(r, name, r.h / 2.0, if on { Act::DialClose } else { act });
+    const ICON: f32 = 16.0;
+    const GAP: f32 = 7.0;
+    let w = (ui.p.measure(name, 13.0, 600).ceil() + 1.0).min(r.w - ICON - GAP - 12.0);
+    let mut a = r.center(ICON + GAP + w, r.h);
+    ui.p.icon(glyph, a.cut_left(ICON), ICON, if on { c.accent } else { c.dim });
+    a.cut_left(GAP);
+    ui.text(name, a, 13.0, 600, c.text);
+}
+
+/// The times most often wanted, started at once, and after those of the timer the focus.
+fn chips(ui: &mut Ui, r: Rect, alarm: bool) {
+    let c = ui.c;
+    let cells = r.columns(MINUTES.len() + !alarm as usize, 4.0);
+    for (v, r) in if alarm { HOURS } else { MINUTES }.into_iter().zip(cells.iter().copied()) {
+        let (name, act) = match v {
+            _ if alarm => (ui.st.clock(v * 60), Act::Alarm(v * 60)),
+            60 => (format!("1 {}", unit("h")), Act::Timer(3600)),
+            _ => (format!("{v} {}", unit("min")), Act::Timer(v * 60)),
+        };
+        ui.p.fill(r, r.h / 2.0, c.track);
+        ui.center(&name, r, 12.0, 600, c.text);
+        ui.spot(r, &format!("{} {name}", if alarm { tr("Alarm") } else { tr("Timer") }), r.h / 2.0, act);
+    }
+    if let (false, Some(r)) = (alarm, cells.last().copied()) {
+        let minutes = ui.st.cfg.home.focus_minutes;
+        let name = format!("{}, {minutes} {}", tr("Focus"), unit("min"));
+        ui.p.fill(r, r.h / 2.0, c.track);
+        let w = ui.p.measure(&minutes.to_string(), 12.0, 600).ceil() + 1.0;
+        let mut a = r.center(14.0 + 4.0 + w, r.h);
+        ui.p.icon(g::FOCUS, a.cut_left(14.0), 13.0, c.accent);
+        a.cut_left(4.0);
+        ui.text(&minutes.to_string(), a, 12.0, 600, c.text);
+        ui.spot(r, &name, r.h / 2.0, Act::Focus).tip = Some(name.clone());
+    }
+}
+
 /// How long it has been, and the last lap.
 fn stopwatch(ui: &mut Ui, r: Rect, w: &smooth_core::store::Stopwatch) {
     let c = ui.c;
@@ -460,7 +639,7 @@ fn stopwatch(ui: &mut Ui, r: Rect, w: &smooth_core::store::Stopwatch) {
     let on = w.since.is_some();
     let mut a = r;
     a.cut_left(END - 8.0);
-    ui.p.icon(g::TIMER, a.cut_left(16.0), 14.0, c.accent);
+    ui.p.icon(g::STOPWATCH, a.cut_left(16.0), 14.0, c.accent);
     a.cut_left(8.0);
     a.cut_right(END - 15.0);
     ui.icon_button(a.cut_right(30.0).center(30.0, 30.0), g::CLOSE, tr("End"), Act::StopwatchEnd).tip = Some(tr("End").into());
@@ -499,12 +678,11 @@ fn ending(ui: &mut Ui, r: Rect, of: For) {
     ui.p.icon(g::DOWN, a.cut_left(12.0), 9.0, c.faint);
 }
 
-/// The timer or the alarm: how long it still is, the field to set it, or only its name.
-fn half(ui: &mut Ui, r: Rect, alarm: bool) {
+/// The timer or the alarm: how long it still is.
+fn counting(ui: &mut Ui, r: Rect, alarm: bool) {
     let (st, c) = (ui.st, ui.c);
-    let field = if alarm { Field::Alarm } else { Field::Timer };
     let of = if alarm { For::Alarm } else { For::Timer };
-    let counting = if alarm {
+    let now = if alarm {
         st.alarm.as_ref().map(|k| {
             let left = (k.at - smooth_platform::util::local_now()).max(0);
             (left, left as f32 / (k.at - k.set).max(1) as f32, format!("{}: {}", tr("Alarm"), st.clock(minutes(k.at))))
@@ -515,79 +693,35 @@ fn half(ui: &mut Ui, r: Rect, alarm: bool) {
             (left.ceil() as i64, left / t.total.max(1) as f32, if t.focus { tr("Focus: alerts are quiet") } else { tr("Timer") }.to_string())
         })
     };
+    let Some((left, part, name)) = now else { return };
     let mut a = r;
-    if let Some((left, part, name)) = counting {
-        let f = st.finish(of);
-        let told = f.then == smooth_core::store::Then::Tell;
-        let stop = if alarm { (tr("Turn off the alarm"), Act::AlarmStop) } else { (tr("End"), Act::TimerStop) };
-        a.cut_right(END - 15.0);
-        ui.icon_button(a.cut_right(30.0).center(30.0, 30.0), g::CLOSE, stop.0, stop.1);
-        if let Some(t) = st.timer.as_ref().filter(|_| !alarm) {
-            let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-            ui.icon_button(a.cut_right(30.0).center(30.0, 30.0), gl, l, Act::TimerPause);
-        }
-        // A click on the time changes what happens in the end.
-        let name = if told { name } else { format!("{name} · {}", super::planner::finish_name(st, f)) };
-        ui.spot(a, &name, 12.0, Act::Open(What::Menu(Menu::Finish(of)))).tip = Some(name.clone());
-        let ring = a.cut_left(2.0 * END);
-        ui.p.ring(ring.cx(), ring.cy(), 13.0, 2.6, part, c.accent, c.track);
-        let glyph = match () {
-            _ if !told => super::planner::finish_glyph(f),
-            _ if alarm => g::BELL,
-            _ if st.timer.as_ref().is_some_and(|t| t.focus) => g::FOCUS,
-            _ => g::TIMER,
-        };
-        ui.p.icon(glyph, ring, 11.0, if told { c.dim } else { c.accent });
-        a.cut_left(4.0);
-        ui.text(&countdown(left), a, 18.0, 600, c.text);
-        return;
+    let f = st.finish(of);
+    let told = f.then == smooth_core::store::Then::Tell;
+    let stop = if alarm { (tr("Turn off the alarm"), Act::AlarmStop) } else { (tr("End"), Act::TimerStop) };
+    a.cut_right(END - 15.0);
+    ui.icon_button(a.cut_right(30.0).center(30.0, 30.0), g::CLOSE, stop.0, stop.1);
+    if let Some(t) = st.timer.as_ref().filter(|_| !alarm) {
+        let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
+        ui.icon_button(a.cut_right(30.0).center(30.0, 30.0), gl, l, Act::TimerPause);
     }
-    let (glyph, name) = if alarm { (g::BELL, tr("Alarm")) } else { (g::TIMER, tr("Timer")) };
-    if dial(st).is_none_or(|d| d.alarm != alarm) {
-        // The icon says it; its name comes with the pointer.
-        let label = if alarm { tr("Set the alarm") } else { tr("Set a timer") };
-        let s = ui.spot(r, label, 12.0, Act::Field(field));
-        s.role = Role::Field;
-        s.tip = Some(label.into());
-        ui.p.icon(glyph, r, 17.0, c.dim);
-        return;
-    }
-    // Open: the time can be typed here.
-    ui.p.fill(r, 12.0, c.track);
-    // The line of the day says the time itself; an example beside it would look like another one.
-    let line = dial(st).is_some_and(|d| day_line(st, d));
-    let shut = if line { tr("Close") } else { tr("Hide the wheels") };
-    ui.icon_button(a.cut_right(2.0 * END).center(28.0, 28.0), g::UP, shut, Act::DialClose).tip = Some(shut.into());
-    ui.spot(a, name, 12.0, Act::Field(field)).role = Role::Field;
-    a.cut_left(END - 8.0);
-    ui.p.icon(glyph, a.cut_left(16.0), 14.0, c.accent);
-    a.cut_left(8.0);
-    let hint = match alarm {
-        true if line => name,
-        true => "7:30",
-        false => tr("1h 30"),
+    // A click on the time changes what happens in the end.
+    let name = if told { name } else { format!("{name} · {}", super::planner::finish_name(st, f)) };
+    ui.spot(a, &name, 12.0, Act::Open(What::Menu(Menu::Finish(of)))).tip = Some(name.clone());
+    let ring = a.cut_left(2.0 * END);
+    ui.p.ring(ring.cx(), ring.cy(), 13.0, 2.6, part, c.accent, c.track);
+    let glyph = match () {
+        _ if !told => super::planner::finish_glyph(f),
+        _ if alarm => g::ALARM,
+        _ if st.timer.as_ref().is_some_and(|t| t.focus) => g::FOCUS,
+        _ => g::TIMER,
     };
-    ui.edit(a, field, hint, 13.0);
-}
-
-/// The times most often wanted, started at once, and the focus.
-fn presets(ui: &mut Ui, r: Rect) {
-    let c = ui.c;
-    let cells = r.columns(TIMES.len() + 1, 0.0);
-    for (n, r) in TIMES.into_iter().zip(cells.iter().copied()) {
-        let name = if n < 60 { n.to_string() } else { format!("{} {}", n / 60, unit("h")) };
-        ui.center(&name, r.inset(2.0, 0.0), 13.5, 600, c.dim);
-        ui.spot(r, &format!("{} {n} {}", tr("Timer"), unit("min")), 12.0, Act::Timer(n * 60));
-    }
-    let r = cells[TIMES.len()];
-    let m = ui.st.cfg.home.focus_minutes.to_string();
-    let w = ui.p.measure(&m, 13.5, 600).ceil() + 1.0;
-    let mut a = r.center(20.0 + w, r.h);
-    ui.p.icon(g::FOCUS, a.cut_left(14.0), 13.0, c.accent);
-    a.cut_left(6.0);
-    ui.text(&m, a, 13.5, 600, c.dim);
-    let name = format!("{} {m} {}", tr("Focus"), unit("min"));
-    ui.spot(r, &name, 12.0, Act::Focus).tip = Some(name.clone());
+    ui.p.icon(glyph, ring, 11.0, if told { c.dim } else { c.accent });
+    a.cut_left(4.0);
+    let time = countdown(left);
+    let wide = ui.p.measure(&time, 18.0, 600).ceil() + 2.0;
+    ui.text(&time, a.cut_left(wide), 18.0, 600, c.text);
+    a.cut_left(12.0);
+    ui.text(&name, a, 13.0, 400, c.dim);
 }
 
 /// Wheels of numbers that turn under the pointer, as on a phone; the time is what is in the middle.
@@ -687,7 +821,7 @@ fn day(ui: &mut Ui, mut r: Rect, d: &Dial) {
         }
     }
     ui.p.circle(x(left), line.cy(), LINE / 2.0 - 2.0, c.accent);
-    ui.p.icon(g::BELL, rect(x(left) - 12.0, line.cy() - 12.0, 24.0, 24.0), 12.0, c.on_accent);
+    ui.p.icon(g::ALARM, rect(x(left) - 12.0, line.cy() - 12.0, 24.0, 24.0), 12.0, c.on_accent);
     let s = ui.spot(line, &format!("{}: {clock}", tr("Alarm")), LINE / 2.0, Act::Slide(Slide::Alarm));
     s.role = Role::Slider;
     s.glow = None;
@@ -748,7 +882,7 @@ fn stash_row(ui: &mut Ui, i: &smooth_core::stash::StashItem, mut r: Rect, h: f32
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if !notes_column(st) {
+    if st.notes_held {
         return;
     }
     let mut a = ui.p.area();
@@ -765,5 +899,80 @@ pub fn body(ui: &mut Ui) {
         ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
         let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
         ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_core::config::Island;
+
+    fn with(n: u32) -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: smooth_core::i18n::EN, accent: None };
+        let mut st = State::new(Default::default(), look);
+        let note = |id| smooth_platform::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: "Olek".into(), body: String::new(), at: 0, face: None, link: None };
+        st.notes = (0..n).map(note).collect();
+        st
+    }
+    fn open(st: &mut State, h: f32) -> (f32, f32) {
+        st.notes_wide = wants_column(st, h);
+        size(st, Ctx { apps: 0, monitor: 0, w: 1920.0, h, loose: false, slim: 0.0 })
+    }
+
+    #[test]
+    fn a_few_notifications_need_no_column() {
+        let none = open(&mut with(0), 1080.0);
+        let two = open(&mut with(2), 1080.0);
+        let three = open(&mut with(3), 1080.0);
+        assert_eq!((none.0, two.0), (W, W));
+        assert!(two.1 > none.1 && three.0 > W);
+        // Where the rest leaves no room for them they get the column.
+        assert!(open(&mut with(1), none.1 + 60.0).0 > W);
+    }
+    #[test]
+    fn the_open_panel_keeps_its_width() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0, loose: false, slim: 0.0 };
+        let mut st = with(1);
+        let was = open(&mut st, 1080.0);
+        st.notes = with(9).notes;
+        assert_eq!(size(&st, ctx).0, was.0);
+        let wide = open(&mut st, 1080.0);
+        st.notes.clear();
+        assert_eq!(size(&st, ctx), wide);
+    }
+    #[test]
+    fn the_things_kept_make_way_for_the_list() {
+        let mut st = with(2);
+        let h = open(&mut st, 1080.0).1;
+        let (notes, kept) = (notes_at(&st, h).unwrap(), stash_at(&st, h).unwrap().0);
+        assert!(notes.bottom() < kept.y && kept.bottom() <= h);
+    }
+    #[test]
+    fn stash_footer_fits_when_timer_expands() {
+        for n in [0, 2, 4] {
+            let mut st = with(n);
+            st.cfg.home.timer = true;
+            st.cfg.home.stash = true;
+            st.dial = Some(Dial::new(false, 5400));
+            for room in [600., 696., 776., 1056.] {
+                let r = stash_at(&st, room).unwrap().0;
+                assert!(r.bottom() <= room && r.h >= 28.);
+                if notes_form(&st) == Notes::Among {
+                    if let Some(q) = notes_at(&st, room) {
+                        assert!(q.bottom() < r.y);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_list_is_in_one_place_only() {
+        let mut st = with(5);
+        st.cfg.notes_to(true);
+        assert_eq!(open(&mut st, 1080.0).0, W);
+        assert!(st.notes_in() == What::Notes && st.bell_aside() && notes_at(&st, 600.0).is_none());
+        // Without the pill the bell opens the home panel, and the list is there.
+        st.cfg.bar.order.retain(|i| *i != Island::Pill);
+        assert!(st.notes_in() == What::Home && open(&mut st, 1080.0).0 > W);
     }
 }

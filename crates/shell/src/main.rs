@@ -5,6 +5,7 @@ mod away;
 mod clips;
 mod connect;
 mod drop;
+mod filemenu;
 mod flow;
 mod fuse;
 mod guard;
@@ -137,6 +138,7 @@ fn main() {
         }
         // Only looks: nothing is cleared.
         "--check-clean" => println!("{:?}", smooth_platform::clean::look()),
+        filemenu::FLAG => filemenu::leave(arg(1)),
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         taskbar::PLACE => taskbar::place(&args[1..]),
@@ -219,6 +221,8 @@ fn run(trial: bool, signing_in: bool) {
         if !how.hands_off && var("SMOOTH_HOME").is_none() {
             install::adopt_autostart();
             install::hurry_autostart();
+            let on = smooth_core::config::Config::load(&util::data_dir().join("config.toml")).general.file_menu;
+            let _ = filemenu::set(on);
         }
     }
     keep_crashes("crash.txt");

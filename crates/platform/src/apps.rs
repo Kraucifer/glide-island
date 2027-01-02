@@ -599,7 +599,7 @@ fn expand(path: &str) -> String {
     out
 }
 /// A shortcut file, read like a pin on the taskbar.
-fn link(path: &str) -> Option<Shortcut> {
+pub fn link(path: &str) -> Option<Shortcut> {
     if !Path::new(path).is_file() {
         return None;
     }

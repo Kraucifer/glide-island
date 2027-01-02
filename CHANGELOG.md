@@ -5,6 +5,104 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates and after. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 1.92.3
+
+- The dynamic island uses the available width for the latest item. Long paths keep the filename in view, and the two lines are vertically centered.
+
+## 1.92.2
+
+- Right-click Start for Task Manager, Event Viewer, Windows tools and terminals. Logs includes local release notes, Windows update history and available crash reports.
+
+## 1.92.1
+
+- Context menus now have switches on the right. Click anywhere on the row to toggle.
+- Settings search shows nested paths and recognises common Russian synonyms.
+
+## 1.92
+
+### New
+- Set up, in the menu of an island: a small window beside it with only what belongs to that island.
+- Ready looks: Calm, Lively and Lightweight set the glass, the shadow, the corners and the motion at once. Mine brings your own look back. They are in the setup wizard too.
+- A mark beside each setting that was changed; a click on it puts the setting back.
+
+### Better
+- The settings have 7 pages instead of 16. What is changed often is in view, the rest is under More settings. The search says where each setting is now.
+- Motion is one choice: Gentle, Lively or Quick. Each part can still be set under More settings.
+
+## 1.91
+
+### New
+
+- **No more doubles.** Settings → Notifications → “Without the banners of Windows”: a notification is shown only by Glide Island. Calls and alarms keep
+  the banner of Windows with its buttons. When Glide Island ends, everything is as it was.
+- **The latest in the pill.** Settings → Islands: with nothing else going on the pill shows the last notification or copied text instead of a greeting.
+
+### Better
+
+- The pill no longer goes empty on a bar full of islands.
+
+## 1.90
+
+### Better
+
+- Tray icons on the bar light up under the pointer with a round and much clearer highlight, and the dots that move
+  several of them come at once.
+
+## 1.89
+
+### Better
+
+- The stopwatch no longer runs at the first click: it unfolds at zero, with a button to start it.
+
+## 1.88
+
+### Better
+
+- The times most often wanted are no longer in a window of their own: they unfold on the home panel, right above the wheels.
+
+## 1.87
+
+### Better
+
+- Timer, alarm and stopwatch have names on the home panel, and icons of their own: the alarm is no longer a bell. A click opens the times most often
+  wanted, from a minute to an hour; for the alarm these are hours of the morning. Any other time is there too.
+
+## 1.86
+
+### Better
+
+- Several background icons on one island move together: take the dots at its left end. They and a single icon can go to another screen.
+- The date under the time looks as in Windows: two lines alike. Right-click the clock to switch it on or off.
+
+## 1.85
+
+### Better
+
+- A background icon can stand at any edge of the screen. Drag it to the top, the bottom or a side: a line shows where it goes.
+
+## 1.84
+
+### New
+
+- A program can be pinned to the bar from Explorer: right-click it → Show more options → Pin to the bar. It can be switched off in Settings →
+  General. What you pin to Start in that menu is in Start here too.
+
+### Better
+
+- Background icons move one by one. Drag one into any island and the others stay where they are; let it go beside the islands and it gets an
+  island of its own.
+
+## 1.83
+
+### New
+
+- The list of notifications can be by the clock, as in Windows. Drag its heading "Notifications" from the home panel to the clock: the bell there
+  opens it, and new notifications come there too. Drag it back the same way, or choose the place in Settings → Notifications.
+
+### Better
+
+- The home panel fits the notifications: one or two are among the rest, three and more get a column at the side, and without any the panel is narrow.
+
 ## 1.82
 
 ### Better

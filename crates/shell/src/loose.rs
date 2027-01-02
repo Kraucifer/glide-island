@@ -259,7 +259,7 @@ impl App {
             return;
         }
         match w {
-            What::Home => self.st.dial = None,
+            What::Home => (self.st.dial, self.st.watch) = (None, false),
             What::Widget(Island::System) => self.forget_find(),
             What::Quick(_) => {
                 self.forget_password();

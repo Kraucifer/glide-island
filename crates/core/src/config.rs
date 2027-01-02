@@ -105,6 +105,8 @@ choice!(
 pub enum AlertPlace {
     Island,
     Corner,
+    /// Above the clock, where the list of them is.
+    Clock,
     #[default]
     #[serde(other)]
     Above,
@@ -286,6 +288,15 @@ pub enum Island {
     Note6,
     Note7,
     Note8,
+    /// Icons of the tray that were put somewhere by themselves, apart from the rest of them on `Tray`.
+    Icons1,
+    Icons2,
+    Icons3,
+    Icons4,
+    Icons5,
+    Icons6,
+    Icons7,
+    Icons8,
 }
 
 impl Island {
@@ -325,7 +336,20 @@ impl Island {
         Island::Note6,
         Island::Note7,
         Island::Note8,
+        Island::Icons1,
+        Island::Icons2,
+        Island::Icons3,
+        Island::Icons4,
+        Island::Icons5,
+        Island::Icons6,
+        Island::Icons7,
+        Island::Icons8,
     ];
+    pub const ICONS: [Island; 8] = [Island::Icons1, Island::Icons2, Island::Icons3, Island::Icons4, Island::Icons5, Island::Icons6, Island::Icons7, Island::Icons8];
+    /// Whether it is nothing but pinned icons of the tray.
+    pub fn tray(self) -> bool {
+        self == Island::Tray || Island::ICONS.contains(&self)
+    }
     pub const NOTES: [Island; 8] = [Island::Note1, Island::Note2, Island::Note3, Island::Note4, Island::Note5, Island::Note6, Island::Note7, Island::Note8];
     /// Which of the notes on the bar it is.
     pub fn note(self) -> Option<usize> {
@@ -341,6 +365,13 @@ impl Island {
     pub fn stays(self) -> bool {
         matches!(self, Island::Apps | Island::Status | Island::Clock)
     }
+}
+
+/// An icon of the tray that is not among the others, by its pin, and the island that holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrayApart {
+    pub key: String,
+    pub island: Island,
 }
 
 /// What the resources island shows: each part can be switched off.
@@ -826,6 +857,10 @@ pub struct General {
     pub shake_size: f32,
     /// Small pictures beside the rows of the settings: what a row changes.
     pub hints: bool,
+    /// A line in the menu of program files in Explorer pins them to the bar.
+    pub file_menu: bool,
+    /// The pages of the settings whose rarer rows are unfolded.
+    pub unfolded: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1199,6 +1234,7 @@ impl BarLook {
         }
         b.with_clock();
         b.gather();
+        b.tidy_tray();
     }
 }
 
@@ -1347,6 +1383,95 @@ pub struct Profiles {
     pub saved: Vec<Profile>,
     /// The one put on last; stays chosen when something is changed afterwards, to be kept again or renamed.
     pub on: Option<usize>,
+    /// The ready look that is on, if any.
+    pub ready: Option<Ready>,
+    /// How it looked before the first of them was put on. Only what they change is taken back from it.
+    pub mine: Option<Look>,
+}
+
+/// A whole look put on with one click: the glass, the shadow, the corners and the motion. The theme, the colours,
+/// the font and the room between things stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ready {
+    Calm,
+    Lively,
+    /// Nothing is blurred live, so it asks little of the graphics card.
+    Light,
+}
+impl Ready {
+    pub const ALL: [Ready; 3] = [Ready::Calm, Ready::Lively, Ready::Light];
+    /// Manual edits can diverge from a preset without discarding the user's saved look.
+    pub fn active(c: &Config, choice: Option<Self>) -> bool {
+        c.profiles.ready == choice && choice.is_none_or(|r| r.over(&c.look) == c.look)
+    }
+    /// This look over what is set now.
+    pub fn over(self, now: &Look) -> Look {
+        let mut l = now.clone();
+        let (glass, liquid, shadow, round, moves) = match self {
+            Ready::Calm => (Glass::Live, LiquidPreset::Soft, Shadow::Soft, Roundness::Soft, Moves::Calm),
+            Ready::Lively => (Glass::Live, LiquidPreset::Ios, Shadow::Floating, Roundness::Round, Moves::Lively),
+            Ready::Light => (Glass::Wallpaper, LiquidPreset::Off, Shadow::None, Roundness::Neat, Moves::Quick),
+        };
+        (l.glass, l.shadow, l.roundness, l.radius, l.liquid.honest) = (glass, shadow, round, None, false);
+        l.liquid.apply(liquid);
+        l.go(moves);
+        l
+    }
+    /// Puts a ready look on, or with `None` the user's own again.
+    pub fn wear(c: &mut Config, to: Option<Ready>) {
+        let p = &mut c.profiles;
+        if p.ready.is_none() && to.is_none() {
+            return;
+        }
+        if p.ready.is_none() {
+            p.mine = Some(c.look.clone());
+        }
+        p.ready = to;
+        match (to, p.mine.take()) {
+            (Some(r), mine) => {
+                p.mine = mine;
+                c.look = r.over(&c.look);
+            }
+            (None, Some(m)) => c.look.take_back(m),
+            (None, None) => {}
+        }
+    }
+}
+
+/// How everything moves, as one choice instead of six.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moves {
+    Calm,
+    Lively,
+    Quick,
+}
+impl Moves {
+    pub const ALL: [Moves; 3] = [Moves::Calm, Moves::Lively, Moves::Quick];
+    fn parts(self) -> (Appear, Appear, Hover, Roll, MotionStyle, MotionSpeed) {
+        match self {
+            Moves::Calm => (Appear::Ios, Appear::Fade, Hover::Lift, Roll::Ribbon, MotionStyle::Calm, MotionSpeed::Relaxed),
+            Moves::Lively => (Appear::Spring, Appear::Ios, Hover::Magnify, Roll::Drum, MotionStyle::Springy, MotionSpeed::Normal),
+            Moves::Quick => (Appear::Fade, Appear::Fade, Hover::Glow, Roll::Ribbon, MotionStyle::Calm, MotionSpeed::Snappy),
+        }
+    }
+}
+impl Look {
+    pub fn go(&mut self, m: Moves) {
+        (self.appear, self.appear_small, self.hover, self.roll, self.style, self.speed) = m.parts();
+    }
+    /// Which of them it is, if it was not put together by hand.
+    pub fn moves(&self) -> Option<Moves> {
+        Moves::ALL.into_iter().find(|m| m.parts() == (self.appear, self.appear_small, self.hover, self.roll, self.style, self.speed))
+    }
+    /// What a ready look changes, as it is in `m`. Looks of liquid glass kept meanwhile stay.
+    fn take_back(&mut self, m: Look) {
+        (self.glass, self.shadow, self.roundness, self.radius) = (m.glass, m.shadow, m.roundness, m.radius);
+        (self.appear, self.appear_small, self.hover, self.roll, self.style, self.speed) = (m.appear, m.appear_small, m.hover, m.roll, m.style, m.speed);
+        let (saved, names) = (std::mem::take(&mut self.liquid.saved), std::mem::take(&mut self.liquid.names));
+        let slot = m.liquid.slot.filter(|s| *s < saved.len());
+        self.liquid = Liquid { saved, names, slot, ..m.liquid };
+    }
 }
 impl Profiles {
     pub const MOST: usize = 4;
@@ -1361,7 +1486,7 @@ impl Profiles {
     pub fn wear(c: &mut Config, i: usize) {
         if let Some(p) = c.profiles.saved.get(i).cloned() {
             p.put(c);
-            c.profiles.on = Some(i);
+            (c.profiles.on, c.profiles.ready) = (Some(i), None);
         }
     }
     /// Whether a profile changes a part of the settings; at once, if it is the one that is on.
@@ -1539,6 +1664,8 @@ pub struct Bar {
     pub icon_size: f32,
     /// How long the pill may get.
     pub pill: PillSize,
+    /// With nothing going on the pill says what came last instead of a greeting: a notification, or what was copied.
+    pub pill_latest: bool,
     /// Islands that are nothing but their icon; the others say something beside it. See `Config::worded`.
     pub icon_only: Vec<Island>,
     /// No more app icons at once than this, the wheel brings the others; 0: as many as fit.
@@ -1556,6 +1683,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Those of them that were put somewhere by themselves.
+    pub tray_apart: Vec<TrayApart>,
     /// What was pinned in the Start menu of Windows when last looked at, to tell what changed there since.
     pub start_seen: Vec<String>,
     /// Folders among the pins of Start; in `start_pins` each stands as `folder:` and its number.
@@ -1998,23 +2127,101 @@ impl Bar {
     pub const APPS_MOST: usize = 16;
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
-            self.tray_pins.retain(|k| k != key);
+            self.unpin_tray(key);
         } else {
             self.pin_tray(key, usize::MAX);
         }
     }
-    /// The icons of the tray go into that island, in front of what is there or after it. Beside the network they are
-    /// a part of it.
-    pub fn tray_into(&mut self, host: Island, before: bool) {
-        let host = self.host(host).unwrap_or(host);
-        if matches!(host, Island::Tray | Island::Apps) {
+    /// Where a pinned icon of the tray is: among the others, or on an island that is its own.
+    pub fn tray_group(&self, pin: &str) -> Island {
+        self.tray_apart.iter().find(|a| a.key == pin && self.order.contains(&a.island)).map_or(Island::Tray, |a| a.island)
+    }
+    /// One that no icon is on. With none left it goes among the others.
+    fn spare_tray(&self) -> Island {
+        Island::ICONS.into_iter().find(|g| !self.tray_apart.iter().any(|a| a.island == *g)).unwrap_or(Island::Tray)
+    }
+    fn tray_onto(&mut self, pin: &str, group: Island) {
+        self.tray_apart.retain(|a| a.key != pin);
+        if group != Island::Tray {
+            self.tray_apart.push(TrayApart { key: pin.into(), island: group });
+        }
+        self.tidy_tray();
+    }
+    /// An island for icons that is there anew, with nothing left of where it was before.
+    fn tray_anew(&mut self, group: Island) {
+        if group == Island::Tray {
             return;
         }
-        self.tray_inside = host == Island::Status;
-        if self.tray_inside {
-            self.joined.retain(|j| j.part != Island::Tray);
-        } else {
-            self.join(host, Island::Tray, before);
+        self.part_with(group);
+        self.undock(group);
+        self.homes.retain(|h| h.island != group);
+        if !self.order.contains(&group) {
+            self.order.push(group);
+        }
+    }
+    /// This icon of the tray alone goes into that island, in front of what is there or after it; the others stay where
+    /// they are. The row of programs takes nothing in.
+    pub fn tray_into(&mut self, pin: &str, at: usize, host: Island, before: bool) {
+        let host = self.host(host).unwrap_or(host);
+        if host == Island::Apps {
+            return;
+        }
+        self.pin_tray(pin, at);
+        // To the icons that are on that side already, if there are any.
+        let beside = self.joined.iter().find(|j| j.host == host && j.before == before && j.part.tray()).map(|j| j.part);
+        let there = match () {
+            _ if host.tray() => Some(host),
+            _ if host == Island::Status && self.tray_inside && before => Some(Island::Tray),
+            _ => beside,
+        };
+        if let Some(group) = there {
+            return self.tray_onto(pin, group);
+        }
+        // Off the island it was on first, which may be free then.
+        self.tray_apart.retain(|a| a.key != pin);
+        let group = self.spare_tray();
+        self.tray_anew(group);
+        if group != Island::Tray {
+            self.join(host, group, before);
+        }
+        self.tray_onto(pin, group);
+    }
+    /// This one gets an island of its own, and says which.
+    pub fn tray_alone(&mut self, pin: &str, at: usize) -> Island {
+        self.pin_tray(pin, at);
+        self.tray_apart.retain(|a| a.key != pin);
+        let group = self.spare_tray();
+        self.tray_anew(group);
+        self.tray_onto(pin, group);
+        group
+    }
+    /// The icons of such an island go to the others, beside the network.
+    pub fn tray_home(&mut self, group: Island) {
+        self.tray_apart.retain(|a| a.island != group);
+        self.tray_inside = true;
+        self.tidy_tray();
+    }
+    pub fn unpin_tray(&mut self, pin: &str) {
+        self.tray_pins.retain(|k| k != pin);
+        self.tidy_tray();
+    }
+    /// No island of icons without an icon, and no icon without an island.
+    fn tidy_tray(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let pins = &self.tray_pins;
+        self.tray_apart.retain(|a| a.island.tray() && a.island != Island::Tray && pins.contains(&a.key) && seen.insert(a.key.clone()));
+        for g in Island::ICONS {
+            if !self.tray_apart.iter().any(|a| a.island == g) && self.order.contains(&g) {
+                // What was put into it stays where it stood.
+                self.part_with(g);
+                self.undock(g);
+                self.homes.retain(|h| h.island != g);
+                self.order.retain(|i| *i != g);
+            }
+        }
+        if !self.order.contains(&Island::Tray) && self.tray_pins.iter().any(|p| self.tray_group(p) == Island::Tray) {
+            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.order.insert(at, Island::Tray);
         }
     }
     /// Pins an icon of the tray at that place among the pinned ones, or moves it there.
@@ -2182,6 +2389,8 @@ pub struct Home {
     pub stash: bool,
     pub todo: bool,
     pub notifications: bool,
+    /// Their list opens from the bell beside the clock instead, as in Windows.
+    pub notes_aside: bool,
     pub calendar: bool,
     /// Buttons at the top: notes and reminders, the maps, all windows down and back.
     pub planner: bool,
@@ -2226,7 +2435,12 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     /// They are told at all; otherwise they only wait in the list.
     pub in_pill: bool,
+    /// Without the banners of Windows: one notification is told once.
+    pub alone: bool,
     pub place: AlertPlace,
+    /// Where they were told before their list went to the clock, and they with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place_was: Option<AlertPlace>,
     /// Of old: in the corner instead of on the island.
     #[serde(skip_serializing)]
     pub apart: bool,
@@ -2301,6 +2515,8 @@ impl Default for General {
             shake: Shake::Glass,
             shake_size: 3.0,
             hints: true,
+            file_menu: true,
+            unfolded: vec![],
         }
     }
 }
@@ -2359,6 +2575,7 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             pill: PillSize::Short,
+            pill_latest: false,
             icon_only: vec![Games, Clean, Calculator, Snip, Maps],
             apps_most: 0,
             magnify: true,
@@ -2371,6 +2588,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_apart: vec![],
             start_seen: vec![],
             start_folders: vec![],
             start_list: false,
@@ -2405,6 +2623,25 @@ impl Default for Bar {
         }
     }
 }
+impl Config {
+    /// Put the list of notifications by the clock or back into the home panel. What is told as it comes goes with it,
+    /// and returns to where it was before.
+    pub fn notes_to(&mut self, clock: bool) {
+        if self.home.notes_aside == clock {
+            return;
+        }
+        self.home.notes_aside = clock;
+        if clock {
+            self.alerts.place_was = Some(std::mem::replace(&mut self.alerts.place, AlertPlace::Clock));
+            return;
+        }
+        self.home.notifications = true;
+        let was = self.alerts.place_was.take().unwrap_or_default();
+        if self.alerts.place == AlertPlace::Clock {
+            self.alerts.place = was;
+        }
+    }
+}
 impl Default for Home {
     fn default() -> Self {
         Self {
@@ -2413,6 +2650,7 @@ impl Default for Home {
             stash: true,
             todo: true,
             notifications: true,
+            notes_aside: false,
             calendar: true,
             planner: true,
             maps: true,
@@ -2436,7 +2674,20 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, place: AlertPlace::Above, apart: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, hiding: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            alone: false,
+            place: AlertPlace::Above,
+            place_was: None,
+            apart: false,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            hiding: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -2597,6 +2848,7 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.bar.tidy_tray();
         self.bar.tidy_start();
     }
     pub fn load(path: &Path) -> Config {
@@ -2610,7 +2862,8 @@ impl Config {
     /// Whether an island has text beside its icon; `None` for those that are not an icon with a text.
     pub fn worded(&self, i: Island) -> Option<bool> {
         match i {
-            Island::Pill | Island::Apps | Island::Status | Island::Clock | Island::Tray | Island::Wallpaper | Island::Shelf | Island::Timer | Island::Alarm => None,
+            Island::Pill | Island::Apps | Island::Status | Island::Clock | Island::Wallpaper | Island::Shelf | Island::Timer | Island::Alarm => None,
+            _ if i.tray() => None,
             // Its rings are its icon, and have a choice of their own among the AI limits.
             Island::Ai => Some(self.ai.detail != Detail::Rings),
             _ => Some(!self.bar.icon_only.contains(&i)),
@@ -2662,6 +2915,27 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notifications_go_to_the_clock_and_come_back_as_they_were() {
+        for place in [AlertPlace::Island, AlertPlace::Corner, AlertPlace::Above] {
+            let mut c = Config::default();
+            c.alerts.place = place;
+            let was = c.clone();
+            c.notes_to(true);
+            c.notes_to(true);
+            assert!(c.home.notes_aside && c.alerts.place == AlertPlace::Clock);
+            let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back, c, "it is the same after a restart");
+            c.notes_to(false);
+            assert_eq!(c, was);
+        }
+        // Told somewhere else since: that stays.
+        let mut c = Config::default();
+        c.notes_to(true);
+        c.alerts.place = AlertPlace::Corner;
+        c.notes_to(false);
+        assert_eq!(c.alerts.place, AlertPlace::Corner);
+    }
     #[test]
     fn islands_are_an_icon_or_have_words() {
         let mut c = Config::default();
@@ -3131,6 +3405,44 @@ mod tests {
         assert!(b.tray_pinned(&["guid:23"]).is_empty());
     }
     #[test]
+    fn a_manually_edited_preset_can_be_reapplied() {
+        let mut c = Config::default();
+        c.look.radius = Some(21.);
+        let original = c.look.clone();
+        Ready::wear(&mut c, Some(Ready::Calm));
+        assert!(Ready::active(&c, Some(Ready::Calm)));
+        c.look.shadow = Shadow::Deep;
+        assert!(!Ready::active(&c, Some(Ready::Calm)));
+        Ready::wear(&mut c, Some(Ready::Calm));
+        assert_eq!(c.look.shadow, Shadow::Soft);
+        Ready::wear(&mut c, None);
+        assert_eq!(c.look, original);
+    }
+    #[test]
+    fn a_ready_look_gives_back_the_users_own() {
+        let mut c = Config::default();
+        (c.look.theme, c.look.shadow, c.look.hover, c.look.radius) = (Theme::Dark, Shadow::Crisp, Hover::Sway, Some(20.0));
+        c.look.liquid.refraction = 0.9;
+        c.look.liquid.keep();
+        let own = c.clone();
+        for r in Ready::ALL {
+            Ready::wear(&mut c, Some(r));
+            assert_eq!((c.profiles.ready, c.look.theme), (Some(r), Theme::Dark));
+            // Changed by hand meanwhile: the user's own look is still the one from before.
+            c.look.shadow = Shadow::Deep;
+        }
+        let text = toml::to_string(&c).unwrap();
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), c);
+        c.look.accent = "#4ade80".into();
+        Ready::wear(&mut c, None);
+        assert_eq!(c.look, Look { accent: "#4ade80".into(), ..own.look });
+        assert!(Moves::ALL.into_iter().all(|m| {
+            let mut l = Look::default();
+            l.go(m);
+            l.moves() == Some(m)
+        }));
+    }
+    #[test]
     fn a_profile_keeps_what_it_is_not_to_change() {
         let mut c = Config::default();
         c.look.tint = 0.5;
@@ -3354,19 +3666,57 @@ mod tests {
         b.layout_apart(true);
     }
     #[test]
-    fn a_tray_icon_goes_into_any_island() {
+    fn a_tray_icon_goes_into_any_island_by_itself() {
         let mut b = Bar { order: vec![Island::Weather, Island::Apps, Island::Status, Island::Pill], ..Default::default() };
-        b.pin_tray("app:chat:1", usize::MAX);
-        b.tray_into(Island::Weather, false);
-        assert_eq!((b.host(Island::Tray), b.tray_inside), (Some(Island::Weather), false));
-        b.tray_into(Island::Status, true);
-        assert_eq!((b.host(Island::Tray), b.tray_inside), (None, true));
-        b.tray_into(Island::Pill, true);
-        assert_eq!((b.host(Island::Tray), b.tray_inside), (Some(Island::Pill), false));
+        for p in ["app:a:1", "app:b:1", "app:c:1"] {
+            b.pin_tray(p, usize::MAX);
+        }
+        b.tray_inside = true;
+        b.tray_into("app:a:1", 0, Island::Weather, false);
+        let first = b.tray_group("app:a:1");
+        assert_eq!(b.host(first), Some(Island::Weather));
+        assert!(b.tray_inside && ["app:b:1", "app:c:1"].iter().all(|p| b.tray_group(p) == Island::Tray), "the others stay");
+        // Each to another one; two on the same side of one are together.
+        b.tray_into("app:b:1", 1, Island::Pill, true);
+        assert_eq!(b.host(b.tray_group("app:b:1")), Some(Island::Pill));
+        b.tray_into("app:c:1", 2, Island::Weather, false);
+        assert_eq!(b.tray_group("app:c:1"), first);
+        // In front of the network it is among the common ones, after it by itself.
+        b.tray_into("app:c:1", 2, Island::Status, true);
+        assert_eq!(b.tray_group("app:c:1"), Island::Tray);
+        b.tray_into("app:c:1", 2, Island::Status, false);
+        assert_eq!(b.host(b.tray_group("app:c:1")), Some(Island::Status));
         let was = b.clone();
-        b.tray_into(Island::Apps, true);
+        b.tray_into("app:c:1", 2, Island::Apps, true);
         assert_eq!(b, was, "the row of programs takes nothing in");
-        assert_eq!(b.tray_pins, ["app:chat:1"]);
+        // It is all there after a restart.
+        let c = Config { bar: b.clone(), ..Default::default() };
+        let back = Config::parse(&toml::to_string_pretty(&c).unwrap()).bar;
+        assert!(back.tray_apart == b.tray_apart && back.joined == b.joined);
+    }
+    #[test]
+    fn a_tray_icon_can_have_an_island_of_its_own() {
+        let mut b = Bar { order: vec![Island::Weather, Island::Apps, Island::Status, Island::Pill], tray_inside: true, ..Default::default() };
+        b.pin_tray("app:a:1", 0);
+        let g = b.tray_alone("app:b:1", 1);
+        assert!(g != Island::Tray && b.order.contains(&g) && b.host(g).is_none());
+        assert_eq!(b.tray_group("app:a:1"), Island::Tray);
+        // Another one into it, and both off again: nothing is left of it.
+        b.tray_into("app:a:1", 0, g, false);
+        assert_eq!(b.tray_group("app:a:1"), g);
+        b.unpin_tray("app:b:1");
+        assert!(b.order.contains(&g));
+        b.unpin_tray("app:a:1");
+        assert!(!b.order.contains(&g) && b.tray_apart.is_empty());
+        // More of them than there are islands: the rest are together, and none is lost.
+        for i in 0..20 {
+            b.tray_alone(&format!("app:{i}:1"), usize::MAX);
+        }
+        assert!(b.tray_pins.iter().all(|p| b.order.contains(&b.tray_group(p))));
+        // A saved bar that knows nothing of them keeps them too.
+        b.order = vec![Island::Apps, Island::Status, Island::Pill];
+        b.tidy_tray();
+        assert!(b.tray_pins.iter().all(|p| b.order.contains(&b.tray_group(p))));
     }
     #[test]
     fn values_are_clamped() {

@@ -222,7 +222,9 @@ pub fn uninstall() -> Done {
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
+    smooth_platform::banners::give_back();
     let _ = claude_undo();
+    let _ = crate::filemenu::set(false);
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     if exe() == to {

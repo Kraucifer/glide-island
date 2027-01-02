@@ -1136,6 +1136,7 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::Pins) => self.pin_waiting(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
@@ -1377,6 +1378,7 @@ impl App {
                 }
                 st.apps = v;
                 self.mend_pins();
+                self.pin_waiting();
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
@@ -1687,7 +1689,7 @@ impl App {
         jobs::wallpaper(&self.link, main, v);
     }
 
-    fn monitors(&mut self) -> Vec<util::Monitor> {
+    pub fn monitors(&mut self) -> Vec<util::Monitor> {
         let all = util::monitors();
         let now = power::displays();
         if now != self.st.displays {
@@ -1782,7 +1784,7 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
-        (self.on, self.st.loose_held) = (None, None);
+        (self.on, self.st.loose_held, self.st.notes_held) = (None, None, false);
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -1817,7 +1819,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::SHOTS.store(on && g.snip, Relaxed);
-        keys::NOTES.store(on && g.win_key && self.st.cfg.home.notifications, Relaxed);
+        keys::NOTES.store(on && g.win_key && (self.st.cfg.home.notifications || self.st.notes_aside()), Relaxed);
         let own = self.st.cfg.shortcuts.all();
         let wanted = g.win_key || g.alt_tab || g.media_keys || clips || g.snip || !own.is_empty() || self.st.recording.is_some();
         self.st.binds = own.iter().map(|(a, _)| *a).collect();
@@ -1950,6 +1952,17 @@ impl App {
         st.taskbar_pins = mend(&st.taskbar_pins);
         st.start_menu_pins = smooth_core::tasks::mend(&st.start_menu_pins, &st.start_shortcuts, &apps);
         self.set(|c| (c.bar.pins, c.bar.start_pins, c.bar.start_folders) = (bar, start, folders));
+    }
+    /// Pin what was chosen in the menu of Explorer. Until the apps are known it waits.
+    fn pin_waiting(&mut self) {
+        if self.st.apps.is_empty() {
+            return;
+        }
+        for s in crate::filemenu::take() {
+            let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+            let ids = smooth_core::tasks::mend(std::slice::from_ref(&s.id), std::slice::from_ref(&s), &apps);
+            ids.into_iter().for_each(|id| self.pin(id));
+        }
     }
     /// What was pinned or unpinned in the Start menu of Windows since it was seen last happens in Smooth too.
     /// Its order stays Smooth's own: new pins come last.
@@ -2367,9 +2380,9 @@ impl App {
         let floats = crate::overlay::floats(&self.st, &what);
         // Where the bar is not whole, what belongs to it opens on the screen that has its island.
         let owner = match &what {
-            What::Home | What::Clips | What::Code | What::Update => Some(Island::Pill),
+            What::Home | What::Clips | What::Code | What::Update | What::Changes => Some(Island::Pill),
             What::Quick(_) => Some(Island::Status),
-            What::Calendar | What::Clock => Some(Island::Clock),
+            What::Calendar | What::Clock | What::Notes => Some(Island::Clock),
             What::Start | What::Windows(_) => Some(Island::Apps),
             _ => None,
         };
@@ -2390,11 +2403,11 @@ impl App {
                     Island::Status
                 }
             }
-            What::Widget(i) => *i,
+            What::Widget(i) | What::Tune(i) => *i,
             What::Weather if here(Island::Weather) => Island::Weather,
             What::Weather if here(Island::Air) => Island::Air,
             What::Layouts if here(Island::Layout) => Island::Layout,
-            What::Calendar | What::Clock => Island::Clock,
+            What::Calendar | What::Clock | What::Notes => Island::Clock,
             What::Weather | What::Quick(_) | What::Layouts => Island::Status,
             What::Start if floats => Island::Apps,
             What::Windows(_) => Island::Apps,
@@ -2404,7 +2417,7 @@ impl App {
         let island = if island == Island::Pill && !self.st.cfg.bar.order.contains(&island) { Island::Clock } else { island };
         let island = within(island);
         let from = from.or_else(|| {
-            let button = matches!(what, What::Calendar | What::Clock | What::Layouts);
+            let button = matches!(what, What::Calendar | What::Clock | What::Layouts | What::Notes);
             if !floats && !button {
                 let s = self.screen(monitor)?;
                 return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.island(Island::Status));
@@ -2563,6 +2576,7 @@ impl App {
         // What goes on in a window that stands by itself goes on.
         if *w == What::Home || self.loose_as(&What::Home).is_none() {
             self.st.dial = None;
+            self.st.watch = false;
             self.st.finish = Default::default();
             self.st.stash_down = (0.0, 0.0);
         }
@@ -2571,6 +2585,10 @@ impl App {
         }
         if *w == What::Home {
             self.later(Tick::Song, 250);
+            let h = self.screen(self.st.monitor).map_or(f32::MAX, |s| s.ctx.h);
+            self.st.notes_wide = crate::views::home::wants_column(&self.st, h);
+        }
+        if *w == self.st.notes_in() {
             self.st.missed.clear();
         }
         self.hear(Some(w));
@@ -2761,7 +2779,7 @@ impl App {
         self.st.settings_into = true;
         self.open(What::Settings(p), None, None);
     }
-    /// One level up in the settings with tiles. `keys`: the keyboard goes on from the tile one was in. Returns
+    /// One level up in the settings. `keys`: the keyboard goes on from the tile one was in. Returns
     /// whether there was anything above.
     pub fn settings_up(&mut self, keys: bool) -> bool {
         use crate::state::Above;
@@ -2775,6 +2793,7 @@ impl App {
                 self.dirty |= topic::EDIT;
                 self.edited(Field::Settings);
             }
+            Some(Above::Page(p)) => self.open_page(p),
             Some(Above::Tiles) => {
                 self.focus_tile = self.st.settings_at.filter(|_| keys);
                 self.open(What::Settings(crate::state::Page::General), None, None);
@@ -2856,15 +2875,19 @@ impl App {
 
     fn notes(&mut self, e: notify::Event) {
         match e {
-            notify::Event::Denied => self.st.notes_denied = true,
+            notify::Event::Denied => {
+                self.st.notes_denied = true;
+                self.banners();
+            }
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
+                self.banners();
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
-                let seen = self.open_ones().any(|w| *w == What::Home);
+                let seen = self.seen(&self.st.notes_in());
                 let there = &self.st.notes;
                 self.st.missed.retain(|id| there.iter().any(|n| n.id == *id));
                 if !seen {
@@ -2876,6 +2899,18 @@ impl App {
             }
         }
         self.dirty |= topic::NOTES;
+    }
+    /// Windows keeps its banners to itself for as long as notifications are told here.
+    fn banners(&self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let a = &self.st.cfg.alerts;
+        if a.alone && a.in_pill && !self.st.notes_denied {
+            smooth_platform::banners::hush(self.st.notes.iter().map(|n| n.aumid.as_str()));
+        } else {
+            smooth_platform::banners::give_back();
+        }
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
@@ -3373,6 +3408,9 @@ impl App {
         }
         self.unsaved.config = true;
         self.st.tried_notes = was.alerts != now.alerts;
+        if (was.alerts.alone, was.alerts.in_pill) != (now.alerts.alone, now.alerts.in_pill) {
+            self.banners();
+        }
         // What is already written down goes, or is written after all.
         self.unsaved.stash |= was.feeds.forget_codes != now.feeds.forget_codes;
         self.after(Tick::Save, 400);
@@ -3410,7 +3448,7 @@ impl App {
                 g.media_keys && c.bar.order.contains(&Island::Pill),
                 g.clips_key && c.feeds.clipboard,
                 g.snip,
-                c.home.notifications,
+                c.home.notifications || c.home.notes_aside,
                 c.bar.reserve_space,
                 c.bar.hide,
             )
@@ -3565,6 +3603,9 @@ impl App {
         smooth_platform::shake::set(false, false, self.st.cfg.general.shake_size);
         smooth_platform::shake::restore_if_left();
         tray::stop();
+        if !self.run.trial && !self.run.hands_off {
+            smooth_platform::banners::give_back();
+        }
         self.screens.clear();
         crate::fuse::disarm();
         if !self.run.trial {

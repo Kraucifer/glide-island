@@ -162,7 +162,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
     // The dots at the beginning are the handle of the whole, and so are the lines between two: pulled they move them
     // all, clicked they say what can be done. The dots come under the pointer, and light up
     // while the button is down anywhere on it.
-    for (n, (_, from, _)) in parts.iter().enumerate() {
+    let icons = parts.is_empty() && has_handle(st, i);
+    let ends: Vec<f32> = if icons { vec![0.0] } else { parts.iter().map(|p| p.1).collect() };
+    for (n, from) in ends.into_iter().enumerate() {
         let a = if n == 0 { along(2.0, 17.0) } else { along(from - SEAM / 2.0, from + SEAM / 2.0) };
         if n == 0 && (st.near == Some(i) || st.gripped == Some(i)) {
             let on = st.gripped == Some(i);
@@ -174,9 +176,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
             }
         }
         let round = a.w.min(a.h) / 2.0;
-        let s = ui.spot(if down { a.inset(6.0, 0.0) } else { a.inset(0.0, 6.0) }, tr("Islands put together"), round, Act::Open(What::Menu(Menu::Together(i))));
+        let (name, menu) = if icons { (tr("Tray icons"), Menu::of(i)) } else { (tr("Islands put together"), Menu::Together(i)) };
+        let s = ui.spot(if down { a.inset(6.0, 0.0) } else { a.inset(0.0, 6.0) }, name, round, Act::Open(What::Menu(menu)));
         s.alt = s.act.clone();
-        s.tip = Some(format!("{}\n{}", tr("Islands put together"), tr("Drag here to move them all")));
+        s.tip = Some(format!("{name}\n{}", tr("Drag here to move them all")));
     }
     // Let go here, the dragged one goes into this.
     if st.join_into == Some(i) {
@@ -253,6 +256,10 @@ fn cover(ui: &mut Ui, i: Island, a: Rect) {
             (None, false) => tr("Air quality").into(),
         }),
         // More of it than fits on the island.
+        Island::Pill if st.pill() == Pill::Idle => match latest(st) {
+            Some(Latest::Copied(i)) => Some(format!("{}\n{}", tr("What you copied"), unread(st, i.line()))),
+            _ => None,
+        },
         Island::Clip => Some(format!("{}\n{}\tWin+V", if s.detail.is_empty() { tr("Nothing here yet") } else { &s.detail }, tr("What you copied"))),
         _ if i.note().is_some() => Some([whole.0.as_str(), &s.detail].join("\n").trim_end().into()),
         _ if st.cfg.worded(i) == Some(false) => {
@@ -261,6 +268,11 @@ fn cover(ui: &mut Ui, i: Island, a: Rect) {
         }
         _ => None,
     };
+}
+/// Whether it has the dots that move all of it: one of several parts, and one of several icons of the tray, each of
+/// which is taken by itself.
+pub fn has_handle(st: &State, i: Island) -> bool {
+    st.cfg.bar.members(i).len() > 1 || i.tray() && st.cfg.bar.host(i).is_none() && st.tray_on(i).len() > 1
 }
 /// Whether it was put together with another one.
 fn grouped(st: &State, i: Island) -> bool {
@@ -367,6 +379,27 @@ fn copied(st: &State) -> Option<&smooth_core::stash::StashItem> {
     // Codes to log in with are nobody's business on a bar that is always in sight.
     st.stash.items.iter().filter(|i| matches!(i.kind, smooth_core::stash::StashKind::Text(_)) && !i.line().is_empty()).max_by_key(|i| i.at)
 }
+/// What came last, for a pill that has nothing else to say.
+enum Latest<'a> {
+    Note(&'a smooth_platform::notify::Note),
+    Copied(&'a smooth_core::stash::StashItem),
+}
+fn latest(st: &State) -> Option<Latest<'_>> {
+    if !st.cfg.bar.pill_latest {
+        return None;
+    }
+    let a = &st.cfg.alerts;
+    // Not where they are told of somewhere else, or not at all.
+    let told = a.in_pill && !a.do_not_disturb && !st.notes_aside();
+    let note = st.notes.iter().filter(|n| told && !a.muted.contains(&n.aumid) && !n.title.is_empty()).max_by_key(|n| n.at);
+    // The island of the clipboard says that already.
+    let copied = copied(st).filter(|_| !st.cfg.bar.order.contains(&Island::Clip));
+    match (note, copied) {
+        (Some(n), Some(c)) if c.at > n.at => Some(Latest::Copied(c)),
+        (Some(n), _) => Some(Latest::Note(n)),
+        (None, c) => c.map(Latest::Copied),
+    }
+}
 /// A copied text as the bar may say it.
 fn unread(st: &State, s: String) -> String {
     if st.cfg.bar.clip_mask {
@@ -375,6 +408,52 @@ fn unread(st: &State, s: String) -> String {
         s
     }
 }
+/// Longest fitting prefix, expressed as a UTF-8 byte offset.
+fn fitting_end(text: &str, fits: impl Fn(&str) -> bool) -> usize {
+    let end = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (mut lo, mut hi) = (0, text.chars().count());
+    while lo < hi {
+        let n = (lo + hi).div_ceil(2);
+        if fits(&text[..end(n)]) {
+            lo = n;
+        } else {
+            hi = n - 1;
+        }
+    }
+    end(lo)
+}
+/// Work with the already masked line only. Never look up clipboard paths on disk.
+fn copy_lines(line: &str, fits: impl Fn(&str, bool) -> bool) -> (String, String) {
+    let clean = line.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(line);
+    let path = std::path::Path::new(clean);
+    let leaf = path.file_name().and_then(|n| n.to_str()).zip(path.parent().and_then(|p| p.to_str()));
+    if let Some((name, parent)) = leaf.filter(|_| path.is_absolute() && !clean.contains(['\n', '\r', '|', '<', '>', '*', '?'])) {
+        let mut title = name.to_owned();
+        if let Some((stem, ext)) = name.rsplit_once('.').filter(|_| !fits(name, true)) {
+            // Keep the extension even if a long filename alone is wider than the pill.
+            let suffix = format!("…\u{2009}.{ext}");
+            let end = fitting_end(stem, |s| fits(&format!("{s}{suffix}"), true));
+            if end > 0 {
+                title = format!("{}{suffix}", &stem[..end]);
+            }
+        }
+        let folder = super::start::shortened(&parent.replace('/', "\\"), |s| fits(s, false));
+        return (title, folder);
+    }
+    let title = short(line, 160);
+    if fits(&title, true) {
+        let label = tr("What you copied");
+        return (title, if fits(label, false) { label.into() } else { String::new() });
+    }
+    // Use the second line for content instead of repeating the clipboard icon.
+    let end = fitting_end(&title, |s| fits(s, true));
+    let cut = title[..end].rfind(' ').filter(|&i| i > end / 2).unwrap_or(end);
+    if cut == 0 {
+        return (title, String::new());
+    }
+    (title[..cut].trim_end().into(), title[cut..].trim_start().into())
+}
+
 /// The air as the island of the weather says it: not when the air has an island of its own.
 fn weather_air(st: &State) -> Option<&smooth_core::feeds::Air> {
     st.air.as_ref().filter(|_| st.cfg.weather.air_bar && !st.cfg.bar.order.contains(&Island::Air))
@@ -636,7 +715,12 @@ fn logo_like(p: &smooth_platform::image::Pixels) -> bool {
 }
 /// The layout as the user wants it written (Settings → Keyboard layout).
 pub fn layout_short(st: &State, l: &smooth_platform::keyboard::Layout) -> String {
-    layout_text(l, st.cfg.bar.layout_letters, st.cfg.bar.layout_latin)
+    let b = &st.cfg.bar;
+    let label = layout_text(l, b.layout_letters, b.layout_latin);
+    if !b.layout_flag && !l.country.is_empty() && st.layouts.iter().any(|o| o.country != l.country && layout_text(o, b.layout_letters, b.layout_latin) == label) {
+        return format!("{label} {}", l.country);
+    }
+    label
 }
 /// Three letters as the Windows taskbar shows them, ENG and in Russian or Ukrainian РУС, or two: EN, РУ; with `latin` RUS and RU.
 pub fn layout_text(l: &smooth_platform::keyboard::Layout, letters: LayoutLetters, latin: bool) -> String {
@@ -859,13 +943,20 @@ fn short_name(n: &str) -> String {
     n.chars().take(16).collect()
 }
 
-fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
-    let pins: Vec<_> = st.tray_pinned().into_iter().map(|p| p.1).collect();
+fn tray(f: &mut Flow, st: &State, ctx: Ctx, group: Island) {
+    let pins = st.tray_on(group);
     if pins.is_empty() {
         return;
     }
+    // One with an island to itself: that is round, like every island of one icon.
+    if let (&[i], false) = (&pins[..], grouped(st, group) || group == Island::Tray && st.cfg.bar.tray_inside) {
+        return f.add(H, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+    }
     let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
     let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
+    if has_handle(st, group) && !grouped(st, group) && !(group == Island::Tray && st.cfg.bar.tray_inside) {
+        f.x += HANDLE;
+    }
     f.gap(4.0);
     for &i in &pins[..visible] {
         f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
@@ -927,7 +1018,7 @@ fn mark(f: &mut Flow, st: &State, i: Island) {
         _ => {
             let glyph = match i {
                 Island::Github => g::CODE,
-                Island::ScreenTime => g::TIMER,
+                Island::ScreenTime => g::STOPWATCH,
                 Island::Calculator => g::CALC,
                 Island::Maps => g::PLACE,
                 Island::Clip => g::PASTE,
@@ -989,7 +1080,7 @@ fn spelled(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.slim),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray if st.cfg.bar.tray_inside => return,
-        Island::Tray => return tray(f, st, ctx),
+        _ if i.tray() => return tray(f, st, ctx, i),
         Island::Charge => return charge(f, st),
         Island::Layout => return layout(f, st),
         Island::System => return gauges(f, st, ctx),
@@ -1033,10 +1124,12 @@ fn spelled(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     if st.cfg.general.date_below && !f.down {
                         let (time, date) = (st.clock(minutes(st.now)), smooth_platform::util::short_date(day.y, day.m, day.d));
                         let long = |s: &str, size: f32, weight: u16| f.sh.measure(s, size, weight, None).0;
-                        let w = long(&time, 13.0, 600).max(long(&st.clock(20 * 60), 13.0, 600)).max(long(&date, 11.5, 500)).ceil() + 1.0;
+                        // Two lines alike, as in Windows.
+                        const SIZE: f32 = 12.5;
+                        let w = long(&time, SIZE, 500).max(long(&st.clock(20 * 60), SIZE, 500)).max(long(&date, SIZE, 500)).ceil() + 1.0;
                         return f.add(w, |ui, r| {
-                            ui.right(&time, rect(r.x, r.cy() - 16.5, r.w, 17.0), 13.0, 600, c.text);
-                            ui.right(&date, rect(r.x, r.cy() + 0.5, r.w, 15.0), 11.5, 500, c.dim);
+                            ui.right(&time, rect(r.x, r.cy() - 16.5, r.w, 16.0), SIZE, 500, c.text);
+                            ui.right(&date, rect(r.x, r.cy() + 0.5, r.w, 16.0), SIZE, 500, c.text);
                         });
                     }
                     // The day of the week quiet, the date clear, then a thin line before the time.
@@ -1052,13 +1145,13 @@ fn spelled(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.line(0.24);
                     let n = st.missed.len();
                     let tip = if n > 0 { format!("{}: {n}", tr("Notifications")) } else { tr("Notifications").into() };
-                    chunk(f, tr("Notifications"), n.to_string(), Act::Toggle(What::Home), Some(tip), wide, &mut |f| still_bell(f, st));
+                    chunk(f, tr("Notifications"), n.to_string(), Act::Toggle(st.notes_in()), Some(tip), wide, &mut |f| still_bell(f, st));
                 }
                 f.gap(4.0);
                 return;
             }
             if st.cfg.bar.tray_inside {
-                tray(f, st, ctx);
+                tray(f, st, ctx, Island::Tray);
             }
             // As in Windows: only when there is another layout to switch to. Pointing opens the list. With an island
             // of its own, it is there instead.
@@ -1603,7 +1696,7 @@ fn pill(f: &mut Flow, st: &State, slim: f32) {
     let all = if st.cfg.bar.members(Island::Pill).len() > 1 { room } else { f.ui.as_ref().map_or(room, |ui| ui.p.area().w).max(room) };
     let (from, tight) = (f.x, squeeze(f.sh, st, &what, slim, all));
     let more = all - pill_length(f.sh, st, &what, 0.0, slim, tight);
-    if matches!(what, Pill::Idle | Pill::Timer | Pill::Code) {
+    if matches!(what, Pill::Timer | Pill::Code) || (what == Pill::Idle && latest(st).is_none()) {
         // Nothing in it can be longer, so it stays in the middle.
         f.x += more.max(0.0) / 2.0;
         contents(f, st, &what, more.min(0.0), slim, tight);
@@ -1662,7 +1755,7 @@ fn held(f: &mut Flow, st: &State, i: Island, tight: u8) {
 /// home panel, where both are set.
 fn ready(f: &mut Flow, st: &State, i: Island) {
     let c = f.c;
-    let glyph = if i == Island::Alarm { g::BELL } else { g::FOCUS };
+    let glyph = if i == Island::Alarm { g::ALARM } else { g::FOCUS };
     f.add(24.0, |ui, r| ui.p.icon(glyph, r, 15.0, c.dim));
     if i == Island::Alarm {
         return f.gap(4.0);
@@ -1727,7 +1820,7 @@ fn count(f: &mut Flow, st: &State, i: Island, tight: u8) {
     if let (Island::Timer, None, Some(w)) = (i, &st.timer, &st.stopwatch) {
         let secs = w.now(smooth_platform::util::now_ms()) / 1000;
         if ring {
-            f.put(28.0, 28.0, |ui, r| ui.p.icon(g::TIMER, r, 15.0, c.dim));
+            f.put(28.0, 28.0, |ui, r| ui.p.icon(g::STOPWATCH, r, 15.0, c.dim));
             f.gap(4.0);
         }
         let on = w.since.is_some();
@@ -1744,7 +1837,7 @@ fn count(f: &mut Flow, st: &State, i: Island, tight: u8) {
     }
     let (left, total, glyph, paused) = match (i, &st.timer, &st.alarm) {
         (Island::Timer, Some(t), _) => (t.left().as_secs_f32(), t.total, if t.focus { g::FOCUS } else { g::TIMER }, t.paused.is_some()),
-        (Island::Alarm, _, Some(a)) => ((a.at - smooth_platform::util::local_now()).max(0) as f32, a.at - a.set, g::BELL, false),
+        (Island::Alarm, _, Some(a)) => ((a.at - smooth_platform::util::local_now()).max(0) as f32, a.at - a.set, g::ALARM, false),
         _ => return,
     };
     if ring {
@@ -1775,20 +1868,55 @@ fn says(f: &mut Flow, st: &State, what: &Pill, more: f32, slim: f32, tight: u8) 
     // Names of other things may take more than a song: there is no running along for them.
     let most = (210.0 - slim).max(60.0);
     match *what {
+        Pill::Idle if let Some(l) = latest(st) => {
+            // The neighbours have already taken their share in pill_room. Give all
+            // remaining space to the label, including the amount left by a hidden bell.
+            let inset = super::air(12.).min(14.);
+            f.x += inset;
+            match &l {
+                Latest::Note(n) => f.add(26., |ui, r| ui.sender(n, r.center(26., 26.))),
+                Latest::Copied(_) => f.icon(g::PASTE, 16., c.accent),
+            }
+            f.gap(6.);
+            f.add((40. + more).max(40.), |ui, r| {
+                let (title, body) = match l {
+                    Latest::Note(n) => (n.title.clone(), n.body.replace('\n', " · ")),
+                    Latest::Copied(i) => {
+                        let line = unread(st, i.line());
+                        copy_lines(&line, |s, primary| {
+                            let (size, weight) = if primary { (13., 600) } else { (11.5, 400) };
+                            ui.p.measure(s, size, weight) + 2. <= r.w
+                        })
+                    }
+                };
+                if body.is_empty() {
+                    return ui.text(&title, r, 13., 600, c.text);
+                }
+                let y = r.cy() - 17.;
+                ui.text(&title, rect(r.x, y, r.w, 18.), 13., 600, c.text);
+                ui.text(&body, rect(r.x, y + 17., r.w, 17.), 11.5, 400, c.dim);
+            });
+            f.x += inset;
+            missed(f, st, tight);
+        }
         Pill::Idle => {
-            f.gap(16.0);
-            f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
-            f.gap(8.0);
+            // With hardly any room the words come before the dot.
+            if tight > 5 {
+                f.gap(12.0);
+            } else {
+                f.gap(16.0);
+                f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
+                f.gap(8.0);
+            }
             let (whole, short) = (greeting(st), hello(st));
             let wide = |s: &str| f.sh.measure(s, 13.5, 600, None).0.ceil() + 1.0;
             let (w, least) = (wide(&whole), wide(short));
             // Without the name, before any of it is cut short.
             f.add(flex(w, if tight > 5 { 0.0 } else { least }), |ui, r| {
-                if r.w >= least {
-                    ui.text(if r.w < w { short } else { &whole }, r, 13.5, 600, c.text);
-                }
+                // It is never left without a word.
+                ui.text(if r.w < w { short } else { &whole }, r, 13.5, 600, c.text);
             });
-            f.gap(if st.missed.is_empty() || st.bell_aside() || tight > 3 { 20.0 } else { 12.0 });
+            f.gap(if tight > 5 || !st.missed.is_empty() && !st.bell_aside() && tight <= 3 { 12.0 } else { 20.0 });
             missed(f, st, tight);
         }
         Pill::Agents => {
@@ -2023,6 +2151,44 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copied_path_keeps_the_leaf_and_extension() {
+        let fits = |s: &str, _: bool| s.chars().count() <= 16;
+        let pair = super::copy_lines(r#""C:\Users\Demo\Design\Макеты\Настройки.toml""#, fits);
+        assert_eq!(pair, ("Настройки.toml".into(), r"C:\…\Макеты".into()));
+        let pair = super::copy_lines(r"\\server\share\Очень длинное имя проекта.fig", fits);
+        assert!(pair.0.ends_with("…\u{2009}.fig") && fits(&pair.0, true));
+        assert_eq!(super::copy_lines(r"C:\test.txt", fits).1, r"C:\");
+    }
+
+    #[test]
+    fn long_clipboard_text_uses_both_lines() {
+        let text = "Заметка для следующей встречи";
+        let (a, b) = super::copy_lines(text, |s, _| s.chars().count() <= 14);
+        assert_eq!(a, "Заметка для");
+        assert_eq!(b, "следующей встречи");
+        let (a, b) = super::copy_lines("https://site.org/folder/index.html", |_, _| true);
+        assert!(a.starts_with("https://"));
+        assert!(!b.starts_with("https://"));
+        let (a, b) = super::copy_lines("12345", |s, _| s.len() <= 5);
+        assert_eq!((a, b), ("12345".into(), String::new()));
+    }
+    #[test]
+    fn country_is_added_only_for_conflicting_layouts_without_flags() {
+        use smooth_platform::keyboard::Layout;
+        let mut st = super::State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: 0, accent: None });
+        let us = Layout { code: "eng".into(), short: "en".into(), country: "US".into(), ..Default::default() };
+        let gb = Layout { country: "GB".into(), ..us.clone() };
+        st.cfg.bar.layout_flag = false;
+        st.cfg.bar.layout_letters = super::LayoutLetters::Three;
+        st.layouts = vec![us.clone()];
+        assert_eq!(super::layout_short(&st, &us), "ENG");
+        st.layouts.push(gb.clone());
+        assert_eq!(super::layout_short(&st, &us), "ENG US");
+        assert_eq!(super::layout_short(&st, &gb), "ENG GB");
+        st.cfg.bar.layout_flag = true;
+        assert_eq!(super::layout_short(&st, &gb), "ENG");
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

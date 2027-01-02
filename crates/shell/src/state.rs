@@ -35,6 +35,8 @@ pub enum What {
     Shot,
     /// A new version, and what is new in it.
     Update,
+    /// Offline release history, independent of available updates.
+    Changes,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -58,9 +60,15 @@ pub enum What {
     Menu(Menu),
     Tip(String),
     Settings(Page),
+    /// What can be set about one island, beside it.
+    Tune(Island),
     Welcome(u8),
     /// A notification in a window of its own.
     Note,
+    /// The list of them, from the bell beside the clock.
+    Notes,
+    /// That list on its way to its other place, and whether it is over it.
+    Ferried(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +91,8 @@ pub enum Menu {
     Bar,
     /// A second list, opened from the menu of the bar or of Start's button.
     Part(MenuPart),
+    /// Where the list of notifications is.
+    Notes,
     /// What can be done with an island: which screens it is on, whether it hides.
     Isle(Island),
     /// Islands that were put together, as a whole: opened from the line between two of them.
@@ -148,6 +158,8 @@ pub enum MenuPart {
     /// From Start's button: the programs of the graphics card, tools of Windows, the bar itself, and the power.
     Graphics,
     Tools,
+    Logs,
+    Terminals,
     Panel,
     Power,
     /// The screens an island is on.
@@ -161,39 +173,63 @@ pub enum Page {
     General,
     Look,
     Bar,
-    Games,
-    Home,
     Start,
-    Search,
-    Devices,
-    Layout,
-    Alerts,
+    Home,
     Keys,
-    Ai,
+    Data,
+    About,
+    // Each of these is inside one of those above.
+    Islands,
+    Games,
+    Devices,
+    Hotkeys,
+    Layout,
     Feeds,
+    Ai,
     Clean,
     Privacy,
-    About,
 }
 impl Page {
-    pub const ALL: [Page; 16] = [
+    pub const ALL: [Page; 17] = [
         Page::General,
         Page::Look,
         Page::Bar,
-        Page::Games,
-        Page::Home,
         Page::Start,
-        Page::Search,
-        Page::Devices,
-        Page::Layout,
-        Page::Alerts,
+        Page::Home,
         Page::Keys,
-        Page::Ai,
+        Page::Data,
+        Page::About,
+        Page::Islands,
+        Page::Games,
+        Page::Devices,
+        Page::Hotkeys,
+        Page::Layout,
         Page::Feeds,
+        Page::Ai,
         Page::Clean,
         Page::Privacy,
-        Page::About,
     ];
+    /// The categories.
+    pub const TOP: [Page; 7] = [Page::General, Page::Look, Page::Bar, Page::Start, Page::Home, Page::Keys, Page::Data];
+    /// The same with what the program is.
+    pub const TILES: [Page; 8] = [Page::General, Page::Look, Page::Bar, Page::Start, Page::Home, Page::Keys, Page::Data, Page::About];
+    /// The page it is inside of.
+    pub fn parent(self) -> Option<Page> {
+        match self {
+            Page::Islands | Page::Games | Page::Devices => Some(Page::Bar),
+            Page::Hotkeys | Page::Layout => Some(Page::Keys),
+            Page::Feeds | Page::Ai | Page::Clean | Page::Privacy => Some(Page::Data),
+            _ => None,
+        }
+    }
+    /// The category it belongs to.
+    pub fn top(self) -> Page {
+        self.parent().unwrap_or(self)
+    }
+    /// What it is called in the file of settings.
+    pub fn name(self) -> String {
+        format!("{self:?}").to_lowercase()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -369,6 +405,8 @@ pub enum Above {
     Unfound,
     /// Out of a category, to the tiles.
     Tiles,
+    /// Out of a page, to the one it is inside of.
+    Page(Page),
 }
 
 /// What happens when something is clicked.
@@ -384,6 +422,8 @@ pub enum Act {
     Policy,
     /// A panel that can be pulled away from the bar, held by an empty part of it.
     MovePanel,
+    /// The list of notifications, held by its heading; from the keyboard it goes to its other place at once.
+    MoveNotes,
     /// Pressed on the top of the panel of pinned games: a drag takes it to the other side of the window.
     MoveShelf,
     /// Pressed on the edge of that panel: a drag makes it wider.
@@ -394,6 +434,7 @@ pub enum Act {
     SettingsRow(Page, Option<u8>, usize, String),
     /// Another section of the category that was opened from its tile.
     SettingsPart(usize),
+    WelcomeResources,
     /// Unfold a group of islands in the settings, or fold it.
     Group(u8),
     /// The maps in a window, with what to look for there.
@@ -430,6 +471,7 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Admin(String),
+    Reliability,
     NewWindow(String),
     Pin(String),
     Unpin(String),
@@ -476,6 +518,8 @@ pub enum Act {
     TimerStop,
     /// The stopwatch: start it or stop it for now, the end of a lap, put it away.
     Stopwatch,
+    /// Shows the stopwatch at zero, ready to be started.
+    StopwatchOpen,
     Lap,
     StopwatchEnd,
     /// Like the song, or no longer.
@@ -579,8 +623,6 @@ pub enum Act {
     NextLayout,
     /// That keyboard layout.
     Layout(isize),
-    /// The battery island shows names (0), icons (1) or numbers (2), or stops.
-    ChargeShows(u8),
     /// Start shows its pins as a list, or as tiles.
     StartList(bool),
     /// All apps instead of the pins, and back.
@@ -628,6 +670,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// The line in the menu of program files in Explorer.
+    FileMenu(bool),
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
@@ -957,6 +1001,10 @@ pub struct State {
     pub track: Option<os::media::Track>,
     /// The notifications that came since the main panel was last open.
     pub missed: Vec<u32>,
+    /// The home panel opened with a column for the notifications. It keeps its width until it is opened again.
+    pub notes_wide: bool,
+    /// Their list hangs on the pointer.
+    pub notes_held: bool,
     pub players: Vec<os::media::Player>,
     /// The words of the song, and of which.
     pub words: Option<((String, String), Words)>,
@@ -1081,6 +1129,8 @@ pub struct State {
     pub alarm: Option<Alarm>,
     /// The wheels under the field of the timer or of the alarm.
     pub dial: Option<Dial>,
+    /// The stopwatch is out at zero, not started yet.
+    pub watch: bool,
     /// What happens when the timer or the alarm that is being set comes to its end.
     pub finish: smooth_core::store::Finish,
     /// The computer shuts down or restarts then, unless somebody says no.
@@ -1109,6 +1159,7 @@ pub struct State {
     pub tried: [bool; 3],
     /// There, too, the place of the notifications was what was changed last.
     pub tried_notes: bool,
+    pub hidden_resources: Vec<(usize, Island)>,
     pub naming: Option<Naming>,
     /// How far down the column of lists is scrolled.
     pub side_down: f32,
@@ -1166,6 +1217,8 @@ pub struct State {
     pub settings_last: Option<Page>,
     /// How far down the tiles were when one of them was opened.
     pub settings_tiles_down: f32,
+    /// How far down a page was when one inside it was opened.
+    pub settings_over: f32,
     /// The group of islands that is unfolded in the settings.
     pub settings_group: Option<u8>,
     /// The row the search in the settings led to, lit until something else is opened.
@@ -1225,6 +1278,8 @@ impl State {
             wanted: Default::default(),
             track: None,
             missed: vec![],
+            notes_wide: false,
+            notes_held: false,
             players: vec![],
             words: None,
             liked: None,
@@ -1234,6 +1289,7 @@ impl State {
             sound: Default::default(),
             mixer: false,
             dial: None,
+            watch: false,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -1328,6 +1384,7 @@ impl State {
             hint: None,
             tried: [false; 3],
             tried_notes: false,
+            hidden_resources: vec![],
             naming: None,
             side_down: 0.0,
             jot_down: 0.0,
@@ -1361,6 +1418,7 @@ impl State {
             settings_into: false,
             settings_last: None,
             settings_tiles_down: 0.0,
+            settings_over: 0.0,
             settings_group: None,
             settings_found: None,
             loose_held: None,
@@ -1430,8 +1488,17 @@ impl State {
         if self.settings_at.is_some() && was && !top {
             self.settings_tiles_down = self.settings_down;
         }
-        if self.settings_at.replace(p) != Some(p) || was != top {
-            self.settings_down = if top { self.settings_tiles_down } else { 0.0 };
+        let from = self.settings_at.replace(p);
+        if from != Some(p) || was != top {
+            let out = from.and_then(Page::parent) == Some(p);
+            if p.parent().is_some() && from == p.parent() {
+                self.settings_over = self.settings_down;
+            }
+            self.settings_down = match () {
+                _ if top => self.settings_tiles_down,
+                _ if out => std::mem::take(&mut self.settings_over),
+                _ => 0.0,
+            };
             self.settings_part = 0;
             self.settings_folded = false;
         }
@@ -1451,12 +1518,14 @@ impl State {
         self.settings_top = false;
         (to, None)
     }
-    /// What Back does in the settings with tiles: `None` where there is nothing above.
+    /// What Back does in the settings: `None` where there is nothing above.
     pub fn settings_above(&self) -> Option<Above> {
+        let inside = self.settings_at.and_then(Page::parent).filter(|_| !self.settings_top);
         match () {
-            _ if !self.settings_tiled() => None,
+            _ if !self.settings_tiled() => inside.map(Above::Page),
             _ if !self.draft(Field::Settings).trim().is_empty() => Some(Above::Unfound),
             _ if self.settings_top => None,
+            _ if inside.is_some() => inside.map(Above::Page),
             _ => Some(Above::Tiles),
         }
     }
@@ -1644,6 +1713,10 @@ impl State {
         let keys: Vec<&str> = there.iter().map(|t| t.1).collect();
         self.cfg.bar.tray_pinned(&keys).into_iter().map(|(p, l)| (self.cfg.bar.tray_pins[p].as_str(), there[l].0)).collect()
     }
+    /// Those on one of the islands for them.
+    pub fn tray_on(&self, group: Island) -> Vec<usize> {
+        self.tray_pinned().into_iter().filter(|p| self.cfg.bar.tray_group(p.0) == group).map(|p| p.1).collect()
+    }
     /// The pin of an icon of the tray, which may still have its number of an earlier day.
     pub fn tray_pin(&self, key: &str) -> Option<String> {
         self.tray_pinned().into_iter().find(|(_, i)| self.tray[*i].pin_key == key).map(|p| p.0.to_string())
@@ -1654,7 +1727,14 @@ impl State {
         let task = |id: &String| Task { id: id.clone(), windows: self.wins.iter().filter(|w| self.owner.get(&w.hwnd) == Some(id)).map(|w| w.hwnd).collect(), pinned: pins.contains(id) };
         self.cfg.bar.hidden_apps.iter().map(task).collect()
     }
-    /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
+    /// Distinct processes behind the app across screens, shared by the caption and the action.
+    pub fn task_processes(&self, id: &str) -> Vec<u32> {
+        let mut pids: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+    /// The windows on this screen, or all of them if there are none here.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
         let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
         let own: Vec<_> = all.iter().copied().filter(|w| w.monitor == monitor).collect();
@@ -1685,7 +1765,24 @@ impl State {
     }
     /// The bell of what was missed is beside the clock: as the user wants it, or because the pill is hidden.
     pub fn bell_aside(&self) -> bool {
-        self.cfg.bar.bell_aside || !self.cfg.bar.order.contains(&Island::Pill)
+        self.cfg.bar.bell_aside || !self.cfg.bar.order.contains(&Island::Pill) || self.notes_aside()
+    }
+    /// The list of notifications can be by the clock. Without the pill the bell is the only way to the home panel, so
+    /// it stays that.
+    pub fn notes_movable(&self) -> bool {
+        [Island::Pill, Island::Clock].iter().all(|i| self.cfg.bar.order.contains(i))
+    }
+    /// And there it is.
+    pub fn notes_aside(&self) -> bool {
+        self.cfg.home.notes_aside && self.notes_movable()
+    }
+    /// What shows that list.
+    pub fn notes_in(&self) -> What {
+        if self.notes_aside() {
+            What::Notes
+        } else {
+            What::Home
+        }
     }
     /// The one in that window now, on this screen.
     pub fn note_apart(&self, monitor: isize) -> Option<&Toast> {
@@ -1972,6 +2069,19 @@ mod tests {
         // The search comes first on the way back.
         st.drafts.insert(Field::Settings, TextBox::new("shadow"));
         assert_eq!(st.settings_above(), Some(Above::Unfound));
+    }
+    #[test]
+    fn a_page_inside_another_leads_back_to_where_that_was() {
+        for nav in [SettingsNav::List, SettingsNav::Tiles] {
+            let mut st = tiled();
+            st.cfg.general.settings_nav = nav;
+            st.settings_to(Page::Bar);
+            st.settings_down = 120.0;
+            st.settings_to(Page::Games);
+            assert_eq!((st.settings_down, st.settings_above()), (0.0, Some(Above::Page(Page::Bar))));
+            st.settings_to(Page::Bar);
+            assert_eq!(st.settings_down, 120.0);
+        }
     }
     #[test]
     fn turning_tiles_into_a_list_and_back_keeps_the_page() {

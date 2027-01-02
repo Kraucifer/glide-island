@@ -122,9 +122,30 @@ pub fn draw(ui: &mut Ui) {
 }
 
 pub fn body(ui: &mut Ui) {
-    let (st, c) = (ui.st, ui.c);
-    let (w, notes) = (ui.p.area().w, st.update.notes());
-    for (n, at) in places(ui.p.shared(), &notes, w).0 {
+    render_notes(ui, &ui.st.update.notes());
+}
+
+fn archive() -> Vec<Note> {
+    release::news(smooth_core::i18n::code(), Some(Version(0, 0, 0)), Version::own())
+}
+
+pub fn history(ui: &mut Ui) {
+    let mut a = ui.p.area().inset(pad(), pad());
+    let mut header = a.cut_top(38.);
+    ui.icon_button(header.cut_right(30.).center(30., 30.), g::CLOSE, tr("Close"), Act::Close);
+    ui.text(tr("Changelog"), header, 19., 600, ui.c.text);
+    ui.p.fill(a.cut_top(1.), 0., ui.c.line);
+    a.cut_top(14.);
+    ui.out.body = Some((a, places(ui.p.shared(), &archive(), a.w).1));
+}
+
+pub fn history_body(ui: &mut Ui) {
+    render_notes(ui, &archive());
+}
+
+fn render_notes(ui: &mut Ui, notes: &[Note]) {
+    let (c, w) = (ui.c, ui.p.area().w);
+    for (n, at) in places(ui.p.shared(), notes, w).0 {
         match n {
             Note::Version(t) => ui.text(t, at, 15.0, 600, c.text),
             Note::Head(t) => ui.text(t, at, 12.5, 600, c.dim),
@@ -135,4 +156,11 @@ pub fn body(ui: &mut Ui) {
             }
         }
     }
+}
+
+#[test]
+fn offline_history_includes_earlier_releases() {
+    let v = archive();
+    assert!(matches!(v.first(), Some(Note::Version(name)) if *name == Version::own().name()));
+    assert!(v.iter().filter(|n| matches!(n, Note::Version(_))).count() > 1);
 }

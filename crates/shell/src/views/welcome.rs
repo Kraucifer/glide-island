@@ -7,7 +7,7 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (720.0, 604.0);
+pub const SIZE: (f32, f32) = (720.0, 632.0);
 /// The last page, and the step where things are tried on the real bar.
 pub const LAST: u8 = 6;
 pub const TRY: u8 = 4;
@@ -86,6 +86,11 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 .map(|r| -> Pick { (super::settings::roundness_name(r).0, l.radius.is_none() && l.roundness == r, Rc::new(move |c: &mut Config| (c.look.roundness, c.look.radius) = (r, None))) })
                 .collect();
             row(ui, &mut a, tr("Corners"), "", round);
+            let ready = std::iter::once(None)
+                .chain(Ready::ALL.map(Some))
+                .map(|r| -> Pick { (super::settings::ready_name(r).0, Ready::active(&st.cfg, r), Rc::new(move |c: &mut Config| Ready::wear(c, r))) })
+                .collect();
+            row(ui, &mut a, tr("Ready looks"), "", ready);
             let air = |x: Air| -> Change { Rc::new(move |c| c.look.air = x) };
             row(
                 ui,
@@ -180,7 +185,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 (vec!["Win"], tr("Start and search")),
                 (vec![tr("Right click")], tr("Menu of an island and the settings")),
                 (vec!["Win", "A"], tr("Quick settings")),
-                (vec![tr("Settings"), tr("General")], tr("Go through the wizard again")),
+                (vec![tr("Settings"), tr("Basics")], tr("Go through the wizard again")),
             ] {
                 let mut r = a.cut_top(34.0);
                 let mut left = r.cut_left(250.0);
@@ -263,6 +268,34 @@ fn switch(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str, on: bool, act: Act)
     let (r, pad) = card(ui, a, title, sub, 44.0);
     ui.toggle(r, pad, 16.0, on, title, act);
 }
+/// Toggling the tile twice must not merge independent gauges or move them to the front.
+pub fn toggle_resources(b: &mut Bar, saved: &mut Vec<(usize, Island)>) {
+    let resource = |i: Island| i == Island::System || Gauges::PARTS.contains(&i);
+    if b.order.iter().any(|i| resource(*i)) {
+        *saved = b.order.iter().copied().enumerate().filter(|(_, i)| resource(*i)).collect();
+        b.order.retain(|i| !resource(*i));
+    } else if saved.is_empty() {
+        b.merge_gauges();
+    } else {
+        for (at, i) in saved.drain(..) {
+            b.order.insert(at.min(b.order.len()), i);
+        }
+    }
+}
+#[test]
+fn resources_restore_split_order() {
+    let mut c = Config::default();
+    let mut saved = vec![];
+    for order in [vec![Island::Apps, Island::Cpu, Island::Status, Island::Memory, Island::Clock], vec![Island::Apps, Island::System, Island::Status, Island::Clock]] {
+        c.bar.order = order.clone();
+        toggle_resources(&mut c.bar, &mut saved);
+        c.repair();
+        assert_eq!(c.bar.order, vec![Island::Apps, Island::Status, Island::Clock]);
+        toggle_resources(&mut c.bar, &mut saved);
+        c.repair();
+        assert_eq!(c.bar.order, order);
+    }
+}
 /// An island to have on the bar or not.
 fn tile(ui: &mut Ui, r: Rect, i: Island) {
     let (st, c) = (ui.st, ui.c);
@@ -293,11 +326,6 @@ fn tile(ui: &mut Ui, r: Rect, i: Island) {
         let h = ui.p.height(name, 12.0, 400, q.w).min(q.h);
         ui.para(name, rect(q.x, q.cy() - h / 2.0, q.w, h + 2.0), 12.0, c.text);
     }
-    let act = Act::Set(Rc::new(move |c: &mut Config| match (i, on) {
-        (Island::System, true) => c.bar.order.retain(|x| *x != Island::System && !Gauges::PARTS.contains(x)),
-        (Island::System, false) => c.bar.merge_gauges(),
-        (_, true) => c.bar.order.retain(|x| *x != i),
-        (_, false) => c.bar.order.push(i),
-    }));
+    let act = if i == Island::System { Act::WelcomeResources } else { Act::Set(Rc::new(move |c: &mut Config| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })) };
     ui.spot(r, name, 16.0, act).role = Role::Toggle(on);
 }

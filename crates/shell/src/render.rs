@@ -247,6 +247,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         st.drafts.insert(Field::Settings, TextBox::new(&t));
     }
     st.settings_group = std::env::var("SMOOTH_GROUP").ok().and_then(|n| n.parse().ok());
+    // SMOOTH_MORE=1 unfolds the rarer rows, with some of them changed.
+    if std::env::var("SMOOTH_MORE").is_ok() {
+        st.cfg.general.unfolded = Page::ALL.map(Page::name).into();
+        st.cfg.general.date_below ^= true;
+        st.cfg.general.week_starts_monday ^= true;
+        st.cfg.bar.hide = smooth_core::config::Hide::Always;
+        st.cfg.bar.labels ^= true;
+    }
     if std::env::var("SMOOTH_FOLD").is_ok() {
         st.settings_folded = true;
     }
@@ -439,6 +447,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         // Islands that were put into one another; what came while music plays; the program menu with its own list.
+        // A pill with little room: the greeting, and what came last instead.
+        "bar-tight" | "bar-latest" | "bar-latest-copied" => {
+            st.track = None;
+            st.events.clear();
+            st.cfg.bar.with_clock();
+            st.cfg.bar.pill_latest = name != "bar-tight";
+            st.cfg.bar.order.extend([Island::Calculator, Island::Snip]);
+            if name == "bar-latest" {
+                st.stash.items.clear();
+            }
+            return Some(vec![]);
+        }
         "bar-date-below" => {
             st.cfg.bar.with_clock();
             st.cfg.general.date_below = true;
@@ -508,6 +528,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             return Some(vec![]);
         }
+        "tune-charge" => What::Tune(Island::Charge),
+        "tune-pill-latest" => {
+            st.cfg.bar.pill_latest = true;
+            st.cfg.bar.order.retain(|i| *i != Island::Clip);
+            What::Tune(Island::Pill)
+        }
+        "tune-pill" => What::Tune(Island::Pill),
+        "tune-weather" => What::Tune(Island::Weather),
+        "tune-system" => What::Tune(Island::System),
+        "tune-ai" => What::Tune(Island::Ai),
         "menu-snip" => What::Menu(Menu::Isle(Island::Snip)),
         "menu-jumps" => {
             let id = st.tasks.first()?.id.clone();
@@ -530,6 +560,33 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "home" => What::Home,
+        // A few notifications and many, in the home panel and by the clock, and on the way between them.
+        "home-many" | "home-denied" | "home-aside" | "home-held" | "notes-list" | "notes-many" | "notes-none" | "notes-drag" | "notes-over" | "menu-notes" | "settings-alerts-clock" | "bar-aside" => {
+            if name.ends_with("-many") || name == "home-held" {
+                let more: Vec<_> = st.notes.iter().cloned().cycle().take(9).collect();
+                st.notes = more.into_iter().enumerate().map(|(i, n)| os::notify::Note { id: i as u32 + 1, ..n }).collect();
+            }
+            if matches!(name, "home-denied" | "notes-none") {
+                st.notes.clear();
+                st.notes_denied = name == "home-denied";
+            }
+            st.notes_wide = views::home::wants_column(st, 1080.0);
+            st.notes_held = name == "home-held";
+            if !matches!(name, "home-many" | "home-denied" | "home-held" | "notes-drag" | "notes-over") {
+                st.cfg.notes_to(true);
+            }
+            match name {
+                "notes-list" | "notes-many" | "notes-none" => What::Notes,
+                "notes-drag" | "notes-over" => What::Ferried(name == "notes-over"),
+                "menu-notes" => What::Menu(Menu::Notes),
+                "settings-alerts-clock" => What::Settings(Page::Home),
+                "bar-aside" => {
+                    st.missed = vec![1, 2];
+                    return Some(vec![]);
+                }
+                _ => What::Home,
+            }
+        }
         // The words of the song, with the stopwatch under it: sung, only written down, none, and what the bar shows of it.
         "home-words" | "home-words-plain" | "home-words-none" | "home-watch-paused" | "bar-watch" => {
             st.cfg.home.lyrics = name.starts_with("home-words");
@@ -577,6 +634,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if alarm {
                 st.finish = smooth_core::store::Finish { then: smooth_core::store::Then::ShutDown, app: String::new() };
             }
+            What::Home
+        }
+        "home-watch" => {
+            st.watch = true;
             What::Home
         }
         "menu-finish" => What::Menu(Menu::Finish(For::Timer)),
@@ -735,7 +796,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Calendar
         }
         "clock" => What::Clock,
-        "layouts" | "layouts-flags" | "picker" | "picker-flags" | "picker-find" | "picker-add" | "settings-layout" | "bar-layout-flags" | "bar-layout-two" => {
+        "bar-english-us" | "bar-english-gb" | "layouts" | "layouts-flags" | "picker" | "picker-flags" | "picker-find" | "picker-add" | "settings-layout" | "bar-layout-flags" | "bar-layout-two" => {
             let k = |hkl: isize, code: &str, short: &str, country: &str, name: &str, count| os::keyboard::Layout {
                 hkl,
                 code: code.into(),
@@ -744,7 +805,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 name: name.into(),
                 count,
             };
-            let many = name.starts_with("picker") || name == "settings-layout";
+            let many = name.starts_with("picker") || name.starts_with("bar-english-") || name == "settings-layout";
             let n = if many { 4 } else { 2 };
             st.layouts = vec![k(0x0409_0409, "eng", "en", "US", "English (United States)", n), k(0x0419_0419, "rus", "ru", "RU", "Русский (Россия)", n)];
             if many {
@@ -768,6 +829,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.cfg.bar.layout_letters = smooth_core::config::LayoutLetters::Two;
             }
             match name {
+                "bar-english-us" | "bar-english-gb" => {
+                    st.layout = st.layouts.get(if name.ends_with("-us") { 0 } else { 3 }).cloned();
+                    st.cfg.bar.order = vec![Island::Apps, Island::Layout, Island::Status, Island::Pill];
+                    return Some(vec![]);
+                }
                 "bar-layout-flags" | "bar-layout-two" => {
                     st.cfg.bar.order = vec![Island::Apps, Island::Weather, Island::Layout, Island::Status, Island::Pill];
                     return Some(vec![]);
@@ -813,6 +879,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "notes" => {
             st.tab = Tab::Notes;
             What::Home
+        }
+        "start-few" => {
+            st.cfg.bar.start_pins = Some(st.taskbar_pins.iter().take(3).cloned().collect());
+            st.cfg.search.recent = false;
+            What::Start
         }
         "start" => What::Start,
         // With a picture instead of the letter: one that Windows comes with, not of the account.
@@ -985,6 +1056,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-clip" => What::Menu(Menu::Clip),
         "menu-part-handy" => What::Menu(Menu::Part(MenuPart::Handy)),
         "menu-part-panel" => What::Menu(Menu::Part(MenuPart::Panel)),
+        "menu-part-logs" => What::Menu(Menu::Part(MenuPart::Logs)),
+        "menu-part-terminals" => What::Menu(Menu::Part(MenuPart::Terminals)),
+        "menu-start-system" => What::Menu(Menu::StartButton),
+        "history-local" => What::Changes,
         "menu-part-tools" => What::Menu(Menu::Part(MenuPart::Tools)),
         "menu-part-power" => What::Menu(Menu::Part(MenuPart::Power)),
         // With the programs of this PC, for those of the graphics card.
@@ -1002,7 +1077,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             match name {
                 "menu-searches" => What::Menu(Menu::Searches),
                 "start-history" => What::Start,
-                _ => What::Settings(Page::Search),
+                _ => What::Settings(Page::Start),
             }
         }
         "search" => {
@@ -1070,7 +1145,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.cfg.bar.air_w, st.cfg.bar.air_h) = (1.0, 1.0);
             What::Widget(Island::Air)
         }
-        "settings-screens" | "menu-isle" | "menu-isle-pill" | "menu-status" | "menu-date" | "menu-layout" | "menu-screens" | "menu-clip-screens" | "menu-game-icon" | "menu-game-isle" => {
+        "settings-screens" | "menu-isle" | "menu-isle-pill" | "menu-status" | "menu-status-hidden" | "menu-date" | "menu-layout" | "menu-screens" | "menu-clip-screens" | "menu-game-icon"
+        | "menu-game-isle" => {
             let one = |n: isize, name: &str, x, size| os::power::Display { monitor: n, key: n.to_string(), name: name.into(), at: (x, 0), size, primary: n == 1 };
             st.displays = vec![one(1, "DELL U2723QE", 0, (3840, 2160)), one(2, "LG ULTRAGEAR", 3840, (2560, 1440)), one(3, "", -1920, (1920, 1080))];
             st.cfg.bar.screens_off = vec!["3".into()];
@@ -1081,10 +1157,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let (keys, nook) = (st.bar_keys(), st.cfg.bar.nook(Island::Weather));
             st.cfg.bar.tuck("1", &keys, nook, true);
             match name {
+                "tune-layout" => What::Tune(Island::Layout),
                 "menu-isle" => What::Menu(Menu::Isle(Island::Github)),
                 "menu-layout" => What::Menu(Menu::Isle(Island::Layout)),
                 "menu-date" => What::Menu(Menu::Isle(Island::Clock)),
-                "menu-status" => What::Menu(Menu::Isle(Island::Status)),
+                "menu-status" | "menu-status-hidden" => {
+                    st.cfg.bar.all_screens = false;
+                    st.cfg.bar.join(Island::Status, Island::Clock, false);
+                    let nook = st.cfg.bar.nook(Island::Status);
+                    st.cfg.bar.tuck("1", &keys, nook, name == "menu-status-hidden");
+                    What::Menu(Menu::Isle(Island::Status))
+                }
                 "menu-isle-pill" => What::Menu(Menu::Isle(Island::Pill)),
                 "menu-game-icon" => What::Menu(Menu::Part(MenuPart::GameIcon)),
                 "menu-game-isle" => What::Menu(Menu::Isle(Island::Games)),
@@ -1182,7 +1265,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "carried" => What::Carried(61),
         "menu-beside" => What::Menu(Menu::Beside("app:chat:1".into())),
         "quick" => What::Quick(Quick::Main),
-        "tray-quick" | "tray-pins" | "tray-bar" | "tray-lifted" => {
+        "tray-quick" | "tray-pins" | "tray-bar" | "tray-apart" | "tray-edges" | "tray-near" | "tray-lifted" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
@@ -1204,7 +1287,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
             }
             match name {
-                "tray-bar" => {
+                "tray-bar" | "tray-apart" | "tray-edges" | "tray-near" => {
+                    st.near = (name == "tray-near").then_some(Island::Tray);
+                    if name == "tray-edges" {
+                        for (key, rim) in [("Microsoft.Windows.Explorer", Rim::Left), (r"C:\Windows\System32\Taskmgr.exe", Rim::Top), ("MSEdge", Rim::Right)] {
+                            let i = st.cfg.bar.tray_alone(key, usize::MAX);
+                            st.cfg.bar.put(i, rim, 0.5);
+                        }
+                    }
+                    // One of them in the island of the memory, one by itself, the rest at the network.
+                    if name == "tray-apart" {
+                        st.cfg.bar.tray_inside = true;
+                        st.cfg.bar.tray_into("MSEdge", 2, Island::Memory, false);
+                        st.cfg.bar.tray_alone(r"C:\Windows\System32\Taskmgr.exe", 1);
+                    }
                     st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai));
                     st.tasks.retain(|t| matches!(t.id.as_str(), "Microsoft.Windows.Explorer" | "MSEdge" | "Notes"));
                     st.code = None;
@@ -1230,6 +1326,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "menu-processes" => {
+            for w in &mut st.wins {
+                w.pid = w.hwnd as u32;
+            }
+            What::Menu(Menu::App("Notes".into()))
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "widget-apps" | "menu-away" | "bar-away" => {
             st.cfg.bar.hidden_apps = vec!["Notes".into(), "MSEdge".into(), "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()];
@@ -1289,7 +1391,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "Show recent files" => c.search.recent ^= true,
                 "Colour by charge" => c.bar.charge_color ^= true,
                 "Volume keys" => c.general.media_keys ^= true,
-                "Where to show" if page == Page::Alerts => c.alerts.place = AlertPlace::Corner,
+                "Where to show" if page == Page::Home => c.alerts.place = AlertPlace::Corner,
                 "Do not disturb" => c.alerts.do_not_disturb ^= true,
                 _ => {}
             });
@@ -1312,7 +1414,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(p.map_or(Some(Page::General), page)?)
         }
         _ => match name.split_once('-') {
-            Some(("settings", p)) => What::Settings(page(p)?),
+            Some(("settings", p)) => {
+                st.settings_at = page(p);
+                What::Settings(page(p)?)
+            }
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
                 if !mode.starts_with("music") {
@@ -1323,6 +1428,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
+                    "path" | "path-short" | "path-bell" | "plain" | "plain-short" | "latest" | "path-deep" => {
+                        use smooth_core::config::PillSize;
+                        st.cfg.bar.pill = if mode == "path-short" { PillSize::Short } else { PillSize::Long };
+                        st.cfg.bar.pill_latest = true;
+                        st.cfg.bar.clip_mask = false;
+                        st.cfg.bar.order.retain(|i| *i != Island::Clip);
+                        st.events.clear();
+                        st.missed.clear();
+                        st.stash.items.clear();
+                        st.cfg.alerts.in_pill = true;
+                        st.cfg.alerts.do_not_disturb = false;
+                        if mode != "latest" {
+                            st.notes.clear();
+                            let s = match mode {
+                                "plain" => "Текст из буфера обмена, который не помещается целиком на острове",
+                                "plain-short" => "Готово",
+                                "path-deep" => r"C:\Users\Demo\Documents\Projects\Glide Island\Design\Экспорт\Длинное название файла макета настроек.fig",
+                                _ => r"C:\Users\Demo\Documents\Glide Island\Настройки.toml",
+                            };
+                            st.stash.push(StashKind::Text(s.into()), st.now, None);
+                        }
+                        if mode == "path-bell" {
+                            st.missed = vec![1, 2];
+                        }
+                    }
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
@@ -1583,6 +1713,10 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     views::set_shape(&st.cfg);
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, loose: !st.loose.is_empty(), slim: 0.0 };
+    // The pill can yield up to 180 units to neighbouring apps.
+    if let Ok(slim) = std::env::var("SMOOTH_PILL_SLIM") {
+        ctx.slim = slim.parse::<f32>().unwrap_or_default().clamp(0., 180.);
+    }
     // A smaller screen: SMOOTH_SCREEN=800x600.
     if let Some((w, h)) = std::env::var("SMOOTH_SCREEN").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
         (ctx.w, ctx.h) = (w, h);
@@ -2190,5 +2324,101 @@ pub fn check_icon(key: &str, out: &str) {
             }
         }
         None => println!("no icon"),
+    }
+}
+
+#[cfg(test)]
+mod qa192 {
+    use super::*;
+    fn screen(st: &State, what: What) -> Out {
+        let gfx = Gfx::new().unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920., h: 1080., loose: false, slim: 0.0 };
+        views::set_shape(&st.cfg);
+        let (w, h) = views::size(st, &gfx.shared, ctx, &what);
+        let mut out = None;
+        gfx.offscreen(w as u32, h as u32, 1., |p| {
+            if matches!(what, What::Settings(_)) {
+                let mut ui = Ui::new(p, st, views::inside(st, ctx, &what));
+                views::body(&mut ui, &what);
+                out = Some(ui.out);
+            } else {
+                out = Some(view(p, st, ctx, &what, rect(0., 0., w, h)));
+            }
+        })
+        .unwrap();
+        out.unwrap()
+    }
+    #[test]
+    #[ignore = "run separately because the display language is process-wide"]
+    fn settings_find() {
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+
+        let mut st = demo(true, None, None);
+        smooth_core::i18n::set_lang(smooth_core::i18n::RU);
+        st.cfg.bar.order.retain(|x| *x != Island::Clip);
+        st.cfg.repair();
+        st.cfg.general.unfolded.clear();
+        st.displays = vec![os::power::Display { monitor: 1, key: "1".into(), name: "Monitor".into(), at: (0, 0), size: (1920, 1080), primary: true }];
+        let mut count = 0;
+        for (q, page) in [
+            ("скрывать пароли", Page::Islands),
+            ("заряд устройств", Page::Islands),
+            ("игры", Page::Islands),
+            ("свои сочетания", Page::Keys),
+            ("раскладка клавиатуры", Page::Keys),
+            ("погода и аккаунты", Page::Data),
+            ("лимиты ИИ", Page::Data),
+            ("очистка", Page::Data),
+            ("конфиденциальность", Page::Data),
+            ("запускать вместе", Page::General),
+            ("уведомления", Page::Home),
+            ("скрывать до касания", Page::Bar),
+            ("профили", Page::Look),
+            ("анимация", Page::Look),
+            ("стекло", Page::Look),
+            ("устройства и раскладка", Page::Islands),
+            ("горячие клавиши", Page::Keys),
+            ("виджеты", Page::Bar),
+            ("батарея", Page::Devices),
+            ("указатель", Page::General),
+            ("автоскрытие", Page::Bar),
+            ("автозапуск", Page::General),
+            ("хоткеи", Page::Keys),
+        ] {
+            st.drafts.insert(Field::Settings, TextBox::new(q));
+            let out = screen(&st, What::Settings(Page::General));
+            let found = out.spots.iter().filter_map(|s| if let Act::SettingsRow(p, group, _, _) = &s.act { Some((*p, group, &s.label, &s.detail)) } else { None }).collect::<Vec<_>>();
+            let target = found.iter().find(|s| s.0 == page);
+            if target.is_some() {
+                count += 1;
+            }
+            println!("QA192 {} => {} {:?} first {:?}", q, found.len(), target, found.first());
+            if q == "скрывать пароли" {
+                assert!(matches!(target, Some((Page::Islands, Some(_), _, _))));
+            }
+        }
+        assert_eq!(count, 23);
+        st.cfg.general.shake_pointer = false;
+        st.drafts.insert(Field::Settings, TextBox::new("действие при встряхивании"));
+        let has_shake = |st: &State| screen(st, What::Settings(Page::General)).spots.iter().any(|s| s.label == "Действие при встряхивании");
+        assert!(!has_shake(&st));
+        st.cfg.general.shake_pointer = true;
+        assert!(has_shake(&st));
+        st.drafts.remove(&Field::Settings);
+        let menu = What::Menu(Menu::Isle(Island::Status));
+        for expect in [false, true, false] {
+            let out = screen(&st, menu.clone());
+            let h = out.spots.iter().find(|s| s.label == "Скрывать до касания края").unwrap();
+            assert!(matches!(h.role, Role::Toggle(x) if x==expect));
+            assert!(h.r.w > 180.);
+            if let Act::Set(f) = &h.act {
+                f(&mut st.cfg)
+            } else {
+                panic!("not a setting")
+            }
+        }
     }
 }

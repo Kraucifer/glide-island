@@ -343,6 +343,35 @@ fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
 
+/// Icons that the font of Windows does not have: an alarm clock, which is no bell, and an hourglass, which is no
+/// stopwatch.
+pub const ALARM: char = '\u{10F001}';
+pub const HOURGLASS: char = '\u{10F002}';
+type Stroke = ((f32, f32), (f32, f32));
+/// Their lines, from the middle, for an icon of the size 1.
+fn drawn(glyph: char) -> Option<&'static [Stroke]> {
+    const CLOCK: &[Stroke] =
+        &[((0.0, -0.17), (0.0, 0.07)), ((0.0, 0.07), (0.15, 0.07)), ((-0.45, -0.27), (-0.26, -0.44)), ((0.45, -0.27), (0.26, -0.44)), ((-0.26, 0.36), (-0.36, 0.46)), ((0.26, 0.36), (0.36, 0.46))];
+    const SAND: &[Stroke] = &[
+        ((-0.33, -0.45), (0.33, -0.45)),
+        ((-0.33, 0.45), (0.33, 0.45)),
+        ((-0.25, -0.45), (-0.25, -0.27)),
+        ((-0.25, -0.27), (0.0, 0.0)),
+        ((0.0, 0.0), (-0.25, 0.27)),
+        ((-0.25, 0.27), (-0.25, 0.45)),
+        ((0.25, -0.45), (0.25, -0.27)),
+        ((0.25, -0.27), (0.0, 0.0)),
+        ((0.0, 0.0), (0.25, 0.27)),
+        ((0.25, 0.27), (0.25, 0.45)),
+        ((-0.1, 0.29), (0.1, 0.29)),
+    ];
+    match glyph {
+        ALARM => Some(CLOCK),
+        HOURGLASS => Some(SAND),
+        _ => None,
+    }
+}
+
 impl<'a> Painter<'a> {
     pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
         unsafe {
@@ -644,6 +673,16 @@ impl<'a> Painter<'a> {
     pub fn icon(&self, glyph: char, a: Rect, size: f32, col: Color) {
         if !self.sees(a) {
             return;
+        }
+        if let Some(lines) = drawn(glyph) {
+            let at = |p: (f32, f32)| (a.cx() + p.0 * size, a.cy() + p.1 * size);
+            let width = (size * 0.07).max(1.0);
+            if glyph == ALARM {
+                let r = 0.39 * size;
+                let (x, y) = at((0.0, 0.05));
+                self.stroke(Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, r, width, col);
+            }
+            return lines.iter().for_each(|l| self.line(at(l.0), at(l.1), width, col));
         }
         let Some(b) = self.brush(col) else { return };
         unsafe {

@@ -145,7 +145,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     if words.len() > 1 && [tr("Alarm").to_lowercase().as_str(), "alarm", "будильник"].contains(&words[0].to_lowercase().as_str()) {
         if let Some(m) = quickadd::clock(&words[1..].join(" ")) {
-            v.push(hit(&format!("{} {}", tr("Alarm"), st.clock(m)), "", IconRef::Glyph(g::BELL), tr("Command"), Act::Alarm(m), 990));
+            v.push(hit(&format!("{} {}", tr("Alarm"), st.clock(m)), "", IconRef::Glyph(g::ALARM), tr("Command"), Act::Alarm(m), 990));
         }
     }
     if words.len() > 1 && [tr("Maps").to_lowercase().as_str(), "maps", "map", "карта", "карты"].contains(&words[0].to_lowercase().as_str()) {

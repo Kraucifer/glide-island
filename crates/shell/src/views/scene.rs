@@ -56,9 +56,9 @@ pub const ROWS: &[(Page, &str, Show)] = &[
     (Page::Bar, "Hide by itself", Show::Window),
     (Page::Bar, "Keep space for the bar", Show::Window),
     (Page::Bar, "Hide until the edge is touched", Show::Window),
-    (Page::Bar, "Length of the pill", Show::Inside(Island::Pill)),
-    (Page::Bar, "On the disk island", Show::Inside(Island::Disk)),
-    (Page::Bar, "Hide passwords", Show::Inside(Island::Clip)),
+    (Page::Islands, "Length of the pill", Show::Inside(Island::Pill)),
+    (Page::Islands, "On the disk island", Show::Inside(Island::Disk)),
+    (Page::Islands, "Hide passwords", Show::Inside(Island::Clip)),
     (Page::Bar, "Icons at once", Show::Inside(Island::Apps)),
     (Page::Bar, "When there are many icons", Show::Many),
     (Page::Bar, "Show names while pointing", Show::Label),
@@ -90,9 +90,9 @@ pub const ROWS: &[(Page, &str, Show)] = &[
     (Page::Devices, "Device icons", Show::Inside(Island::Charge)),
     (Page::Devices, "Percent inside the battery", Show::Inside(Island::Charge)),
     (Page::Devices, "Colour by charge", Show::Inside(Island::Charge)),
-    (Page::Alerts, "Do not disturb", Show::Note),
-    (Page::Alerts, "Where to show", Show::Note),
-    (Page::Alerts, "Screenshots", Show::Shot),
+    (Page::Home, "Do not disturb", Show::Note),
+    (Page::Home, "Where to show", Show::Note),
+    (Page::Home, "Screenshots", Show::Shot),
     (Page::Keys, "Volume keys", Show::Volume),
     (Page::Ai, "Show this island", Show::Isle(Island::Ai)),
     (Page::Feeds, "Units", Show::Inside(Island::Weather)),
@@ -420,7 +420,7 @@ impl Scene<'_> {
             Island::Clip => pair(g::PASTE, if b.clip_mask { "••••••" } else { "qwerty1" }),
             Island::Timer | Island::Alarm => {
                 if b.count_icon {
-                    v.push(sign(if i == Island::Timer { g::TIMER } else { g::BELL }));
+                    v.push(sign(if i == Island::Timer { g::TIMER } else { g::ALARM }));
                 }
                 v.push(word(if i == Island::Timer { "24:59" } else { "7:30" }));
             }
@@ -456,7 +456,7 @@ impl Scene<'_> {
             Island::Maps => v.push(sign(g::GLOBE)),
             Island::Clean => v.push(sign(g::BROOM)),
             Island::Wallpaper => v.push(sign(g::PICTURE)),
-            Island::Tray => v.push(sign(g::UP)),
+            _ if i.tray() => v.push(sign(g::UP)),
             _ => v.push(sign(g::NOTE)),
         }
         v
@@ -707,8 +707,8 @@ impl Scene<'_> {
             Show::Start => self.start(&at, y, h, bottom),
             Show::Note if self.told() && cfg.alerts.place != AlertPlace::Island => {
                 let s = (132.0 * u, 32.0 * u);
-                let up = over(s, pill);
-                let r = if cfg.alerts.place == AlertPlace::Above { up } else { rect(a.right() - s.0 - 7.0 * u, up.y, s.0, s.1) };
+                let up = over(s, if cfg.alerts.place == AlertPlace::Clock { place(Island::Clock).unwrap_or(pill) } else { pill });
+                let r = if cfg.alerts.place != AlertPlace::Corner { up } else { rect(a.right() - s.0 - 7.0 * u, up.y, s.0, s.1) };
                 let q = self.soft(r);
                 self.glass(r, q);
                 let (accent, on, text, faint) = (self.pal.accent, self.pal.on_accent, self.pal.dim, self.pal.faint);
@@ -839,7 +839,7 @@ impl Scene<'_> {
         let (text, dim, faint, card) = (self.pal.text, self.pal.dim, self.pal.faint, self.pal.card);
         let mut a = r.inset(pad, pad);
         let inner = |s: &Self, r: Rect| s.round(8.0 * u, r).min(11.0 * u);
-        if cfg.home.notifications {
+        if cfg.home.notifications && !cfg.home.notes_aside {
             let side = a.cut_right(70.0 * u);
             a.cut_right(gap);
             let q = inner(self, side);
@@ -879,9 +879,9 @@ impl Scene<'_> {
             a.cut_top(gap);
             let q = inner(self, t);
             self.fill(t, q, card);
-            let half = t.columns(2, 0.0);
-            self.glyph(g::TIMER, half[0], 8.5, dim);
-            self.glyph(g::BELL, half[1], 8.5, dim);
+            for (glyph, r) in [g::TIMER, g::ALARM, g::STOPWATCH].into_iter().zip(t.columns(3, 0.0)) {
+                self.glyph(glyph, r, 8.5, dim);
+            }
         }
         if cfg.home.stash {
             for n in 0..2 {
@@ -1020,6 +1020,8 @@ mod tests {
             (Show::Home, |c| c.home.timer ^= true),
             (Show::Home, |c| c.home.stash ^= true),
             (Show::Home, |c| c.home.notifications ^= true),
+            (Show::Home, |c| c.notes_to(true)),
+            (Show::Note, |c| c.notes_to(true)),
             (Show::Home, |c| c.home.planner ^= true),
             (Show::Home, |c| c.home.maps ^= true),
             (Show::Home, |c| c.home.desktop ^= true),

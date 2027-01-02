@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
+pub mod banners;
 pub mod brands;
 pub mod charge;
 pub mod clean;

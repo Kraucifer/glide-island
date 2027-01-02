@@ -5,6 +5,7 @@ use crate::loose::page_of;
 use crate::overlay::{grows_from, roams, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
+use crate::views::settings::MORE;
 use crate::views::topic;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
@@ -71,13 +72,19 @@ impl App {
         if at.slot == Slot::Menu {
             self.end_beside();
         }
-        if matches!(at.slot, Slot::Menu | Slot::Side) && !matches!(a, Act::Island(_) | Act::ChargeShows(0..=2)) {
+        if matches!(at.slot, Slot::Menu | Slot::Side) && !matches!(a, Act::Island(_)) {
             self.close_menu();
         }
         match a {
             Act::None | Act::Slide(_) | Act::Dial(_) | Act::ResizeStart(_) | Act::MoveSettings | Act::MovePanel | Act::ResizeShelf | Act::ResizeApps(_) => {}
+            Act::MoveNotes => self.move_notes(!self.st.notes_aside(), at.monitor),
             // Only from the keyboard: the mouse drags it.
             Act::MoveShelf => self.set(|c| c.library.shelf_left ^= true),
+            Act::WelcomeResources => {
+                let mut saved = std::mem::take(&mut self.st.hidden_resources);
+                self.set(|c| crate::views::welcome::toggle_resources(&mut c.bar, &mut saved));
+                self.st.hidden_resources = saved;
+            }
             Act::SettingsPart(i) => {
                 self.st.settings_part = i;
                 self.jump = Some(0.0);
@@ -85,6 +92,9 @@ impl App {
             }
             Act::SettingsRow(p, group, part, name) => {
                 self.st.settings_folded = false;
+                if group == Some(MORE) && !self.st.cfg.general.unfolded.contains(&p.name()) {
+                    self.set(move |c| c.general.unfolded.push(p.name()));
+                }
                 self.open_page(p);
                 if group.is_some() {
                     self.st.settings_group = group;
@@ -92,6 +102,17 @@ impl App {
                 self.st.settings_part = part;
                 self.st.settings_found = Some(name.clone());
                 self.seek_row = Some(name);
+                self.dirty |= topic::VIEW;
+            }
+            Act::Group(MORE) => {
+                let Some(name) = self.st.settings_at.map(|p| p.name()) else { return };
+                self.set(move |c| {
+                    let v = &mut c.general.unfolded;
+                    match v.iter().position(|x| *x == name) {
+                        Some(i) => drop(v.remove(i)),
+                        None => v.push(name.clone()),
+                    }
+                });
                 self.dirty |= topic::VIEW;
             }
             Act::Group(n) => {
@@ -202,7 +223,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let beside = matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Calendar | What::Clock | What::Layouts);
+                    let beside = matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Calendar | What::Clock | What::Layouts | What::Notes);
                     let from = (crate::overlay::floats(&self.st, &w) || beside).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
@@ -233,17 +254,7 @@ impl App {
             Act::Launch(id) => self.launch_on(id, false, at.monitor),
             Act::Admin(id) => self.launch_on(id, true, at.monitor),
             Act::NewWindow(id) => self.launch_on(id, false, at.monitor),
-            Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
-                if !v.contains(&id) {
-                    v.push(id.clone());
-                }
-                // Pinning asks to see it, also when it was hidden from the bar before.
-                self.set(|c| {
-                    c.bar.hidden_apps.retain(|x| *x != id);
-                    c.bar.pins = Some(v);
-                });
-            }
+            Act::Pin(id) => self.pin(id),
             Act::Unpin(id) => {
                 let mut v = self.st.pins().to_vec();
                 v.retain(|p| *p != id);
@@ -434,9 +445,7 @@ impl App {
                 }
             }
             Act::EndTask(id) => {
-                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
-                pids.sort_unstable();
-                pids.dedup();
+                let pids = self.st.task_processes(&id);
                 let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
                 if failed > 0 {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
@@ -504,7 +513,13 @@ impl App {
                 self.dirty |= topic::MEDIA | topic::VIEW;
                 self.later(Tick::Song, 0);
             }
+            Act::StopwatchOpen => {
+                self.close_dial(None);
+                self.st.watch = true;
+                self.dirty |= topic::VIEW;
+            }
             Act::Stopwatch => {
+                self.st.watch = false;
                 self.st.stopwatch.get_or_insert_default().toggle(util::now_ms());
                 self.stopwatch_changed();
             }
@@ -565,7 +580,11 @@ impl App {
                 }
             }
             Act::Alarm(m) => self.alarm(m),
-            Act::DialClose => self.close_dial(None),
+            Act::DialClose => {
+                self.st.watch = false;
+                self.close_dial(None);
+                self.dirty |= topic::VIEW;
+            }
             Act::AlarmStop => {
                 if !self.hush() {
                     self.st.alarm = None;
@@ -778,11 +797,6 @@ impl App {
                     self.close(false);
                 }
             }
-            Act::ChargeShows(n) => self.set(move |c| match n {
-                0 => c.bar.charge_name ^= true,
-                1 => c.bar.charge_icon ^= true,
-                _ => c.bar.charge_percent ^= true,
-            }),
             Act::Mixer => {
                 self.st.mixer ^= true;
                 self.hear(None);
@@ -942,6 +956,15 @@ impl App {
                 }
                 self.close(false);
             }
+            Act::Reliability => {
+                self.expect();
+                self.close(false);
+                util::thread("reliability", || {
+                    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+                    let perfmon = std::path::PathBuf::from(root).join(r"System32\perfmon.exe");
+                    util::run(&perfmon.to_string_lossy(), "/rel", false);
+                });
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -981,6 +1004,14 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
+            }
+            Act::FileMenu(on) => {
+                self.set(|c| c.general.file_menu = on);
+                if !self.run.trial && !self.run.hands_off {
+                    if let Err(e) = crate::filemenu::set(on) {
+                        self.say(tr("That did not work"), &e.message());
+                    }
+                }
             }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
@@ -1062,6 +1093,17 @@ impl App {
         wins::activate(w);
     }
     /// The same, with its window on that screen if the user wants it so. Games choose theirs themselves.
+    pub fn pin(&mut self, id: String) {
+        let mut v = self.st.pins().to_vec();
+        if !v.contains(&id) {
+            v.push(id.clone());
+        }
+        // Pinning asks to see it, also when it was hidden from the bar before.
+        self.set(|c| {
+            c.bar.hidden_apps.retain(|x| *x != id);
+            c.bar.pins = Some(v);
+        });
+    }
     fn launch_on(&mut self, id: String, admin: bool, monitor: isize) {
         let wanted = self.st.cfg.bar.open_here && !id.starts_with("steam:") && !id.contains("://");
         self.landing = wanted.then(|| crate::app::Landing { known: self.st.wins.iter().map(|w| w.hwnd).collect(), id: id.clone(), monitor, since: Instant::now() });

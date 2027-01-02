@@ -985,6 +985,10 @@ impl Page {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, rounded(s.glow?, s.r)))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
+        // A small icon on bare glass needs more light than a button to be seen under the pointer.
+        let c = cx.st.pal.glow;
+        let icon = p.and_then(|p| self.spot(p)).is_some_and(|s| matches!(s.act, Act::Tray(_)));
+        let light = if icon { c.alpha((c.a * 2.8).min(0.5)) } else { c };
         // Within a list the highlight slides, across the page it does not.
         let near = |f: &Frame, r: Rect| {
             spring.filter(|_| {
@@ -1000,6 +1004,7 @@ impl Page {
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
+                f.color(cx.gfx, light)?;
                 let r = px(r, k);
                 f.go(r, q * k, near(f, r), time)?;
                 done[0] = true;
@@ -1007,6 +1012,7 @@ impl Page {
             Some((Place::Body(_), r, q)) => {
                 if let Some(b) = &self.body {
                     let r = px(r, k);
+                    b.hover.color(cx.gfx, light)?;
                     b.hover.go(r, q * k, near(&b.hover, r), time)?;
                     done[1] = true;
                 }

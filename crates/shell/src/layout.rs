@@ -171,7 +171,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let taken = left + right;
     let mut items: Vec<_> = order.iter().filter(|i| !apart(**i)).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed, or there is one layout only.
-    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Layout | Island::Clip) && i.kind.note().is_none() || i.w > 0.0);
+    items.retain(|i| !(i.kind.tray() || matches!(i.kind, Island::Layout | Island::Clip)) && i.kind.note().is_none() || i.w > 0.0);
     // The apps take what the others leave.
     let tasks = st.tasks_on(ctx.monitor);
     let n = tasks.len();
@@ -186,7 +186,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             }
             // The icons of the tray were pinned one by one: they never go.
             let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
-            let Some(out) = items.iter().filter(|i| !i.kind.fixed() && i.kind != Island::Tray).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
+            let Some(out) = items.iter().filter(|i| !i.kind.fixed() && !i.kind.tray()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
             items.retain(|i| i.kind != out);
             continue;
         }
@@ -199,8 +199,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first. The icons of the
         // tray were pinned one by one, so they go only when there is no room at all.
-        let far = |i: &Item<Island>| (i.kind != Island::Tray, order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid));
-        if room >= least && items.iter().all(|i| i.kind.fixed() || i.kind == Island::Tray) {
+        let far = |i: &Item<Island>| (!i.kind.tray(), order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid));
+        if room >= least && items.iter().all(|i| i.kind.fixed() || i.kind.tray()) {
             break;
         }
         let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
@@ -990,6 +990,7 @@ mod tests {
         st.tray.push(icon);
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        assert_eq!(bar::size(&st, &sh, ctx, Island::Tray), (bar::H, bar::H), "one icon is round");
         st.tray[0].hidden = true;
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
         st.tray[0].hidden = false;
@@ -1000,6 +1001,9 @@ mod tests {
             st.cfg.bar.toggle_tray_pin(&other.pin_key);
             st.tray.push(other);
         }
+        assert!(bar::has_handle(&st, Island::Tray), "more than one: there is something to take them all by");
+        let told = crate::views::topics_of(&st, &crate::state::What::Island(Island::Tray));
+        assert!(told & crate::views::topic::VIEW != 0, "the dots come with the pointer, not with the next change of an icon");
         let width = bar::size(&st, &sh, ctx, Island::Tray).0;
         assert!(width > 42.0 && width <= ctx.w * 0.2);
     }
@@ -1088,8 +1092,16 @@ mod tests {
             st.events = vec![smooth_core::ics::Event { title: LONG.into(), place: String::new(), start, end: start + 3600, all_day: false }];
         }
         // One of what stays, with what counts down, and with one of what is there for a moment.
-        let stays: [Change; 7] = [
+        let stays: [Change; 9] = [
             ("nothing", |_| ()),
+            ("the last notification", |st| {
+                st.cfg.bar.pill_latest = true;
+                st.notes = vec![smooth_platform::notify::Note { id: 7, app: "App".into(), aumid: "app".into(), title: LONG.into(), body: LONG.into(), at: 5, face: None, link: None }];
+            }),
+            ("the last short notification", |st| {
+                st.cfg.bar.pill_latest = true;
+                st.notes = vec![smooth_platform::notify::Note { id: 7, app: "App".into(), aumid: "app".into(), title: "A".into(), body: "+".into(), at: 5, face: None, link: None }];
+            }),
             ("a song", |st| st.track = Some(playing("Yes", true))),
             ("a long song", |st| st.track = Some(playing(LONG, false))),
             ("an event", |st| event(st, 0)),
